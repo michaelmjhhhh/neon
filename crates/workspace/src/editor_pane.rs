@@ -266,8 +266,11 @@ impl Render for EditorPane {
                         window.handle_input(&focus, ElementInputHandler::new(bounds, pane), cx);
                     },
                 )
+                // Pinned over the editor: without an inset it sits below it,
+                // and the guides it clips to its bounds show only past the
+                // editor's bottom edge.
                 .absolute()
-                .size_full(),
+                .inset_0(),
             )
             .child(self.find_bar.clone())
             .children(slash_menu)
