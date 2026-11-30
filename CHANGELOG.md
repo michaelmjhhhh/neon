@@ -33,6 +33,10 @@ Groups, in this order:
 
 - Syntax colors for C, C++, CSS, Lua and Make code blocks; they show as plain text. Neon is about 4.4 MB smaller for each processor type (Apple Silicon, Intel).
 
+### Fixed
+
+- Guide lines under nested list items show in the editor; before, only a stray piece of them appeared in the status bar.
+
 ### Performance
 
 - Memory taken to show a long code block or table in the preview is given back once it is no longer shown; before, up to 60 MB stayed until the window closed.
