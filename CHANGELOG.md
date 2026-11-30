@@ -35,7 +35,7 @@ Groups, in this order:
 
 ### Fixed
 
-- Guide lines under nested list items show in the editor again, instead of only peeking into the status bar below it.
+- Guide lines under nested list items show in the editor; before, only a stray piece of them appeared in the status bar.
 
 ### Performance
 
