@@ -8698,10 +8698,12 @@ version = "0.21.0"
 dependencies = [
  "anyhow",
  "export",
+ "futures",
  "gpui-kit",
  "lint",
  "markdown 0.21.0",
  "markdown_preview",
+ "notify",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "pulldown-cmark",

@@ -44,6 +44,9 @@ pub(super) struct DocumentTab {
     /// The text version last linted, or being linted.
     pub(super) linted_version: Option<u64>,
     pub(super) lint_task: Option<Task<()>>,
+    /// The stamp of a change another app made to the file while the tab had
+    /// edits of its own, once the user was told of it; see [`super::disk`].
+    pub(super) noticed_change: Option<crate::document_file::DiskStamp>,
     _subscriptions: [Subscription; 5],
 }
 
@@ -114,6 +117,7 @@ impl DocumentTab {
             text_version: 0,
             linted_version: None,
             lint_task: None,
+            noticed_change: None,
             _subscriptions: subscriptions,
         }
     }
@@ -389,6 +393,7 @@ impl Workspace {
         });
         self.unpair(removed);
         self.tabs.remove(ix);
+        self.watch_open_files();
         if let Some(ix) = partner
             .filter(|_| was_active)
             .and_then(|id| self.tabs.iter().position(|tab| tab.id == id))

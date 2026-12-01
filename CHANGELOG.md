@@ -29,6 +29,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Added
+
+- Open files follow changes other apps save to them, such as a sync, `git pull` or an agent editing the note. A tab without unsaved edits shows the new text at once, keeping its cursor and scroll position, and Undo brings back what it showed before; a tab with unsaved edits keeps them and says the file changed.
+
 ### Removed
 
 - Syntax colors for C, C++, CSS, Lua and Make code blocks; they show as plain text. Neon is about 4.4 MB smaller for each processor type (Apple Silicon, Intel).
