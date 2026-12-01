@@ -22,6 +22,7 @@ use gpui_kit::{
 };
 
 use crate::SETTINGS_KEY_CONTEXT;
+use crate::default_app::{self, Handler};
 use crate::settings_file;
 use crate::theme::{self, Appearance};
 use crate::typography::{Pane, Typography};
@@ -81,6 +82,10 @@ pub(crate) struct SettingsView {
     lint_on_save: bool,
     /// The layout new windows open in.
     default_layout: LayoutMode,
+    /// The app Finder opens Markdown files in; `None` when Neon can't be it.
+    markdown_handler: Option<Handler>,
+    /// macOS's confirmation to make Neon that app is showing.
+    asking_default_app: bool,
     /// Filters the Shortcuts section by command name.
     shortcut_query: Entity<InputState>,
     shortcuts: Vec<shortcuts::Group>,
@@ -115,6 +120,8 @@ impl SettingsView {
             lint_issues: saved.lint_issues,
             lint_on_save: saved.lint_on_save,
             default_layout: saved.default_layout,
+            markdown_handler: default_app::current(),
+            asking_default_app: false,
             shortcut_query,
             shortcuts: shortcuts::all(cx),
             focus_handle: cx.focus_handle(),
@@ -133,6 +140,8 @@ impl SettingsView {
             self.lint_issues = saved.lint_issues;
             self.lint_on_save = saved.lint_on_save;
             self.default_layout = saved.default_layout;
+            // The user may have picked another app in Finder since.
+            self.markdown_handler = default_app::current();
         }
         self.typography.update(cx, |typography, cx| {
             if open && self.section == Section::Typography {
@@ -468,14 +477,71 @@ impl SettingsView {
                     }))
                 }),
         );
+        let default_app = self.markdown_handler.clone().map(|handler| {
+            let (label, is_neon) = match handler {
+                Handler::Neon => ("Neon opens Markdown files".into(), true),
+                Handler::Other(Some(app)) => (
+                    SharedString::from(format!("Markdown files open in {app}")),
+                    false,
+                ),
+                Handler::Other(None) => ("No app opens Markdown files".into(), false),
+            };
+            section(
+                "Default app",
+                Some("Finder opens Markdown files in this app."),
+                None,
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .h_12()
+                    .px_4()
+                    .rounded(theme.radius_lg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.sidebar.opacity(0.4))
+                    .child(div().text_sm().child(label))
+                    .when(!is_neon, |this| {
+                        this.child(
+                            Button::new("make-default-app")
+                                .small()
+                                .outline()
+                                .label("Make Default")
+                                .accessibility_label("Make Neon the default app for Markdown files")
+                                .loading(self.asking_default_app)
+                                .on_click(cx.listener(|this, _, _, cx| this.make_default_app(cx))),
+                        )
+                    }),
+            )
+        });
         div()
             .flex()
             .flex_col()
             .gap_8()
+            .children(default_app)
             .child(default_view)
             .child(line_numbers)
             .child(line_length)
             .child(linting)
+    }
+
+    /// Ask macOS to open Markdown files with Neon, then show what the user
+    /// chose in its confirmation.
+    fn make_default_app(&mut self, cx: &mut Context<Self>) {
+        self.asking_default_app = true;
+        cx.notify();
+        let answered = default_app::make_default();
+        cx.spawn(async move |this, cx| {
+            answered.await;
+            this.update(cx, |this, cx| {
+                this.asking_default_app = false;
+                this.markdown_handler = default_app::current();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The keys of the command the Shortcuts section names `label`, if it
