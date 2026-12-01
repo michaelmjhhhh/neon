@@ -120,7 +120,9 @@ impl SettingsView {
             lint_issues: saved.lint_issues,
             lint_on_save: saved.lint_on_save,
             default_layout: saved.default_layout,
-            markdown_handler: default_app::current(),
+            // Read when Settings opens: asking macOS on every new window
+            // would slow it down for a row that may never be seen.
+            markdown_handler: None,
             asking_default_app: false,
             shortcut_query,
             shortcuts: shortcuts::all(cx),
