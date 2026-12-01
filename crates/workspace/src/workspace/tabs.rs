@@ -47,6 +47,11 @@ pub(super) struct DocumentTab {
     /// The stamp of a change another app made to the file while the tab had
     /// edits of its own, once the user was told of it; see [`super::disk`].
     pub(super) noticed_change: Option<crate::document_file::DiskStamp>,
+    /// Bringing the text to what another app saved; see [`super::disk`].
+    pub(super) take_in: Option<Task<()>>,
+    /// The text length a change from another app leaves, until its change
+    /// event arrives, so the event is not taken for typing.
+    pub(super) external_edit: Option<usize>,
     _subscriptions: [Subscription; 5],
 }
 
@@ -118,6 +123,8 @@ impl DocumentTab {
             linted_version: None,
             lint_task: None,
             noticed_change: None,
+            take_in: None,
+            external_edit: None,
             _subscriptions: subscriptions,
         }
     }

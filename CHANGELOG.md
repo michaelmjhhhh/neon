@@ -31,7 +31,8 @@ Groups, in this order:
 
 ### Added
 
-- Open files follow changes other apps save to them, such as a sync, `git pull` or an agent editing the note. A tab without unsaved edits shows the new text at once, keeping its cursor and scroll position, and Undo brings back what it showed before; a tab with unsaved edits keeps them and says the file changed.
+- Open files follow changes other apps save to them, such as a sync, `git pull` or an agent editing the note. A tab without unsaved edits shows the new text at once, keeping its cursor and the line you are reading in place, and Undo brings back what it showed before; a tab with unsaved edits keeps them and says the file changed.
+- When saving finds the file changed by another app, the dialog can also use the file’s version instead of yours; Undo brings your edits back.
 
 ### Removed
 

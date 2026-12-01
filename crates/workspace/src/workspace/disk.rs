@@ -7,10 +7,10 @@
 //! [`document_file::check_disk`]. What a check finds is then applied:
 //!
 //! - A tab with no edits of its own takes in the new text as one edit, which
-//!   undoes in a step, keeping its selection and scroll position. Zed
-//!   reloads a buffer the same way.
+//!   undoes in a step. The cursor and the line at the top of the view stay
+//!   where they were. Zed reloads a buffer the same way.
 //! - A tab with edits keeps them, and says once that the file changed.
-//!   Saving it then asks before replacing the file.
+//!   Saving it then asks whether to replace the file or take its text.
 //! - A file rewritten unchanged only has its stamp updated.
 //!
 //! Saving checks the file again on its own; see [`Workspace::save_to`].
@@ -22,13 +22,16 @@ use std::time::Duration;
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::ButtonVariant;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
+use gpui_kit::component::input::RopeExt as _;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::{AppContext as _, Context, Window};
+use gpui_kit::{AppContext as _, Context, ParentElement as _, Styled as _, Window, point, px};
 use notify::Watcher as _;
 
 use super::{Workspace, file_name};
 use crate::document_file::{self, DiskCheck, DiskStamp};
+use crate::scroll_anchor::ScrollAnchor;
 
 /// How long file events may keep arriving, as while a sync writes several
 /// files, before the open files are checked once for all of them.
@@ -44,6 +47,14 @@ pub(super) struct FileWatcher {
     /// than the file, so a file replaced by renaming another over it, as
     /// many editors and sync tools save, is still followed.
     folders: HashSet<PathBuf>,
+}
+
+/// The one edit that brings a tab's text to the file's, worked out off the
+/// main thread.
+struct Diff {
+    edit: lint::Edit,
+    /// Lines the edit adds, or removes when negative.
+    line_delta: isize,
 }
 
 impl Workspace {
@@ -107,9 +118,15 @@ impl Workspace {
     }
 
     /// Compare every open file with its file on disk, off the main thread,
-    /// and apply what changed. A check still running is dropped for this
-    /// one.
+    /// and apply what changed. While a check runs, another is queued to
+    /// follow it rather than replacing it, so a stream of file events cannot
+    /// keep a slow check from ever finishing.
     pub(super) fn check_open_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.disk_check.is_some() {
+            self.disk_recheck = true;
+            return;
+        }
+        self.disk_recheck = false;
         let files: Vec<(u64, PathBuf, DiskStamp)> = self
             .tabs
             .iter()
@@ -119,7 +136,6 @@ impl Workspace {
             })
             .collect();
         if files.is_empty() {
-            self.disk_check = None;
             return;
         }
         let check = cx.background_spawn(async move {
@@ -142,6 +158,9 @@ impl Workspace {
                 for (id, path, stamp, found) in found {
                     this.apply_disk_check(id, &path, stamp, found, window, cx);
                 }
+                if this.disk_recheck {
+                    this.check_open_files(window, cx);
+                }
             })
             .ok();
         }));
@@ -150,8 +169,11 @@ impl Workspace {
     fn check_open_files_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.disk_check = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(BUSY_RETRY).await;
-            this.update_in(cx, |this, window, cx| this.check_open_files(window, cx))
-                .ok();
+            this.update_in(cx, |this, window, cx| {
+                this.disk_check = None;
+                this.check_open_files(window, cx);
+            })
+            .ok();
         }));
     }
 
@@ -170,8 +192,12 @@ impl Workspace {
             return;
         };
         let tab = &mut self.tabs[ix];
-        // Saved, reloaded or pointed at another file since.
-        if tab.document.path() != Some(path) || tab.document.disk_stamp() != Some(stamp) {
+        // Saved, reloaded or pointed at another file since, or taking in
+        // text already; a later change brings another check.
+        if tab.document.path() != Some(path)
+            || tab.document.disk_stamp() != Some(stamp)
+            || tab.take_in.is_some()
+        {
             return;
         }
         match found {
@@ -180,14 +206,14 @@ impl Workspace {
                 let edited = tab.document.is_dirty();
                 let text = String::from_utf8(changed.contents);
                 if !edited && let Ok(text) = text {
-                    self.take_in(ix, text, changed.stamp, window, cx);
+                    self.take_in(ix, text, changed.stamp, false, window, cx);
                 } else if tab.noticed_change != changed.stamp {
                     tab.noticed_change = changed.stamp;
                     let name = file_name(path);
                     let message = if edited {
                         format!(
                             "“{name}” was changed by another app. Your unsaved edits are \
-                             kept; saving asks before replacing the file."
+                             kept; saving asks what to do."
                         )
                     } else {
                         format!(
@@ -203,27 +229,80 @@ impl Workspace {
         }
     }
 
-    /// Bring the tab at `ix`, which has no edits of its own, to `text`, read
-    /// from its file with stamp `stamp`. The change is one edit, so it
-    /// undoes in a step; the selection and scroll position stay.
-    fn take_in(
+    /// Bring the tab at `ix` to `text`, read from its file with stamp
+    /// `stamp`, as one edit that undoes in a step.
+    ///
+    /// The edit is worked out off the main thread from the tab's text as it
+    /// is now, and applied only if the tab has not changed meanwhile. Until
+    /// then the tab keeps the stamp it had, so a skipped take-in leaves the
+    /// next save to find the change. A tab with edits of its own takes in
+    /// the text only with `discard_edits`, which Undo then brings back.
+    pub(super) fn take_in(
         &mut self,
         ix: usize,
         text: String,
         stamp: Option<DiskStamp>,
+        discard_edits: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let tab = &mut self.tabs[ix];
-        tab.noticed_change = None;
-        // Recorded first, so a check finishing before the edit is counted
-        // compares the file with what the tab is taking in.
-        tab.document.set_disk_stamp(stamp);
+        let (id, version) = (tab.id, tab.text_version);
+        let source = tab.editor.read(cx).text().clone();
+        let diff = cx.background_spawn(async move {
+            let old = source.to_string();
+            let edit = lint::minimal_edit(&old, &text)?;
+            let lines = |text: &str| text.bytes().filter(|&byte| byte == b'\n').count() as isize;
+            let line_delta = lines(&edit.text) - lines(&old[edit.range.clone()]);
+            Some(Diff { edit, line_delta })
+        });
+        tab.take_in = Some(cx.spawn_in(window, async move |this, cx| {
+            let diff = diff.await;
+            this.update_in(cx, |this, window, cx| {
+                let Some(ix) = this.tabs.iter().position(|tab| tab.id == id) else {
+                    return;
+                };
+                let tab = &mut this.tabs[ix];
+                tab.take_in = None;
+                if tab.text_version != version || (tab.document.is_dirty() && !discard_edits) {
+                    return;
+                }
+                tab.document.set_disk_stamp(stamp);
+                tab.noticed_change = None;
+                // Edits given up for the file's text, with `discard_edits`.
+                let was_dirty = tab.document.is_dirty();
+                let revision = tab.document.edit_revision();
+                tab.document.record_saved_revision(revision);
+                if let Some(diff) = diff {
+                    this.apply_diff(ix, diff, window, cx);
+                }
+                if was_dirty {
+                    this.update_window_title(window);
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Apply `diff` to the tab at `ix` as a change from outside, which the
+    /// tab neither counts as an unsaved edit nor answers as typing. The
+    /// selection follows the text, and so does the line at the top of the
+    /// view, rather than the pixel offset, so text added above it does not
+    /// push what the reader is on out of place.
+    fn apply_diff(&mut self, ix: usize, diff: Diff, window: &mut Window, cx: &mut Context<Self>) {
+        let size = self.typography.read(cx).editor_size(cx);
+        let tab = &mut self.tabs[ix];
         let (id, editor) = (tab.id, tab.editor.clone());
-        let old = editor.read(cx).text().to_string();
-        let Some(edit) = lint::minimal_edit(&old, &text) else {
-            return;
-        };
+        let state = editor.read(cx);
+        // The top line moves only when the edit starts above it.
+        let anchor = ScrollAnchor::capture(state, size).filter(|anchor| {
+            diff.line_delta != 0
+                && diff.edit.range.start < state.text().line_start_offset(anchor.row())
+        });
+        let line_height = state.line_height();
+        let Diff { edit, line_delta } = diff;
+        tab.external_edit = Some(state.text().len() - edit.range.len() + edit.text.len());
         editor.update(cx, |editor, cx| {
             let selection = editor.selected_range();
             let scroll = editor.scroll_offset();
@@ -231,23 +310,27 @@ impl Workspace {
             editor.replace(edit.text.clone(), window, cx);
             let map = |offset| map_through(offset, &edit);
             editor.set_selected_range(map(selection.start)..map(selection.end), cx);
-            editor.set_scroll_offset(scroll, cx);
+            // Moved by whole lines at once, so the first frame is already
+            // close; the anchor then corrects for wrapped lines.
+            let shift = match (anchor, line_height) {
+                (Some(_), Some(line_height)) => line_height * line_delta as f32,
+                _ => px(0.),
+            };
+            editor.set_scroll_offset(point(scroll.x, (scroll.y - shift).min(px(0.))), cx);
         });
-        // The edit is counted once its change event is handled, after this
-        // update; the tab is marked saved after that.
-        cx.spawn_in(window, async move |this, cx| {
-            this.update_in(cx, |this, window, cx| {
-                let Some(tab) = this.tabs.iter_mut().find(|tab| tab.id == id) else {
-                    return;
-                };
-                // Typing that landed meanwhile stays unsaved.
-                let editor = tab.editor.read(cx);
-                if *editor.text() == text {
-                    let revision = tab.document.edit_revision();
-                    tab.document.record_saved_revision(revision);
+        if let Some(anchor) = anchor {
+            let row = anchor.row().saturating_add_signed(line_delta);
+            tab.editor_pane.update(cx, |pane, cx| {
+                pane.scroll_row_to_top(row, anchor.lines(), cx)
+            });
+        }
+        // The change event normally takes the mark; if none came, it must
+        // not stay to swallow the next keystroke.
+        cx.spawn(async move |this, cx| {
+            this.update(cx, |this, _| {
+                if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.external_edit = None;
                 }
-                this.update_window_title(window);
-                cx.notify();
             })
             .ok();
         })
@@ -255,32 +338,44 @@ impl Workspace {
     }
 
     /// Handle a save that found `path` written by another app since the tab
-    /// with `tab_id` last read or saved it. A tab with no edits of its own
-    /// takes in the new text, as replacing the file would only undo the
-    /// other app's changes; a tab with edits asks first.
+    /// with `tab_id` last read or saved it, leaving the stamp `changed` if
+    /// known. A tab with no edits of its own takes in the new text, as
+    /// replacing the file would only undo the other app's changes; a tab
+    /// with edits asks what to do.
     pub(super) fn resolve_conflict(
         &mut self,
         tab_id: u64,
         path: PathBuf,
+        changed: Option<DiskStamp>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let edited = self
-            .tabs
-            .iter()
-            .find(|tab| tab.id == tab_id)
-            .is_some_and(|tab| tab.document.is_dirty());
-        if edited {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == tab_id) else {
+            return;
+        };
+        if tab.document.is_dirty() {
+            // The dialog says it; a later check need not again.
+            if changed.is_some() {
+                tab.noticed_change = changed;
+            }
             self.confirm_replace(tab_id, path, window, cx);
         } else {
-            self.reload(tab_id, path, window, cx);
+            self.reload(tab_id, path, false, window, cx);
         }
     }
 
-    /// Read `path` again into the tab with `tab_id`, which has no edits of
-    /// its own, and say so: the user asked to save and got the other app's
-    /// text instead.
-    fn reload(&mut self, tab_id: u64, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    /// Read `path` again into the tab with `tab_id`, and say so: the user
+    /// asked to save, or to take the file's text, and got the other app's.
+    /// With `discard_edits`, the tab's own edits give way; Undo brings them
+    /// back.
+    fn reload(
+        &mut self,
+        tab_id: u64,
+        path: PathBuf,
+        discard_edits: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let read = cx.background_spawn({
             let path = path.clone();
             async move { document_file::read_with_stamp(&path) }
@@ -292,20 +387,23 @@ impl Workspace {
                 let Some(ix) = this.tabs.iter().position(|tab| tab.id == tab_id) else {
                     return;
                 };
+                let tab = &this.tabs[ix];
                 match result {
                     // Left alone if edited, or saved elsewhere, meanwhile.
                     Ok((text, stamp))
-                        if !this.tabs[ix].document.is_dirty()
-                            && this.tabs[ix].document.path() == Some(path.as_path()) =>
+                        if (discard_edits || !tab.document.is_dirty())
+                            && tab.document.path() == Some(path.as_path()) =>
                     {
-                        this.take_in(ix, text, stamp, window, cx);
-                        window.push_notification(
-                            Notification::info(format!(
+                        this.take_in(ix, text, stamp, discard_edits, window, cx);
+                        let message = if discard_edits {
+                            format!("Neon now shows “{name}” as saved by the other app.")
+                        } else {
+                            format!(
                                 "“{name}” was changed by another app. Neon now shows that \
                                  version."
-                            )),
-                            cx,
-                        );
+                            )
+                        };
+                        window.push_notification(Notification::info(message), cx);
                     }
                     Ok(_) => {}
                     Err(error) => window.push_notification(
@@ -319,8 +417,9 @@ impl Workspace {
         .detach();
     }
 
-    /// Ask whether to replace `path`, which another app wrote since the tab
-    /// last read or saved it, with the tab's text.
+    /// Ask what to do with `path`, which another app wrote since the tab
+    /// last read or saved it, while the tab has edits of its own: replace
+    /// the file with them, or take the file's text, which Undo can reverse.
     fn confirm_replace(
         &mut self,
         tab_id: u64,
@@ -331,25 +430,57 @@ impl Workspace {
         let this = cx.weak_entity();
         let title = format!("“{}” changed on disk", file_name(&path));
         window.open_alert_dialog(cx, move |alert, _, _| {
-            let (this, path) = (this.clone(), path.clone());
+            let (replace_view, replace_path) = (this.clone(), path.clone());
+            let (take_view, take_path) = (this.clone(), path.clone());
             alert
                 .title(title.clone())
                 .description(
                     "Another app changed this file after Neon opened or saved it. \
-                     Saving replaces those changes with yours.",
+                     Replace it with your version, or use the file’s version; Undo \
+                     brings your edits back.",
                 )
-                .confirm()
-                .ok_text("Replace")
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Cancel")
+                .footer(
+                    DialogFooter::new()
+                        .gap_2()
+                        .child(
+                            DialogClose::new()
+                                .child(Button::new("cancel").label("Cancel").outline()),
+                        )
+                        .child(
+                            Button::new("use-file")
+                                .label("Use File’s Version")
+                                .outline()
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    take_view
+                                        .update(cx, |this, cx| {
+                                            if this.return_to_tab(tab_id, window, cx) {
+                                                this.reload(
+                                                    tab_id,
+                                                    take_path.clone(),
+                                                    true,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        })
+                                        .ok();
+                                }),
+                        )
+                        .child(
+                            DialogAction::new()
+                                .child(Button::new("replace").label("Replace").danger()),
+                        ),
+                )
                 .on_ok(move |_, window, cx| {
-                    this.update(cx, |this, cx| {
-                        // The answer is for the tab the alert named.
-                        if this.return_to_tab(tab_id, window, cx) {
-                            this.save_to(path.clone(), false, window, cx);
-                        }
-                    })
-                    .ok();
+                    replace_view
+                        .update(cx, |this, cx| {
+                            // The answer is for the tab the alert named.
+                            if this.return_to_tab(tab_id, window, cx) {
+                                this.save_to(replace_path.clone(), false, window, cx);
+                            }
+                        })
+                        .ok();
                     true
                 })
         });

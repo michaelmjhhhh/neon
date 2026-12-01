@@ -353,8 +353,11 @@ pub struct Workspace {
     /// Follows the folders of the open files; see [`disk`].
     file_watcher: Option<disk::FileWatcher>,
     watch_task: Option<Task<()>>,
-    /// A check of the open files against their files on disk.
+    /// A check of the open files against their files on disk, or the wait
+    /// before one.
     disk_check: Option<Task<()>>,
+    /// Another check was asked for while one ran.
+    disk_recheck: bool,
     /// An editor change waiting to be drawn ahead of the next display refresh.
     eager_draw: Option<Task<()>>,
     /// When a frame was last presented ahead of the display refresh.
@@ -559,6 +562,7 @@ impl Workspace {
             file_watcher: None,
             watch_task: None,
             disk_check: None,
+            disk_recheck: false,
             eager_draw: None,
             last_eager_present: None,
             _subscriptions: subscriptions,
@@ -752,6 +756,8 @@ impl Workspace {
         let tab = self.tab_mut();
         tab.document = document;
         tab.noticed_change = None;
+        tab.take_in = None;
+        tab.external_edit = None;
         tab.revealed_cursor = None;
         tab.text_version += 1;
         self.watch_open_files();
@@ -777,8 +783,13 @@ impl Workspace {
             return;
         };
         let tab = &mut self.tabs[ix];
+        // A change another app made, taken in by `disk`: neither an unsaved
+        // edit nor typing. Known by the length it leaves the text.
+        let external = tab.external_edit.take() == Some(editor.read(cx).text().len());
         let was_dirty = tab.document.is_dirty();
-        tab.document.record_edit();
+        if !external {
+            tab.document.record_edit();
+        }
         self.text_changed(ix, cx);
         let tab = &mut self.tabs[ix];
         // Cloning the rope is O(1); the preview flattens it off the UI thread.
@@ -792,8 +803,10 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let cursor = editor.read(cx).cursor();
-        self.update_slash_menu(editor, &source, cursor, true, cx);
+        if !external {
+            let cursor = editor.read(cx).cursor();
+            self.update_slash_menu(editor, &source, cursor, true, cx);
+        }
         // The Editor layout's readable column widens with the gutter when
         // the line count gains a digit, as at line 1000. Full width and
         // other layouts do not measure the column, so typing there never
@@ -812,8 +825,10 @@ impl Workspace {
         self.update_outline(false, cx);
         self.count_selection(cx);
         self.zen_follow_cursor(cx);
-        self.hide_zen_chrome(cx);
-        self.draw_soon(window, cx);
+        if !external {
+            self.hide_zen_chrome(cx);
+            self.draw_soon(window, cx);
+        }
         // Only the first edit changes this view; the cursor position and word
         // count notify through their own paths, so typing stays cheap.
         if !was_dirty {
@@ -1230,10 +1245,10 @@ impl Workspace {
         self.save_task = Some(cx.spawn_in(window, async move |this, cx| {
             if let Some(disk_check) = disk_check {
                 match disk_check.await {
-                    Ok(DiskCheck::Changed(_)) => {
+                    Ok(DiskCheck::Changed(changed)) => {
                         this.update_in(cx, |this, window, cx| {
                             this.save_task = None;
-                            this.resolve_conflict(tab_id, path, window, cx);
+                            this.resolve_conflict(tab_id, path, changed.stamp, window, cx);
                             cx.notify();
                         })
                         .ok();
@@ -1299,7 +1314,7 @@ impl Workspace {
                     }
                     // Written by another app since the check above.
                     Err(WriteError::ChangedOnDisk) => {
-                        this.resolve_conflict(tab_id, path, window, cx);
+                        this.resolve_conflict(tab_id, path, None, window, cx);
                     }
                     Err(WriteError::Io(error)) => {
                         let name = file_name(&path);
