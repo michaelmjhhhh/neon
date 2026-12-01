@@ -35,7 +35,7 @@ Groups, in this order:
 
 ### Fixed
 
-- Saving no longer silently overwrites a file another app changed since Neon opened or saved it, such as a sync from another device or a `git pull`; Neon asks whether to replace it.
+- Saving no longer silently overwrites a file another app changed since Neon opened or saved it, such as a sync from another device or a `git pull`. With unsaved edits, Neon asks whether to replace the file; without, it shows the new version instead. A file rewritten with the same contents saves as usual.
 - Guide lines under nested list items show in the editor; before, only a stray piece of them appeared in the status bar.
 
 ### Performance

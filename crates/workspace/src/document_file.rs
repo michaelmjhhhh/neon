@@ -1,4 +1,5 @@
 use std::fs::{File, Metadata};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -18,30 +19,70 @@ pub struct DocumentFile {
     disk: Option<DiskStamp>,
 }
 
-/// A file's modification time and length. When either differs from the one
-/// recorded at the last read or save, another app has written the file.
+/// A file's modification time and length, and a hash of its contents, as of
+/// the last read or save.
+///
+/// A file with the same time and length is taken as unchanged without
+/// reading it. One with a different time or length is read and hashed: tools
+/// such as `git stash pop` or another editor's save rewrite files without
+/// changing them, and that is no conflict.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DiskStamp {
     modified: SystemTime,
     len: u64,
+    hash: u64,
 }
 
 impl DiskStamp {
-    fn of(metadata: &Metadata) -> Option<Self> {
+    fn new(metadata: &Metadata, contents: &[u8]) -> Option<Self> {
         Some(Self {
             modified: metadata.modified().ok()?,
             len: metadata.len(),
+            hash: hash(contents),
         })
     }
 
-    /// The stamp of the file at `path`, or `None` if there is no file there.
-    fn read(path: &Path) -> io::Result<Option<Self>> {
-        match std::fs::metadata(path) {
-            Ok(metadata) => Ok(Self::of(&metadata)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
+    fn same_metadata(&self, metadata: &Metadata) -> bool {
+        metadata.modified().ok() == Some(self.modified) && metadata.len() == self.len
     }
+}
+
+fn hash(contents: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    contents.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// How the file at a path compares with a [`DiskStamp`]; see
+/// [`check_disk`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiskCheck {
+    /// The file has the stamp's contents, under this stamp now.
+    Unchanged(DiskStamp),
+    /// Another app wrote different contents.
+    Changed,
+    /// There is no file at the path.
+    Missing,
+}
+
+/// Compare the file at `path` with `expected`, reading it only if its time
+/// or length differ.
+pub fn check_disk(path: &Path, expected: DiskStamp) -> io::Result<DiskCheck> {
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(DiskCheck::Missing),
+        Err(error) => return Err(error),
+    };
+    let metadata = file.metadata()?;
+    if expected.same_metadata(&metadata) {
+        return Ok(DiskCheck::Unchanged(expected));
+    }
+    let mut contents = Vec::new();
+    file.read_to_end(&mut contents)?;
+    Ok(match DiskStamp::new(&metadata, &contents) {
+        Some(current) if current.hash == expected.hash => DiskCheck::Unchanged(current),
+        _ => DiskCheck::Changed,
+    })
 }
 
 /// Why [`write_unless_changed`] did not write.
@@ -62,9 +103,10 @@ impl From<io::Error> for WriteError {
 /// the stamp describes the text read.
 pub fn read_with_stamp(path: &Path) -> io::Result<(String, Option<DiskStamp>)> {
     let mut file = File::open(path)?;
-    let stamp = DiskStamp::of(&file.metadata()?);
+    let metadata = file.metadata()?;
     let mut text = String::new();
     file.read_to_string(&mut text)?;
+    let stamp = DiskStamp::new(&metadata, text.as_bytes());
     Ok((text, stamp))
 }
 
@@ -75,23 +117,23 @@ pub fn create_new(path: &Path) -> io::Result<Option<DiskStamp>> {
         .write(true)
         .create_new(true)
         .open(path)?;
-    Ok(DiskStamp::of(&file.metadata()?))
+    Ok(DiskStamp::new(&file.metadata()?, b""))
 }
 
 /// Write `text` to `path` and return the file's new stamp.
 ///
-/// With `expected`, the write happens only if the file still has that stamp
-/// or no longer exists, so edits another app saved meanwhile are not
-/// silently replaced. Without it, the file is written regardless, as for a
-/// new document or after the user agreed to replace the file.
+/// With `expected`, the write happens only if the file still has the
+/// stamp's contents or no longer exists, so edits another app saved
+/// meanwhile are not silently replaced. Without it, the file is written
+/// regardless, as for a new document or after the user agreed to replace
+/// the file.
 pub fn write_unless_changed(
     path: &Path,
     text: &str,
     expected: Option<DiskStamp>,
 ) -> Result<Option<DiskStamp>, WriteError> {
     if let Some(expected) = expected
-        && let Some(current) = DiskStamp::read(path)?
-        && current != expected
+        && check_disk(path, expected)? == DiskCheck::Changed
     {
         return Err(WriteError::ChangedOnDisk);
     }
@@ -100,7 +142,7 @@ pub fn write_unless_changed(
     let mut file = File::create(path)?;
     file.write_all(text.as_bytes())?;
     file.flush()?;
-    Ok(DiskStamp::of(&file.metadata()?))
+    Ok(DiskStamp::new(&file.metadata()?, text.as_bytes()))
 }
 
 impl DocumentFile {
@@ -201,37 +243,48 @@ mod tests {
             .unwrap();
     }
 
+    /// Write `text` to a fresh file and read it back as a document would.
+    fn opened(dir: &Path, text: &str) -> (PathBuf, DiskStamp) {
+        let path = dir.join("notes.md");
+        std::fs::write(&path, text).unwrap();
+        touch(&path, 1_000);
+        let (read, stamp) = read_with_stamp(&path).unwrap();
+        assert_eq!(read, text);
+        (path, stamp.unwrap())
+    }
+
     #[test]
     fn saving_over_an_unchanged_file_writes_it() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("notes.md");
-        std::fs::write(&path, "# Notes\n").unwrap();
-        let (_, stamp) = read_with_stamp(&path).unwrap();
+        let (path, stamp) = opened(dir.path(), "# Notes\n");
 
-        let written = write_unless_changed(&path, "# Notes\n\nMore.\n", stamp).unwrap();
+        let written = write_unless_changed(&path, "# Notes\n\nMore.\n", Some(stamp))
+            .unwrap()
+            .unwrap();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "# Notes\n\nMore.\n"
         );
-        assert_eq!(written, DiskStamp::read(&path).unwrap());
-        assert_ne!(written, stamp);
+        assert_eq!(read_with_stamp(&path).unwrap().1, Some(written));
+        assert_eq!(
+            check_disk(&path, written).unwrap(),
+            DiskCheck::Unchanged(written)
+        );
 
         // The stamp of a save lets the next save through.
-        write_unless_changed(&path, "# Notes\n", written).unwrap();
+        write_unless_changed(&path, "# Notes\n", Some(written)).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Notes\n");
     }
 
     #[test]
     fn a_file_another_app_wrote_is_not_replaced() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("notes.md");
-        std::fs::write(&path, "# Notes\n").unwrap();
-        touch(&path, 1_000);
-        let (_, stamp) = read_with_stamp(&path).unwrap();
+        let (path, stamp) = opened(dir.path(), "# Notes\n");
 
         // Another app saves a longer version.
         std::fs::write(&path, "# Notes\n\nFrom my phone.\n").unwrap();
-        let result = write_unless_changed(&path, "# Mine\n", stamp);
+        assert_eq!(check_disk(&path, stamp).unwrap(), DiskCheck::Changed);
+        let result = write_unless_changed(&path, "# Mine\n", Some(stamp));
         assert!(matches!(result, Err(WriteError::ChangedOnDisk)));
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
@@ -242,14 +295,11 @@ mod tests {
     #[test]
     fn a_same_length_change_is_caught_by_its_time() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("notes.md");
-        std::fs::write(&path, "aaaa").unwrap();
-        touch(&path, 1_000);
-        let (_, stamp) = read_with_stamp(&path).unwrap();
+        let (path, stamp) = opened(dir.path(), "aaaa");
 
         std::fs::write(&path, "bbbb").unwrap();
         touch(&path, 2_000);
-        let result = write_unless_changed(&path, "cccc", stamp);
+        let result = write_unless_changed(&path, "cccc", Some(stamp));
         assert!(matches!(result, Err(WriteError::ChangedOnDisk)));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "bbbb");
     }
@@ -257,16 +307,45 @@ mod tests {
     #[test]
     fn a_change_of_length_is_caught_at_the_same_time() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("notes.md");
-        std::fs::write(&path, "short").unwrap();
-        touch(&path, 1_000);
-        let (_, stamp) = read_with_stamp(&path).unwrap();
+        let (path, stamp) = opened(dir.path(), "short");
 
         // A tool that restores the time after writing, as some sync tools do.
         std::fs::write(&path, "much longer").unwrap();
         touch(&path, 1_000);
-        let result = write_unless_changed(&path, "mine", stamp);
+        let result = write_unless_changed(&path, "mine", Some(stamp));
         assert!(matches!(result, Err(WriteError::ChangedOnDisk)));
+    }
+
+    #[test]
+    fn a_rewrite_with_the_same_contents_is_no_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, stamp) = opened(dir.path(), "# Notes\n");
+
+        // Another editor saves the file without changing it.
+        std::fs::write(&path, "# Notes\n").unwrap();
+        touch(&path, 2_000);
+        let DiskCheck::Unchanged(current) = check_disk(&path, stamp).unwrap() else {
+            panic!("an identical rewrite is not a change");
+        };
+        assert_ne!(current, stamp);
+        assert_eq!(read_with_stamp(&path).unwrap().1, Some(current));
+
+        write_unless_changed(&path, "# Mine\n", Some(stamp)).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Mine\n");
+    }
+
+    #[test]
+    fn an_unchanged_file_is_not_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, stamp) = opened(dir.path(), "# Notes\n");
+
+        // Same time and length: taken as unchanged, without hashing, so a
+        // stamp whose hash no longer matches still passes.
+        let stale = DiskStamp { hash: 0, ..stamp };
+        assert_eq!(
+            check_disk(&path, stale).unwrap(),
+            DiskCheck::Unchanged(stale)
+        );
     }
 
     #[test]
@@ -282,12 +361,11 @@ mod tests {
     #[test]
     fn a_deleted_file_is_written_again() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("notes.md");
-        std::fs::write(&path, "# Notes\n").unwrap();
-        let (_, stamp) = read_with_stamp(&path).unwrap();
+        let (path, stamp) = opened(dir.path(), "# Notes\n");
         std::fs::remove_file(&path).unwrap();
+        assert_eq!(check_disk(&path, stamp).unwrap(), DiskCheck::Missing);
 
-        let written = write_unless_changed(&path, "# Notes\n", stamp).unwrap();
+        let written = write_unless_changed(&path, "# Notes\n", Some(stamp)).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Notes\n");
         assert!(written.is_some());
     }
@@ -297,7 +375,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("new.md");
         let stamp = create_new(&path).unwrap();
-        assert_eq!(stamp, DiskStamp::read(&path).unwrap());
+        assert_eq!(stamp, read_with_stamp(&path).unwrap().1);
         assert!(create_new(&path).is_err());
 
         write_unless_changed(&path, "# New\n", stamp).unwrap();
@@ -305,22 +383,14 @@ mod tests {
     }
 
     #[test]
-    fn a_path_that_cannot_be_written_reports_the_error() {
+    fn a_failed_write_reports_the_error() {
         let dir = tempfile::tempdir().unwrap();
-        // A directory where the file was: its details read, but it cannot
-        // be written as a file.
+        // A folder where the file should be cannot be written as a file.
         let path = dir.path().join("notes.md");
-        std::fs::write(&path, "x").unwrap();
-        let (_, stamp) = read_with_stamp(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         assert!(matches!(
             write_unless_changed(&path, "mine", None),
             Err(WriteError::Io(_))
-        ));
-        assert!(matches!(
-            write_unless_changed(&path, "mine", stamp),
-            Err(WriteError::ChangedOnDisk)
         ));
     }
 }

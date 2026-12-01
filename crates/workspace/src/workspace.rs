@@ -21,7 +21,7 @@ use gpui_kit::component::empty::{
 };
 use gpui_kit::component::input::{
     self, EditorState, Enter, Escape, Indent, IndentInline, Input, InputEvent, InputState,
-    MoveDown, MoveUp, Outdent, OutdentInline, RopeExt as _,
+    MoveDown, MoveUp, Outdent, OutdentInline, Position, RopeExt as _,
 };
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -45,7 +45,7 @@ use markdown_preview::{MarkdownPreview, OpenLinkedFile};
 use serde::{Deserialize, Serialize};
 
 use crate::KEY_CONTEXT;
-use crate::document_file::{self, DocumentFile, WriteError};
+use crate::document_file::{self, DiskCheck, DocumentFile, WriteError};
 use crate::inline_format::{self, Style};
 use crate::list_continuation;
 use crate::present_now::{self, NativeView};
@@ -1170,8 +1170,7 @@ impl Workspace {
     /// Write the current text to `path` on a background thread.
     ///
     /// With `check`, a file another app wrote since the document last read
-    /// or saved it is left alone, and the user is asked whether to replace
-    /// it; see [`Self::confirm_replace`].
+    /// or saved it is left alone; see [`Self::resolve_conflict`].
     fn save_to(&mut self, path: PathBuf, check: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_busy() {
             return;
@@ -1199,9 +1198,40 @@ impl Workspace {
             }
             replaced_tab = Some(other.id);
         }
+        // Only the document's own file has a stamp to compare. No other
+        // save or read can change it while this save runs.
+        let mut expected = self
+            .tab()
+            .document
+            .disk_stamp()
+            .filter(|_| check && self.tab().document.path() == Some(path.as_path()));
+        // Compared before a fix is applied, so a save that stops at a
+        // conflict leaves the text as it was.
+        let disk_check = expected.map(|expected| {
+            let path = path.clone();
+            cx.background_spawn(async move { document_file::check_disk(&path, expected) })
+        });
         let fix = self.fix_before_save(tab_id, &path, cx);
         let version = self.tab().text_version;
         self.save_task = Some(cx.spawn_in(window, async move |this, cx| {
+            if let Some(disk_check) = disk_check {
+                match disk_check.await {
+                    Ok(DiskCheck::Changed) => {
+                        this.update_in(cx, |this, window, cx| {
+                            this.save_task = None;
+                            this.resolve_conflict(tab_id, path, window, cx);
+                            cx.notify();
+                        })
+                        .ok();
+                        return;
+                    }
+                    // Rewritten with the same contents: its stamp now.
+                    Ok(DiskCheck::Unchanged(current)) => expected = Some(current),
+                    // The write recreates a missing file, and reports an
+                    // error reading it.
+                    Ok(DiskCheck::Missing) | Err(_) => {}
+                }
+            }
             if let Some(fix) = fix {
                 let fixed = fix.await;
                 this.update_in(cx, |this, window, cx| {
@@ -1214,14 +1244,9 @@ impl Workspace {
             let read = this.update(cx, |this, cx| {
                 let tab = this.tabs.iter().find(|tab| tab.id == tab_id)?;
                 let text = tab.editor.read(cx).text().clone();
-                // Only the document's own file has a stamp to compare.
-                let expected = tab
-                    .document
-                    .disk_stamp()
-                    .filter(|_| check && tab.document.path() == Some(path.as_path()));
-                Some((tab.document.edit_revision(), text, expected))
+                Some((tab.document.edit_revision(), text))
             });
-            let Ok(Some((revision, text, expected))) = read else {
+            let Ok(Some((revision, text))) = read else {
                 this.update(cx, |this, _| this.save_task = None).ok();
                 return;
             };
@@ -1256,8 +1281,9 @@ impl Workspace {
                         this.update_window_title(window);
                         this.refresh_folder(&RefreshFolder, window, cx);
                     }
+                    // Written by another app since the check above.
                     Err(WriteError::ChangedOnDisk) => {
-                        this.confirm_replace(tab_id, path, window, cx);
+                        this.resolve_conflict(tab_id, path, window, cx);
                     }
                     Err(WriteError::Io(error)) => {
                         let name = file_name(&path);
@@ -1266,6 +1292,85 @@ impl Workspace {
                             cx,
                         );
                     }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Handle a save that found `path` written by another app since the tab
+    /// with `tab_id` last read or saved it. A tab with no edits of its own
+    /// shows the new text, as replacing the file would only undo the other
+    /// app's changes; a tab with edits asks first.
+    fn resolve_conflict(
+        &mut self,
+        tab_id: u64,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let edited = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .is_some_and(|tab| tab.document.is_dirty());
+        if edited {
+            self.confirm_replace(tab_id, path, window, cx);
+        } else {
+            self.reload(tab_id, path, window, cx);
+        }
+    }
+
+    /// Show the text another app saved to `path` in the tab with `tab_id`,
+    /// which has no edits of its own, keeping the cursor on its line.
+    fn reload(&mut self, tab_id: u64, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_busy() {
+            return;
+        }
+        let read = cx.background_spawn({
+            let path = path.clone();
+            async move { document_file::read_with_stamp(&path) }
+        });
+        self.set_editor_readonly(true, cx);
+        self.load_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = read.await;
+            this.update_in(cx, |this, window, cx| {
+                this.load_task = None;
+                this.set_editor_readonly(false, cx);
+                let name = file_name(&path);
+                match result {
+                    // Tabs cannot change during a read, but a tab that is no
+                    // longer shown or was edited meanwhile is left alone.
+                    Ok((text, stamp))
+                        if this.tab().id == tab_id && !this.tab().document.is_dirty() =>
+                    {
+                        let cursor = this.tab().editor.read(cx).cursor_position();
+                        this.show_document(DocumentFile::saved(path, stamp), &text, window, cx);
+                        if this.layout.shows_editor() {
+                            this.tab().editor.update(cx, |editor, cx| {
+                                let last_line = editor.text().lines_len().saturating_sub(1);
+                                let line = cursor.line.min(last_line as u32);
+                                editor.set_cursor_position(
+                                    Position::new(line, cursor.character),
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }
+                        window.push_notification(
+                            Notification::info(format!(
+                                "“{name}” was changed by another app. Neon now shows that version."
+                            )),
+                            cx,
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(error) => window.push_notification(
+                        Notification::error(format!("Couldn’t reload “{name}”. {error}.")),
+                        cx,
+                    ),
                 }
                 cx.notify();
             })
