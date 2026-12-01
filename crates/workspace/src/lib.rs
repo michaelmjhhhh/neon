@@ -2,6 +2,7 @@
 
 mod change_tree;
 mod commit_graph;
+mod default_app;
 mod document_file;
 mod editor_pane;
 mod find_bar;

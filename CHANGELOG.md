@@ -33,6 +33,11 @@ Groups, in this order:
 
 - Open files follow changes other apps save to them, such as a sync, `git pull` or an agent editing the note. A tab without unsaved edits shows the new text at once, keeping its cursor and the line you are reading in place, and Undo brings back what it showed before; a tab with unsaved edits keeps them and says the file changed.
 - When saving finds the file changed by another app, the dialog can also use the file’s version instead of yours; Undo brings your edits back.
+- Settings → Editor shows which app Finder opens Markdown files in, with a Make Default button that asks macOS to use Neon (macOS 12 or later).
+
+### Changed
+
+- Neon now ranks itself a default editor for Markdown files instead of an alternate one, so Finder can pick it when you have not chosen an app.
 
 ### Removed
 
