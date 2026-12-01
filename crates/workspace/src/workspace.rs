@@ -45,7 +45,7 @@ use markdown_preview::{MarkdownPreview, OpenLinkedFile};
 use serde::{Deserialize, Serialize};
 
 use crate::KEY_CONTEXT;
-use crate::document_file::DocumentFile;
+use crate::document_file::{self, DocumentFile, WriteError};
 use crate::inline_format::{self, Style};
 use crate::list_continuation;
 use crate::present_now::{self, NativeView};
@@ -649,7 +649,7 @@ impl Workspace {
             let path = path.clone();
             async move {
                 let path = std::fs::canonicalize(path)?;
-                std::fs::read_to_string(&path).map(|text| (path, text))
+                document_file::read_with_stamp(&path).map(|(text, stamp)| (path, text, stamp))
             }
         });
         self.set_editor_readonly(true, cx);
@@ -661,7 +661,7 @@ impl Workspace {
                 match result {
                     // Tabs cannot change during a read, so a match here is
                     // another tab, reached through a different path.
-                    Ok((path, _))
+                    Ok((path, _, _))
                         if this.tab().document.path() != Some(path.as_path())
                             && this.tab_index_of_path(&path).is_some() =>
                     {
@@ -669,9 +669,9 @@ impl Workspace {
                             this.activate_tab(ix, window, cx);
                         }
                     }
-                    Ok((path, text)) => {
+                    Ok((path, text, stamp)) => {
                         let previous_focus = window.focused(cx);
-                        this.show_document(Some(path), &text, window, cx);
+                        this.show_document(DocumentFile::saved(path, stamp), &text, window, cx);
                         if let Some(focus) = previous_focus {
                             focus.focus(window, cx);
                         }
@@ -720,7 +720,7 @@ impl Workspace {
 
     fn show_document(
         &mut self,
-        path: Option<PathBuf>,
+        document: DocumentFile,
         text: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -733,12 +733,12 @@ impl Workspace {
             .update(cx, |count, cx| count.set_source(source.clone(), cx));
         self.update_outline(true, cx);
         self.count_selection(cx);
-        let base_dir = path.as_deref().and_then(Path::parent).map(Arc::from);
+        let base_dir = document.path().and_then(Path::parent).map(Arc::from);
         self.tab()
             .preview
             .update(cx, |preview, cx| preview.load_source(source, base_dir, cx));
         let tab = self.tab_mut();
-        tab.document = path.map(DocumentFile::saved).unwrap_or_default();
+        tab.document = document;
         tab.revealed_cursor = None;
         tab.text_version += 1;
         self.lint_visible_tabs(cx);
@@ -986,7 +986,7 @@ impl Workspace {
             self.prompt_create_file(window, cx);
         } else {
             self.confirm_discard(window, cx, |this, window, cx| {
-                this.show_document(None, "", window, cx);
+                this.show_document(DocumentFile::default(), "", window, cx);
             });
         }
     }
@@ -1031,7 +1031,7 @@ impl Workspace {
 
     fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
         match self.tab().document.path() {
-            Some(path) => self.save_to(path.to_path_buf(), window, cx),
+            Some(path) => self.save_to(path.to_path_buf(), true, window, cx),
             None => self.prompt_save_as(window, cx),
         }
     }
@@ -1067,7 +1067,8 @@ impl Workspace {
             };
             this.update_in(cx, |this, window, cx| {
                 if this.return_to_tab(tab_id, window, cx) {
-                    this.save_to(path, window, cx);
+                    // The save panel already asked before replacing a file.
+                    this.save_to(path, false, window, cx);
                 }
             })
             .ok();
@@ -1167,7 +1168,11 @@ impl Workspace {
     }
 
     /// Write the current text to `path` on a background thread.
-    fn save_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    ///
+    /// With `check`, a file another app wrote since the document last read
+    /// or saved it is left alone, and the user is asked whether to replace
+    /// it; see [`Self::confirm_replace`].
+    fn save_to(&mut self, path: PathBuf, check: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_busy() {
             return;
         }
@@ -1209,28 +1214,34 @@ impl Workspace {
             let read = this.update(cx, |this, cx| {
                 let tab = this.tabs.iter().find(|tab| tab.id == tab_id)?;
                 let text = tab.editor.read(cx).text().clone();
-                Some((tab.document.edit_revision(), text))
+                // Only the document's own file has a stamp to compare.
+                let expected = tab
+                    .document
+                    .disk_stamp()
+                    .filter(|_| check && tab.document.path() == Some(path.as_path()));
+                Some((tab.document.edit_revision(), text, expected))
             });
-            let Ok(Some((revision, text))) = read else {
+            let Ok(Some((revision, text, expected))) = read else {
                 this.update(cx, |this, _| this.save_task = None).ok();
                 return;
             };
             let write = cx.background_spawn({
                 let path = path.clone();
                 async move {
-                    std::fs::write(&path, text.to_string())?;
-                    std::fs::canonicalize(path)
+                    let stamp =
+                        document_file::write_unless_changed(&path, &text.to_string(), expected)?;
+                    Ok::<_, WriteError>((std::fs::canonicalize(path)?, stamp))
                 }
             });
             let result = write.await;
             this.update_in(cx, |this, window, cx| {
                 this.save_task = None;
                 match result {
-                    Ok(path) => {
+                    Ok((path, stamp)) => {
                         // Tabs cannot change while a save runs, but the
                         // saved tab is found by id all the same.
                         if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.id == tab_id) {
-                            tab.document.record_save(path, revision);
+                            tab.document.record_save(path, revision, stamp);
                             let base_dir =
                                 tab.document.path().and_then(Path::parent).map(Arc::from);
                             tab.preview
@@ -1245,7 +1256,10 @@ impl Workspace {
                         this.update_window_title(window);
                         this.refresh_folder(&RefreshFolder, window, cx);
                     }
-                    Err(error) => {
+                    Err(WriteError::ChangedOnDisk) => {
+                        this.confirm_replace(tab_id, path, window, cx);
+                    }
+                    Err(WriteError::Io(error)) => {
                         let name = file_name(&path);
                         window.push_notification(
                             Notification::error(format!("Couldn’t save “{name}”. {error}.")),
@@ -1258,6 +1272,42 @@ impl Workspace {
             .ok();
         }));
         cx.notify();
+    }
+
+    /// Ask whether to replace `path`, which another app wrote since the tab
+    /// last read or saved it, with the tab's text.
+    fn confirm_replace(
+        &mut self,
+        tab_id: u64,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.weak_entity();
+        let title = format!("“{}” changed on disk", file_name(&path));
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (this, path) = (this.clone(), path.clone());
+            alert
+                .title(title.clone())
+                .description(
+                    "Another app changed this file after Neon opened or saved it. \
+                     Saving replaces those changes with yours.",
+                )
+                .confirm()
+                .ok_text("Replace")
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text("Cancel")
+                .on_ok(move |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        // The answer is for the tab the alert named.
+                        if this.return_to_tab(tab_id, window, cx) {
+                            this.save_to(path.clone(), false, window, cx);
+                        }
+                    })
+                    .ok();
+                    true
+                })
+        });
     }
 
     fn sync_tree_selection(&self, cx: &mut Context<Self>) {
@@ -1583,11 +1633,8 @@ impl Workspace {
         let create = cx.background_spawn({
             let path = path.clone();
             async move {
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&path)?;
-                std::fs::canonicalize(path)
+                let stamp = document_file::create_new(&path)?;
+                std::fs::canonicalize(path).map(|path| (path, stamp))
             }
         });
         self.set_editor_readonly(true, cx);
@@ -1597,8 +1644,8 @@ impl Workspace {
                 this.load_task = None;
                 this.set_editor_readonly(false, cx);
                 match result {
-                    Ok(path) => {
-                        this.show_document(Some(path), "", window, cx);
+                    Ok((path, stamp)) => {
+                        this.show_document(DocumentFile::saved(path, stamp), "", window, cx);
                         this.refresh_folder(&RefreshFolder, window, cx);
                     }
                     Err(error) => window.push_notification(
@@ -2172,7 +2219,7 @@ impl Workspace {
             if self.tabs.len() > 1 {
                 self.remove_tab(ix, window, cx);
             } else {
-                self.show_document(None, "", window, cx);
+                self.show_document(DocumentFile::default(), "", window, cx);
             }
             closed_any = true;
         }

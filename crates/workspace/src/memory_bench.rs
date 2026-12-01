@@ -142,7 +142,7 @@ impl MemoryBench {
     ) -> anyhow::Result<()> {
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.set_layout(LayoutMode::Split, window, cx);
-            workspace.show_document(None, "", window, cx);
+            workspace.show_document(crate::DocumentFile::default(), "", window, cx);
         })?;
         self.settle(workspace, cx).await
     }

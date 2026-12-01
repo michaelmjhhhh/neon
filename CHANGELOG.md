@@ -35,6 +35,7 @@ Groups, in this order:
 
 ### Fixed
 
+- Saving no longer silently overwrites a file another app changed since Neon opened or saved it, such as a sync from another device or a `git pull`; Neon asks whether to replace it.
 - Guide lines under nested list items show in the editor; before, only a stray piece of them appeared in the status bar.
 
 ### Performance
