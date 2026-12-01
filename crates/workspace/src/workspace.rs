@@ -21,7 +21,7 @@ use gpui_kit::component::empty::{
 };
 use gpui_kit::component::input::{
     self, EditorState, Enter, Escape, Indent, IndentInline, Input, InputEvent, InputState,
-    MoveDown, MoveUp, Outdent, OutdentInline, Position, RopeExt as _,
+    MoveDown, MoveUp, Outdent, OutdentInline, RopeExt as _,
 };
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -58,6 +58,7 @@ use crate::zen::{Zen, ZenView};
 
 mod attachments;
 mod changes;
+mod disk;
 mod history;
 mod lint;
 mod outline;
@@ -349,6 +350,14 @@ pub struct Workspace {
     load_task: Option<Task<()>>,
     save_task: Option<Task<()>>,
     export_task: Option<Task<()>>,
+    /// Follows the folders of the open files; see [`disk`].
+    file_watcher: Option<disk::FileWatcher>,
+    watch_task: Option<Task<()>>,
+    /// A check of the open files against their files on disk, or the wait
+    /// before one.
+    disk_check: Option<Task<()>>,
+    /// Another check was asked for while one ran.
+    disk_recheck: bool,
     /// An editor change waiting to be drawn ahead of the next display refresh.
     eager_draw: Option<Task<()>>,
     /// When a frame was last presented ahead of the display refresh.
@@ -476,6 +485,8 @@ impl Workspace {
                     this.relint(cx);
                     // Commits made in Terminal meanwhile show up on return.
                     this.refresh_changes(cx);
+                    // So do edits other apps saved to open files.
+                    this.check_open_files(window, cx);
                 }
             }),
             // A focused element that leaves the window, such as the commit
@@ -494,7 +505,7 @@ impl Workspace {
             }),
         ];
 
-        let workspace = Self {
+        let mut workspace = Self {
             tabs: vec![tab],
             active_tab: 0,
             splits: Vec::new(),
@@ -548,6 +559,10 @@ impl Workspace {
             load_task: None,
             save_task: None,
             export_task: None,
+            file_watcher: None,
+            watch_task: None,
+            disk_check: None,
+            disk_recheck: false,
             eager_draw: None,
             last_eager_present: None,
             _subscriptions: subscriptions,
@@ -556,6 +571,7 @@ impl Workspace {
         // A window that opens without its preview leaves it idle.
         workspace.sync_previews(cx);
         workspace.install_close_guard(window, cx);
+        workspace.watch_files(window, cx);
         workspace.update_window_title(window);
         // Focus can only land on an element that has been rendered.
         cx.on_next_frame(window, |this, window, cx| this.focus_content(window, cx));
@@ -739,8 +755,12 @@ impl Workspace {
             .update(cx, |preview, cx| preview.load_source(source, base_dir, cx));
         let tab = self.tab_mut();
         tab.document = document;
+        tab.noticed_change = None;
+        tab.take_in = None;
+        tab.external_edit = None;
         tab.revealed_cursor = None;
         tab.text_version += 1;
+        self.watch_open_files();
         self.lint_visible_tabs(cx);
         self.remember_session(cx);
         self.sync_tree_selection(cx);
@@ -763,8 +783,13 @@ impl Workspace {
             return;
         };
         let tab = &mut self.tabs[ix];
+        // A change another app made, taken in by `disk`: neither an unsaved
+        // edit nor typing. Known by the length it leaves the text.
+        let external = tab.external_edit.take() == Some(editor.read(cx).text().len());
         let was_dirty = tab.document.is_dirty();
-        tab.document.record_edit();
+        if !external {
+            tab.document.record_edit();
+        }
         self.text_changed(ix, cx);
         let tab = &mut self.tabs[ix];
         // Cloning the rope is O(1); the preview flattens it off the UI thread.
@@ -778,8 +803,10 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let cursor = editor.read(cx).cursor();
-        self.update_slash_menu(editor, &source, cursor, true, cx);
+        if !external {
+            let cursor = editor.read(cx).cursor();
+            self.update_slash_menu(editor, &source, cursor, true, cx);
+        }
         // The Editor layout's readable column widens with the gutter when
         // the line count gains a digit, as at line 1000. Full width and
         // other layouts do not measure the column, so typing there never
@@ -798,8 +825,10 @@ impl Workspace {
         self.update_outline(false, cx);
         self.count_selection(cx);
         self.zen_follow_cursor(cx);
-        self.hide_zen_chrome(cx);
-        self.draw_soon(window, cx);
+        if !external {
+            self.hide_zen_chrome(cx);
+            self.draw_soon(window, cx);
+        }
         // Only the first edit changes this view; the cursor position and word
         // count notify through their own paths, so typing stays cheap.
         if !was_dirty {
@@ -1216,10 +1245,10 @@ impl Workspace {
         self.save_task = Some(cx.spawn_in(window, async move |this, cx| {
             if let Some(disk_check) = disk_check {
                 match disk_check.await {
-                    Ok(DiskCheck::Changed) => {
+                    Ok(DiskCheck::Changed(changed)) => {
                         this.update_in(cx, |this, window, cx| {
                             this.save_task = None;
-                            this.resolve_conflict(tab_id, path, window, cx);
+                            this.resolve_conflict(tab_id, path, changed.stamp, window, cx);
                             cx.notify();
                         })
                         .ok();
@@ -1267,6 +1296,7 @@ impl Workspace {
                         // saved tab is found by id all the same.
                         if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.id == tab_id) {
                             tab.document.record_save(path, revision, stamp);
+                            tab.noticed_change = None;
                             let base_dir =
                                 tab.document.path().and_then(Path::parent).map(Arc::from);
                             tab.preview
@@ -1277,13 +1307,14 @@ impl Workspace {
                         {
                             this.remove_tab(ix, window, cx);
                         }
+                        this.watch_open_files();
                         this.remember_session(cx);
                         this.update_window_title(window);
                         this.refresh_folder(&RefreshFolder, window, cx);
                     }
                     // Written by another app since the check above.
                     Err(WriteError::ChangedOnDisk) => {
-                        this.resolve_conflict(tab_id, path, window, cx);
+                        this.resolve_conflict(tab_id, path, None, window, cx);
                     }
                     Err(WriteError::Io(error)) => {
                         let name = file_name(&path);
@@ -1298,121 +1329,6 @@ impl Workspace {
             .ok();
         }));
         cx.notify();
-    }
-
-    /// Handle a save that found `path` written by another app since the tab
-    /// with `tab_id` last read or saved it. A tab with no edits of its own
-    /// shows the new text, as replacing the file would only undo the other
-    /// app's changes; a tab with edits asks first.
-    fn resolve_conflict(
-        &mut self,
-        tab_id: u64,
-        path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let edited = self
-            .tabs
-            .iter()
-            .find(|tab| tab.id == tab_id)
-            .is_some_and(|tab| tab.document.is_dirty());
-        if edited {
-            self.confirm_replace(tab_id, path, window, cx);
-        } else {
-            self.reload(tab_id, path, window, cx);
-        }
-    }
-
-    /// Show the text another app saved to `path` in the tab with `tab_id`,
-    /// which has no edits of its own, keeping the cursor on its line.
-    fn reload(&mut self, tab_id: u64, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_busy() {
-            return;
-        }
-        let read = cx.background_spawn({
-            let path = path.clone();
-            async move { document_file::read_with_stamp(&path) }
-        });
-        self.set_editor_readonly(true, cx);
-        self.load_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = read.await;
-            this.update_in(cx, |this, window, cx| {
-                this.load_task = None;
-                this.set_editor_readonly(false, cx);
-                let name = file_name(&path);
-                match result {
-                    // Tabs cannot change during a read, but a tab that is no
-                    // longer shown or was edited meanwhile is left alone.
-                    Ok((text, stamp))
-                        if this.tab().id == tab_id && !this.tab().document.is_dirty() =>
-                    {
-                        let cursor = this.tab().editor.read(cx).cursor_position();
-                        this.show_document(DocumentFile::saved(path, stamp), &text, window, cx);
-                        if this.layout.shows_editor() {
-                            this.tab().editor.update(cx, |editor, cx| {
-                                let last_line = editor.text().lines_len().saturating_sub(1);
-                                let line = cursor.line.min(last_line as u32);
-                                editor.set_cursor_position(
-                                    Position::new(line, cursor.character),
-                                    window,
-                                    cx,
-                                );
-                            });
-                        }
-                        window.push_notification(
-                            Notification::info(format!(
-                                "“{name}” was changed by another app. Neon now shows that version."
-                            )),
-                            cx,
-                        );
-                    }
-                    Ok(_) => {}
-                    Err(error) => window.push_notification(
-                        Notification::error(format!("Couldn’t reload “{name}”. {error}.")),
-                        cx,
-                    ),
-                }
-                cx.notify();
-            })
-            .ok();
-        }));
-        cx.notify();
-    }
-
-    /// Ask whether to replace `path`, which another app wrote since the tab
-    /// last read or saved it, with the tab's text.
-    fn confirm_replace(
-        &mut self,
-        tab_id: u64,
-        path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let this = cx.weak_entity();
-        let title = format!("“{}” changed on disk", file_name(&path));
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (this, path) = (this.clone(), path.clone());
-            alert
-                .title(title.clone())
-                .description(
-                    "Another app changed this file after Neon opened or saved it. \
-                     Saving replaces those changes with yours.",
-                )
-                .confirm()
-                .ok_text("Replace")
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Cancel")
-                .on_ok(move |_, window, cx| {
-                    this.update(cx, |this, cx| {
-                        // The answer is for the tab the alert named.
-                        if this.return_to_tab(tab_id, window, cx) {
-                            this.save_to(path.clone(), false, window, cx);
-                        }
-                    })
-                    .ok();
-                    true
-                })
-        });
     }
 
     fn sync_tree_selection(&self, cx: &mut Context<Self>) {
@@ -2152,6 +2068,7 @@ impl Workspace {
         if let Some(path) = self.copied_entry.as_deref().and_then(moved) {
             self.copied_entry = Some(path);
         }
+        self.watch_open_files();
         self.remember_session(cx);
         self.update_window_title(window);
         if let Some(folder) = self.folder.clone() {

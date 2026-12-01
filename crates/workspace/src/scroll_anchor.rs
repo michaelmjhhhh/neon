@@ -49,6 +49,16 @@ impl ScrollAnchor {
         })
     }
 
+    /// The buffer row at the top of the view.
+    pub(crate) fn row(&self) -> usize {
+        self.row
+    }
+
+    /// How far the row's top sat below the viewport's top, in line heights.
+    pub(crate) fn lines(&self) -> f32 {
+        self.offset
+    }
+
     /// Bring `row` to `lines` line heights below the viewport's top over the
     /// next layouts at text size `size`, as for a jump to a heading.
     pub(crate) fn to_row(row: usize, lines: f32, size: f32) -> Self {

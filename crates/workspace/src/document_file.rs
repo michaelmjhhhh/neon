@@ -55,14 +55,22 @@ fn hash(contents: &[u8]) -> u64 {
 
 /// How the file at a path compares with a [`DiskStamp`]; see
 /// [`check_disk`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiskCheck {
     /// The file has the stamp's contents, under this stamp now.
     Unchanged(DiskStamp),
     /// Another app wrote different contents.
-    Changed,
+    Changed(ChangedFile),
     /// There is no file at the path.
     Missing,
+}
+
+/// What another app left in a file: its contents, read to compare them, and
+/// their stamp.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedFile {
+    pub stamp: Option<DiskStamp>,
+    pub contents: Vec<u8>,
 }
 
 /// Compare the file at `path` with `expected`, reading it only if its time
@@ -81,7 +89,7 @@ pub fn check_disk(path: &Path, expected: DiskStamp) -> io::Result<DiskCheck> {
     file.read_to_end(&mut contents)?;
     Ok(match DiskStamp::new(&metadata, &contents) {
         Some(current) if current.hash == expected.hash => DiskCheck::Unchanged(current),
-        _ => DiskCheck::Changed,
+        stamp => DiskCheck::Changed(ChangedFile { stamp, contents }),
     })
 }
 
@@ -133,7 +141,7 @@ pub fn write_unless_changed(
     expected: Option<DiskStamp>,
 ) -> Result<Option<DiskStamp>, WriteError> {
     if let Some(expected) = expected
-        && check_disk(path, expected)? == DiskCheck::Changed
+        && let DiskCheck::Changed(_) = check_disk(path, expected)?
     {
         return Err(WriteError::ChangedOnDisk);
     }
@@ -159,6 +167,12 @@ impl DocumentFile {
     /// The file's stamp as of the last read or save.
     pub fn disk_stamp(&self) -> Option<DiskStamp> {
         self.disk
+    }
+
+    /// Record that the file now has stamp `disk`, as after another app
+    /// rewrote it unchanged, or after the document took in its new text.
+    pub fn set_disk_stamp(&mut self, disk: Option<DiskStamp>) {
+        self.disk = disk;
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -193,6 +207,12 @@ impl DocumentFile {
     /// saved stay, and the next save writes them there.
     pub fn moved_to(&mut self, path: PathBuf) {
         self.path = Some(path);
+    }
+
+    /// Record that the text as of `revision` matches the file, as after the
+    /// document took in what another app wrote to it.
+    pub fn record_saved_revision(&mut self, revision: u64) {
+        self.saved_revision = revision;
     }
 
     /// Record that the text as of `revision` was written to `path`, leaving
@@ -283,7 +303,11 @@ mod tests {
 
         // Another app saves a longer version.
         std::fs::write(&path, "# Notes\n\nFrom my phone.\n").unwrap();
-        assert_eq!(check_disk(&path, stamp).unwrap(), DiskCheck::Changed);
+        let DiskCheck::Changed(changed) = check_disk(&path, stamp).unwrap() else {
+            panic!("another app's text is a change");
+        };
+        assert_eq!(changed.contents, b"# Notes\n\nFrom my phone.\n");
+        assert_eq!(changed.stamp, read_with_stamp(&path).unwrap().1);
         let result = write_unless_changed(&path, "# Mine\n", Some(stamp));
         assert!(matches!(result, Err(WriteError::ChangedOnDisk)));
         assert_eq!(

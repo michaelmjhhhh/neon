@@ -44,6 +44,14 @@ pub(super) struct DocumentTab {
     /// The text version last linted, or being linted.
     pub(super) linted_version: Option<u64>,
     pub(super) lint_task: Option<Task<()>>,
+    /// The stamp of a change another app made to the file while the tab had
+    /// edits of its own, once the user was told of it; see [`super::disk`].
+    pub(super) noticed_change: Option<crate::document_file::DiskStamp>,
+    /// Bringing the text to what another app saved; see [`super::disk`].
+    pub(super) take_in: Option<Task<()>>,
+    /// The text length a change from another app leaves, until its change
+    /// event arrives, so the event is not taken for typing.
+    pub(super) external_edit: Option<usize>,
     _subscriptions: [Subscription; 5],
 }
 
@@ -114,6 +122,9 @@ impl DocumentTab {
             text_version: 0,
             linted_version: None,
             lint_task: None,
+            noticed_change: None,
+            take_in: None,
+            external_edit: None,
             _subscriptions: subscriptions,
         }
     }
@@ -389,6 +400,7 @@ impl Workspace {
         });
         self.unpair(removed);
         self.tabs.remove(ix);
+        self.watch_open_files();
         if let Some(ix) = partner
             .filter(|_| was_active)
             .and_then(|id| self.tabs.iter().position(|tab| tab.id == id))
