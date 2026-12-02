@@ -31,6 +31,7 @@ Neon is built on [GPUI](https://github.com/zed-industries/zed/tree/main/crates/g
 - **Markdown highlighting** in the editor, with line numbers you can hide.
 - **Lists that continue themselves.** Enter starts the next bullet, number or task; Tab and Shift+Tab indent and outdent the item.
 - **Slash commands.** Type `/` on an empty line to insert a list, task list, code block, link, image or table. Add a size or language: `/table 4x5`, `/bullet 5`, `/code rust`.
+- **Paste or drop images.** A pasted screenshot, or a file pasted or dropped from Finder, is saved in an `assets` folder beside the note and linked at the cursor.
 - **Find and replace** in a compact bar at the editor's corner.
 - **Linting.** Rules for spacing, headings, lists, emphasis, tables and Chinese–English spacing mark issues in the editor; <kbd>⌥</kbd> <kbd>⇧</kbd> <kbd>F</kbd> fixes them in one undoable step, and saving can fix spacing. A `.neonlint.toml` sets the rules for a folder and everything in it. See [Linting](docs/linting.md).
 

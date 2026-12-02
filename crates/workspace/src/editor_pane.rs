@@ -21,6 +21,11 @@ use crate::slash_commands::SlashMenu;
 use crate::slash_menu;
 use crate::typography::Typography;
 
+/// Takes a paste the editor would insert as text, such as an image, and
+/// returns whether it did; see [`Editor::on_paste`].
+pub(crate) type PasteHandler =
+    Rc<dyn Fn(&gpui_kit::ClipboardItem, &mut Window, &mut gpui_kit::App) -> bool>;
+
 /// The source editor as its own view, so the workspace can cache it: a
 /// keystroke re-renders this view alone, and a preview update or status
 /// change reuses the editor's last frame instead of laying it out again.
@@ -33,6 +38,7 @@ pub(crate) struct EditorPane {
     typography: Entity<Typography>,
     find_bar: Entity<FindBar>,
     slash_menu: Entity<SlashMenu>,
+    on_paste: PasteHandler,
     readonly: bool,
     /// The editor's text as of its last layout.
     laid_out_text: Rc<RefCell<Rope>>,
@@ -59,6 +65,7 @@ impl EditorPane {
         preview: Entity<MarkdownPreview>,
         typography: Entity<Typography>,
         slash_menu: Entity<SlashMenu>,
+        on_paste: PasteHandler,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -69,6 +76,7 @@ impl EditorPane {
             typography,
             find_bar,
             slash_menu,
+            on_paste,
             readonly: false,
             laid_out_text: Rc::default(),
             laid_out_size: Rc::default(),
@@ -208,6 +216,7 @@ impl Render for EditorPane {
             align_caret: self.align_caret.clone(),
         });
         let size = typography.editor_size(cx);
+        let on_paste = self.on_paste.clone();
         let slash_menu = slash_menu::render(
             &self.slash_menu,
             &self.editor,
@@ -244,6 +253,7 @@ impl Render for EditorPane {
                     .text_size(gpui_kit::rems(typography.editor_size(cx) / 16.))
                     // The workspace sheet draws the boundary; the editor stays flat.
                     .bordered(false)
+                    .on_paste(move |item, window, cx| on_paste(item, window, cx))
                     .size_full(),
             )
             .child(

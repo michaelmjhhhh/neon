@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::rc::Rc;
 
 use gpui_kit::base::{Tab, Tabs};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -21,7 +22,7 @@ use markdown_preview::MarkdownPreview;
 use super::{CloseTab, NewTab, Workspace, file_name, home_dir, split_extension};
 use crate::KEY_CONTEXT;
 use crate::document_file::DocumentFile;
-use crate::editor_pane::EditorPane;
+use crate::editor_pane::{EditorPane, PasteHandler};
 use crate::slash_commands::SlashMenu;
 use crate::typography::Typography;
 use crate::zen::ZenFocus;
@@ -85,12 +86,22 @@ impl DocumentTab {
             preview.set_typography(font, scale, cx);
             preview.set_readable_line_length(readable_line_length, cx);
         });
+        // An image or files from Finder pasted here go in as attachments.
+        let on_paste: PasteHandler = {
+            let workspace = cx.weak_entity();
+            Rc::new(move |item, window, cx| {
+                workspace
+                    .update(cx, |this, cx| this.paste_into_note(id, item, window, cx))
+                    .unwrap_or(false)
+            })
+        };
         let editor_pane = cx.new(|cx| {
             EditorPane::new(
                 editor.clone(),
                 preview.clone(),
                 typography.clone(),
                 slash_menu.clone(),
+                on_paste,
                 window,
                 cx,
             )

@@ -483,6 +483,69 @@ pub(super) fn copy_entry(source: &Path, directory: &Path) -> io::Result<PathBuf>
     }
 }
 
+/// The folder pasted and dropped files go in for a note in `note_dir`:
+/// `assets` beside the note, or the note's own folder.
+pub(super) fn attachment_folder(note_dir: &Path, in_assets: bool) -> PathBuf {
+    if in_assets {
+        note_dir.join("assets")
+    } else {
+        note_dir.to_path_buf()
+    }
+}
+
+/// Copy the file at `source` into `directory`, made first if it is not
+/// there yet, under the first free name as [`copy_entry`] picks it.
+pub(super) fn copy_attachment(source: &Path, directory: &Path) -> io::Result<PathBuf> {
+    fs::create_dir_all(directory)?;
+    copy_entry(source, directory)
+}
+
+/// Write `bytes` into `directory`, made first if it is not there yet, as
+/// `stem.extension`, or if that is taken `stem-2.extension` and so on, and
+/// return the new file's path. Nothing is ever overwritten.
+pub(super) fn write_new_file(
+    directory: &Path,
+    stem: &str,
+    extension: &str,
+    bytes: &[u8],
+) -> io::Result<PathBuf> {
+    use std::io::Write as _;
+    fs::create_dir_all(directory)?;
+    for n in 1u64.. {
+        let name = match n {
+            1 => format!("{stem}.{extension}"),
+            n => format!("{stem}-{n}.{extension}"),
+        };
+        let target = directory.join(name);
+        // Creating the file claims its name, as in `copy_file`.
+        let mut file = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        return match file.write_all(bytes) {
+            Ok(()) => Ok(target),
+            Err(error) => {
+                drop(file);
+                let _ = fs::remove_file(&target);
+                Err(error)
+            }
+        };
+    }
+    unreachable!("file names never run out")
+}
+
+/// Whether `path` is in `folder` or below it, after resolving links, so a
+/// file reached through `/tmp` is found in `/private/tmp`.
+pub(super) fn is_inside(path: &Path, folder: &Path) -> bool {
+    let resolve = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    resolve(path).starts_with(resolve(folder))
+}
+
 fn copy_file(source: &Path, directory: &Path, name: &str) -> io::Result<PathBuf> {
     for candidate in copy_names(name, false) {
         let target = directory.join(candidate);
@@ -836,6 +899,82 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["notes", "notes copy"]);
+    }
+
+    #[test]
+    fn puts_attachments_in_assets_or_beside_the_note() {
+        let notes = Path::new("/notes/daily");
+        assert_eq!(
+            attachment_folder(notes, true),
+            Path::new("/notes/daily/assets")
+        );
+        assert_eq!(attachment_folder(notes, false), notes);
+    }
+
+    #[test]
+    fn writes_new_files_under_a_free_name_and_makes_the_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let assets = root.path().join("notes/assets");
+
+        let first = write_new_file(&assets, "image-20261202-143015", "png", b"one").unwrap();
+        let second = write_new_file(&assets, "image-20261202-143015", "png", b"two").unwrap();
+        fs::write(assets.join("image-20261202-143015-3.png"), b"taken").unwrap();
+        let fourth = write_new_file(&assets, "image-20261202-143015", "png", b"four").unwrap();
+
+        assert_eq!(first, assets.join("image-20261202-143015.png"));
+        assert_eq!(second, assets.join("image-20261202-143015-2.png"));
+        assert_eq!(fourth, assets.join("image-20261202-143015-4.png"));
+        assert_eq!(fs::read(&first).unwrap(), b"one");
+        assert_eq!(fs::read(&second).unwrap(), b"two");
+        assert_eq!(
+            fs::read(assets.join("image-20261202-143015-3.png")).unwrap(),
+            b"taken"
+        );
+        assert_eq!(fs::read(&fourth).unwrap(), b"four");
+    }
+
+    #[test]
+    fn copies_attachments_into_a_new_folder_without_overwriting() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let downloads = root.join("downloads");
+        fs::create_dir_all(&downloads).unwrap();
+        fs::write(downloads.join("photo.png"), b"new").unwrap();
+        let assets = root.join("notes/assets");
+
+        let first = copy_attachment(&downloads.join("photo.png"), &assets).unwrap();
+        let second = copy_attachment(&downloads.join("photo.png"), &assets).unwrap();
+
+        assert_eq!(first, assets.join("photo.png"));
+        assert_eq!(second, assets.join("photo copy.png"));
+        assert_eq!(fs::read(&first).unwrap(), b"new");
+        // The source stays where it was.
+        assert_eq!(fs::read(downloads.join("photo.png")).unwrap(), b"new");
+    }
+
+    #[test]
+    fn tells_files_inside_a_folder_from_files_beside_it() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        fs::create_dir_all(root.join("notes/assets")).unwrap();
+        fs::create_dir_all(root.join("notes-archive")).unwrap();
+        fs::write(root.join("notes/assets/a.png"), b"").unwrap();
+        fs::write(root.join("notes-archive/b.png"), b"").unwrap();
+        // The same folder through a link still counts as inside.
+        std::os::unix::fs::symlink(root.join("notes"), root.join("link")).unwrap();
+
+        assert!(is_inside(
+            &root.join("notes/assets/a.png"),
+            &root.join("notes")
+        ));
+        assert!(is_inside(
+            &root.join("link/assets/a.png"),
+            &root.join("notes")
+        ));
+        assert!(!is_inside(
+            &root.join("notes-archive/b.png"),
+            &root.join("notes")
+        ));
     }
 
     #[test]

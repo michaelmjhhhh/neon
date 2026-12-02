@@ -8709,9 +8709,11 @@ version = "0.22.0"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
+ "chrono",
  "export",
  "futures",
  "gpui-kit",
+ "image",
  "lint",
  "markdown 0.22.0",
  "markdown_preview",
