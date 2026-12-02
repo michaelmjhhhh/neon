@@ -29,7 +29,7 @@ use gpui_kit::{
 };
 
 use super::{OpenRecentFolder, SwitchFolder, Workspace, home_dir};
-use crate::recent_folders::{self, RecentFolder};
+use crate::recent_folders::{self, Label, RecentFolder};
 
 gpui_kit::actions!(
     folder_switcher,
@@ -52,6 +52,10 @@ struct Switcher {
     /// off the main thread: a folder on a network drive that is no longer
     /// connected can take seconds to answer. Empty until the check ends.
     missing: Rc<RefCell<HashSet<PathBuf>>>,
+    /// The folder just pinned or unpinned, until the highlight has moved
+    /// with it to its new group: until then the highlighted position holds
+    /// another folder.
+    pinning: Rc<RefCell<Option<PathBuf>>>,
 }
 
 impl Switcher {
@@ -103,6 +107,7 @@ impl Switcher {
         // The row moves to the other group. Once the list is drawn with it
         // there, keep it highlighted.
         let (switcher, path) = (self.clone(), folder.path().to_path_buf());
+        *self.pinning.borrow_mut() = Some(path.clone());
         window.on_next_frame(move |window, cx| {
             let index =
                 switcher
@@ -116,6 +121,7 @@ impl Switcher {
             switcher.state.update(cx, |state, cx| {
                 state.set_selected_index(index, window, cx);
             });
+            *switcher.pinning.borrow_mut() = None;
         });
         window.refresh();
     }
@@ -128,20 +134,16 @@ impl Switcher {
     /// One row: the folder's name, and where it is in its own column on
     /// the trailing side, which Pin and Remove take over while the pointer
     /// is on the row. Two folders named `notes` read apart by where they
-    /// are: `~/work` and `~/personal`.
+    /// are: `~/work` and `~/personal`; see `recent_folders::location`.
     fn row(&self, folder: &RecentFolder, label: Label, cx: &App) -> CommandItem {
         let path = folder.path().to_path_buf();
         let missing = self.missing.borrow().contains(&path);
         let home = home_dir();
         let shown_path: SharedString = recent_folders::display_path(&path, home.as_deref()).into();
-        let location: SharedString = if missing {
-            "Not found".into()
-        } else {
-            path.parent()
-                .map(|parent| recent_folders::display_path(parent, home.as_deref()))
-                .unwrap_or_default()
-                .into()
-        };
+        let (rest, parents) =
+            recent_folders::location(&path, label.parents.as_deref(), home.as_deref());
+        let (rest, parents) = (SharedString::from(rest), SharedString::from(parents));
+        let name = SharedString::from(label.name.clone());
         let group: SharedString = format!("folder-row-{}", path.display()).into();
         let switcher = self.clone();
         let folder = folder.clone();
@@ -149,7 +151,7 @@ impl Switcher {
         CommandItem::new()
             // Searched by name and by path, so `work/notes` finds one of two
             // folders named `notes`.
-            .label(label.searched())
+            .label(label.to_string())
             .keywords([shown_path])
             .child(move |window, _| {
                 let (pin_icon, pin_label) = if folder.is_pinned() {
@@ -175,7 +177,7 @@ impl Switcher {
                             .min_w_0()
                             .truncate()
                             .when(missing, |this| this.text_color(muted))
-                            .child(label.name.clone()),
+                            .child(name.clone()),
                     )
                     .child(
                         // At least as wide as the two buttons, so they
@@ -191,14 +193,41 @@ impl Switcher {
                             .min_h_5()
                             .child(
                                 div()
+                                    .flex()
                                     .min_w_0()
-                                    .truncate()
-                                    // A long path keeps its end, the part
-                                    // that names the place.
-                                    .text_ellipsis_start()
                                     .text_color(muted)
                                     .group_hover(group.clone(), |style| style.invisible())
-                                    .child(location.clone()),
+                                    .when(missing, |this| {
+                                        this.child(div().flex_none().child("Not found in\u{a0}"))
+                                    })
+                                    .when(!rest.is_empty(), |this| {
+                                        this.child(
+                                            div()
+                                                .min_w_0()
+                                                // Gives way first, from its
+                                                // start: the end names the
+                                                // place.
+                                                .flex_shrink(1000.)
+                                                .truncate()
+                                                .text_ellipsis_start()
+                                                // Cut text may fall short
+                                                // of its box; the gap goes
+                                                // before it, not between
+                                                // it and the parents.
+                                                .text_right()
+                                                .child(rest.clone()),
+                                        )
+                                    })
+                                    .when(!parents.is_empty(), |this| {
+                                        this.child(
+                                            div()
+                                                .min_w_0()
+                                                // Keeps its start, the
+                                                // folder that differs.
+                                                .truncate()
+                                                .child(parents.clone()),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
@@ -262,10 +291,7 @@ impl Switcher {
 
     fn render(&self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let all = recent_folders::recent(cx);
-        let labels: Vec<Label> = recent_folders::label_parts(&all)
-            .into_iter()
-            .map(Label::from)
-            .collect();
+        let labels = recent_folders::label_parts(&all);
         let label_of = |path: &Path| {
             all.iter()
                 .position(|folder| folder.path() == path)
@@ -349,10 +375,16 @@ impl Switcher {
                         command.footer(move |state, _, cx| {
                             // Names what Command-P does to the highlighted
                             // row, as its own button does.
-                            let pin_label = match state
-                                .selected_index()
-                                .and_then(|index| switcher.folder_at(index, cx))
-                            {
+                            let pinning = switcher.pinning.borrow().clone();
+                            let folder = match pinning {
+                                Some(path) => recent_folders::recent(cx)
+                                    .into_iter()
+                                    .find(|folder| folder.path() == path),
+                                None => state
+                                    .selected_index()
+                                    .and_then(|index| switcher.folder_at(index, cx)),
+                            };
+                            let pin_label = match folder {
                                 Some(folder) if folder.is_pinned() => "Unpin",
                                 _ => "Pin",
                             };
@@ -395,33 +427,6 @@ impl Switcher {
     }
 }
 
-/// A folder's name, and the parent folders that tell it from another of the
-/// same name, set in a quieter style after it.
-#[derive(Clone, Default)]
-struct Label {
-    name: SharedString,
-    parents: Option<SharedString>,
-}
-
-impl Label {
-    /// The text search matches, as the File menu shows it.
-    fn searched(&self) -> SharedString {
-        match &self.parents {
-            Some(parents) => format!("{} — {parents}", self.name).into(),
-            None => self.name.clone(),
-        }
-    }
-}
-
-impl From<(String, Option<String>)> for Label {
-    fn from((name, parents): (String, Option<String>)) -> Self {
-        Self {
-            name: name.into(),
-            parents: parents.map(SharedString::from),
-        }
-    }
-}
-
 /// How many recent folders the sidebar offers while no folder is open. The
 /// rest are a step away in Switch Folder.
 const SIDEBAR_RECENT_COUNT: usize = 5;
@@ -442,7 +447,7 @@ impl Workspace {
         let rem = window.rem_size();
         let more = all.len() > SIDEBAR_RECENT_COUNT;
         let this = cx.weak_entity();
-        let row = |id: SharedString, icon: Icon, label: Label, cx: &App| {
+        let row = |id: SharedString, icon: Icon, label: Label| {
             ListItem::new(id)
                 .h_7()
                 .px_0()
@@ -452,7 +457,7 @@ impl Workspace {
                 .rounded(radius)
                 .text_sm()
                 .disabled(!enabled)
-                .accessibility_label(label.searched())
+                .accessibility_label(label.to_string())
                 .child(
                     div()
                         .flex()
@@ -467,7 +472,7 @@ impl Workspace {
                                 .flex_shrink(10.)
                                 .min_w_0()
                                 .truncate()
-                                .text_color(cx.theme().muted_foreground)
+                                .text_color(muted)
                                 .child(parents)
                         })),
                 )
@@ -490,13 +495,11 @@ impl Workspace {
                     .children(all.iter().zip(labels).take(SIDEBAR_RECENT_COUNT).map(
                         |(folder, label)| {
                             let path = folder.path().to_path_buf();
-                            let label = Label::from(label);
                             let pinned = folder.is_pinned();
                             row(
                                 format!("recent-folder-{}", path.display()).into(),
                                 Icon::new(IconName::Folder),
                                 label,
-                                cx,
                             )
                             // Pinned folders lead the list; the pin says why.
                             .suffix(move |_, _| {
@@ -526,7 +529,6 @@ impl Workspace {
                                     name: "More…".into(),
                                     parents: None,
                                 },
-                                cx,
                             )
                             .on_click(move |_, window, cx| {
                                 this.update(cx, |this, cx| {
@@ -553,6 +555,7 @@ impl Workspace {
             state: cx.new(|cx| CommandState::new(window, cx)),
             current: self.folder.clone(),
             missing: Rc::default(),
+            pinning: Rc::default(),
         };
         let paths: Vec<PathBuf> = recent_folders::recent(cx)
             .iter()
