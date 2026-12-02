@@ -29,7 +29,7 @@ use gpui_kit::{
 };
 
 use super::{OpenRecentFolder, SwitchFolder, Workspace, home_dir};
-use crate::recent_folders::{self, RecentFolder};
+use crate::recent_folders::{self, Label, RecentFolder};
 
 gpui_kit::actions!(
     folder_switcher,
@@ -52,6 +52,10 @@ struct Switcher {
     /// off the main thread: a folder on a network drive that is no longer
     /// connected can take seconds to answer. Empty until the check ends.
     missing: Rc<RefCell<HashSet<PathBuf>>>,
+    /// The folder just pinned or unpinned, until the highlight has moved
+    /// with it to its new group: until then the highlighted position holds
+    /// another folder.
+    pinning: Rc<RefCell<Option<PathBuf>>>,
 }
 
 impl Switcher {
@@ -103,6 +107,7 @@ impl Switcher {
         // The row moves to the other group. Once the list is drawn with it
         // there, keep it highlighted.
         let (switcher, path) = (self.clone(), folder.path().to_path_buf());
+        *self.pinning.borrow_mut() = Some(path.clone());
         window.on_next_frame(move |window, cx| {
             let index =
                 switcher
@@ -116,6 +121,7 @@ impl Switcher {
             switcher.state.update(cx, |state, cx| {
                 state.set_selected_index(index, window, cx);
             });
+            *switcher.pinning.borrow_mut() = None;
         });
         window.refresh();
     }
@@ -125,18 +131,19 @@ impl Switcher {
         window.refresh();
     }
 
-    /// One row: the folder's name over its path, with Pin and Remove shown
-    /// while the pointer is on it.
-    fn row(&self, folder: &RecentFolder, label: SharedString, cx: &App) -> CommandItem {
+    /// One row: the folder's name, and where it is in its own column on
+    /// the trailing side, which Pin and Remove take over while the pointer
+    /// is on the row. Two folders named `notes` read apart by where they
+    /// are: `~/work` and `~/personal`; see `recent_folders::location`.
+    fn row(&self, folder: &RecentFolder, label: Label, cx: &App) -> CommandItem {
         let path = folder.path().to_path_buf();
         let missing = self.missing.borrow().contains(&path);
-        let shown_path: SharedString =
-            recent_folders::display_path(&path, home_dir().as_deref()).into();
-        let detail: SharedString = if missing {
-            format!("Not found · {shown_path}").into()
-        } else {
-            shown_path.clone()
-        };
+        let home = home_dir();
+        let shown_path: SharedString = recent_folders::display_path(&path, home.as_deref()).into();
+        let (rest, parents) =
+            recent_folders::location(&path, label.parents.as_deref(), home.as_deref());
+        let (rest, parents) = (SharedString::from(rest), SharedString::from(parents));
+        let name = SharedString::from(label.name.clone());
         let group: SharedString = format!("folder-row-{}", path.display()).into();
         let switcher = self.clone();
         let folder = folder.clone();
@@ -144,13 +151,18 @@ impl Switcher {
         CommandItem::new()
             // Searched by name and by path, so `work/notes` finds one of two
             // folders named `notes`.
-            .label(label.clone())
+            .label(label.to_string())
             .keywords([shown_path])
-            .child(move |_, _| {
+            .child(move |window, _| {
                 let (pin_icon, pin_label) = if folder.is_pinned() {
                     (AssetIcon::PinOff, "Unpin")
                 } else {
                     (AssetIcon::Pin, "Pin")
+                };
+                let icon = if missing {
+                    Icon::new(AssetIcon::FolderX)
+                } else {
+                    Icon::new(IconName::Folder)
                 };
                 div()
                     .group(group.clone())
@@ -159,73 +171,119 @@ impl Switcher {
                     .min_w_0()
                     .items_center()
                     .gap_2()
-                    .child(
-                        Icon::new(IconName::Folder)
-                            .small()
-                            .flex_none()
-                            .text_color(muted),
-                    )
+                    .child(icon.small().flex_none().text_color(muted))
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
                             .min_w_0()
+                            .truncate()
                             .when(missing, |this| this.text_color(muted))
-                            .child(div().truncate().child(label.clone()))
+                            .child(name.clone()),
+                    )
+                    .child(
+                        // At least as wide as the two buttons, so they
+                        // never cover the name.
+                        div()
+                            .relative()
+                            .flex()
+                            .justify_end()
+                            .ml_auto()
+                            .pl_4()
+                            .min_w(window.rem_size() * 3.5)
+                            .max_w(window.rem_size() * 14.)
+                            .min_h_5()
                             .child(
                                 div()
-                                    .truncate()
-                                    .text_xs()
+                                    .flex()
+                                    .min_w_0()
                                     .text_color(muted)
-                                    .child(detail.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .gap_0p5()
-                            .invisible()
-                            .group_hover(group.clone(), |style| style.visible())
-                            .child(
-                                Button::new("pin")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(pin_icon)
-                                    .accessibility_label(pin_label)
-                                    .tooltip_with_action(
-                                        pin_label,
-                                        &TogglePinned,
-                                        // From the focused search field:
-                                        // a tooltip resolves a binding in
-                                        // one context, and these bind in
-                                        // two.
-                                        None,
-                                    )
-                                    .on_click({
-                                        let (switcher, folder) = (switcher.clone(), folder.clone());
-                                        move |_, window, cx| {
-                                            // Not the row's click, which opens it.
-                                            cx.stop_propagation();
-                                            switcher.toggle_pinned(&folder, window, cx);
-                                        }
+                                    .group_hover(group.clone(), |style| style.invisible())
+                                    .when(missing, |this| {
+                                        this.child(div().flex_none().child("Not found in\u{a0}"))
+                                    })
+                                    .when(!rest.is_empty(), |this| {
+                                        this.child(
+                                            div()
+                                                .min_w_0()
+                                                // Gives way first, from its
+                                                // start: the end names the
+                                                // place.
+                                                .flex_shrink(1000.)
+                                                .truncate()
+                                                .text_ellipsis_start()
+                                                // Cut text may fall short
+                                                // of its box; the gap goes
+                                                // before it, not between
+                                                // it and the parents.
+                                                .text_right()
+                                                .child(rest.clone()),
+                                        )
+                                    })
+                                    .when(!parents.is_empty(), |this| {
+                                        this.child(
+                                            div()
+                                                .min_w_0()
+                                                // Keeps its start, the
+                                                // folder that differs.
+                                                .truncate()
+                                                .child(parents.clone()),
+                                        )
                                     }),
                             )
                             .child(
-                                Button::new("remove")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Close)
-                                    .accessibility_label("Remove from list")
-                                    .tooltip_with_action("Remove from list", &RemoveFromList, None)
-                                    .on_click({
-                                        let (switcher, folder) = (switcher.clone(), folder.clone());
-                                        move |_, window, cx| {
-                                            cx.stop_propagation();
-                                            switcher.remove(&folder, window, cx);
-                                        }
-                                    }),
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .right_0()
+                                    .flex()
+                                    .gap_0p5()
+                                    .invisible()
+                                    .group_hover(group.clone(), |style| style.visible())
+                                    .child(
+                                        Button::new("pin")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(pin_icon)
+                                            .accessibility_label(pin_label)
+                                            .tooltip_with_action(
+                                                pin_label,
+                                                &TogglePinned,
+                                                // From the focused search
+                                                // field: a tooltip resolves
+                                                // a binding in one context,
+                                                // and these bind in two.
+                                                None,
+                                            )
+                                            .on_click({
+                                                let (switcher, folder) =
+                                                    (switcher.clone(), folder.clone());
+                                                move |_, window, cx| {
+                                                    // Not the row's click,
+                                                    // which opens it.
+                                                    cx.stop_propagation();
+                                                    switcher.toggle_pinned(&folder, window, cx);
+                                                }
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("remove")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Close)
+                                            .accessibility_label("Remove from list")
+                                            .tooltip_with_action(
+                                                "Remove from list",
+                                                &RemoveFromList,
+                                                None,
+                                            )
+                                            .on_click({
+                                                let (switcher, folder) =
+                                                    (switcher.clone(), folder.clone());
+                                                move |_, window, cx| {
+                                                    cx.stop_propagation();
+                                                    switcher.remove(&folder, window, cx);
+                                                }
+                                            }),
+                                    ),
                             ),
                     )
             })
@@ -233,10 +291,7 @@ impl Switcher {
 
     fn render(&self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let all = recent_folders::recent(cx);
-        let labels: Vec<SharedString> = recent_folders::labels(&all)
-            .into_iter()
-            .map(SharedString::from)
-            .collect();
+        let labels = recent_folders::label_parts(&all);
         let label_of = |path: &Path| {
             all.iter()
                 .position(|folder| folder.path() == path)
@@ -316,23 +371,38 @@ impl Switcher {
                             })
                     })
                     .when(has_folders, |command| {
-                        command.footer(|_, _, cx| {
+                        let switcher = self.clone();
+                        command.footer(move |state, _, cx| {
+                            // Names what Command-P does to the highlighted
+                            // row, as its own button does.
+                            let pinning = switcher.pinning.borrow().clone();
+                            let folder = match pinning {
+                                Some(path) => recent_folders::recent(cx)
+                                    .into_iter()
+                                    .find(|folder| folder.path() == path),
+                                None => state
+                                    .selected_index()
+                                    .and_then(|index| switcher.folder_at(index, cx)),
+                            };
+                            let pin_label = match folder {
+                                Some(folder) if folder.is_pinned() => "Unpin",
+                                _ => "Pin",
+                            };
                             let theme = cx.theme();
                             let hint = |keys: &str, label: &'static str| {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_1()
-                                    .children(
-                                        Keystroke::parse(keys)
-                                            .ok()
-                                            .map(|key| Kbd::new(key).outline()),
-                                    )
+                                    .gap_1p5()
+                                    .children(Keystroke::parse(keys).ok().map(Kbd::new))
                                     .child(label)
                             };
+                            // Opening on the leading side, changing the list
+                            // on the trailing side.
                             div()
                                 .flex()
                                 .flex_wrap()
+                                .items_center()
                                 .gap_x_4()
                                 .gap_y_1()
                                 .px_3()
@@ -342,9 +412,15 @@ impl Switcher {
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
                                 .child(hint("enter", "Open"))
-                                .child(hint("secondary-enter", "New Window"))
-                                .child(hint("secondary-p", "Pin"))
-                                .child(hint("secondary-backspace", "Remove"))
+                                .child(hint("secondary-enter", "New window"))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_x_4()
+                                        .ml_auto()
+                                        .child(hint("secondary-p", pin_label))
+                                        .child(hint("secondary-backspace", "Remove")),
+                                )
                         })
                     }),
             )
@@ -365,13 +441,13 @@ impl Workspace {
     ) -> AnyElement {
         let enabled = self.folder_task.is_none() && !self.is_busy();
         let all = recent_folders::recent(cx);
-        let labels = recent_folders::labels(&all);
+        let labels = recent_folders::label_parts(&all);
         let theme = cx.theme();
         let (muted, radius) = (theme.muted_foreground, theme.radius);
         let rem = window.rem_size();
         let more = all.len() > SIDEBAR_RECENT_COUNT;
         let this = cx.weak_entity();
-        let row = |id: SharedString, icon: Option<Icon>, label: SharedString| {
+        let row = |id: SharedString, icon: Icon, label: Label| {
             ListItem::new(id)
                 .h_7()
                 .px_0()
@@ -381,7 +457,7 @@ impl Workspace {
                 .rounded(radius)
                 .text_sm()
                 .disabled(!enabled)
-                .accessibility_label(label.clone())
+                .accessibility_label(label.to_string())
                 .child(
                     div()
                         .flex()
@@ -389,8 +465,16 @@ impl Workspace {
                         .gap_2()
                         .w_full()
                         .min_w_0()
-                        .children(icon.map(|icon| icon.small().flex_none().text_color(muted)))
-                        .child(div().flex_1().min_w_0().truncate().child(label)),
+                        .child(icon.small().flex_none().text_color(muted))
+                        .child(div().flex_shrink(1.).min_w_0().truncate().child(label.name))
+                        .children(label.parents.map(|parents| {
+                            div()
+                                .flex_shrink(10.)
+                                .min_w_0()
+                                .truncate()
+                                .text_color(muted)
+                                .child(parents)
+                        })),
                 )
         };
         div()
@@ -411,17 +495,18 @@ impl Workspace {
                     .children(all.iter().zip(labels).take(SIDEBAR_RECENT_COUNT).map(
                         |(folder, label)| {
                             let path = folder.path().to_path_buf();
-                            // Pinned folders lead the list; the pin says why.
-                            let icon = if folder.is_pinned() {
-                                Icon::new(AssetIcon::Pin)
-                            } else {
-                                Icon::new(IconName::Folder)
-                            };
+                            let pinned = folder.is_pinned();
                             row(
                                 format!("recent-folder-{}", path.display()).into(),
-                                Some(icon),
-                                label.into(),
+                                Icon::new(IconName::Folder),
+                                label,
                             )
+                            // Pinned folders lead the list; the pin says why.
+                            .suffix(move |_, _| {
+                                div().when(pinned, |this| {
+                                    this.child(Icon::new(AssetIcon::Pin).xsmall().text_color(muted))
+                                })
+                            })
                             .on_click(move |_, window, cx| {
                                 window.dispatch_action(
                                     Box::new(OpenRecentFolder {
@@ -435,14 +520,22 @@ impl Workspace {
                     ))
                     .when(more, |list| {
                         list.child(
-                            row("more-recent-folders".into(), None, "More…".into()).on_click(
-                                move |_, window, cx| {
-                                    this.update(cx, |this, cx| {
-                                        this.switch_folder(&SwitchFolder, window, cx)
-                                    })
-                                    .ok();
+                            row(
+                                "more-recent-folders".into(),
+                                // In the icons' slot, so its label lines up
+                                // with theirs.
+                                Icon::new(IconName::Ellipsis),
+                                Label {
+                                    name: "More…".into(),
+                                    parents: None,
                                 },
-                            ),
+                            )
+                            .on_click(move |_, window, cx| {
+                                this.update(cx, |this, cx| {
+                                    this.switch_folder(&SwitchFolder, window, cx)
+                                })
+                                .ok();
+                            }),
                         )
                     })
             })
@@ -462,6 +555,7 @@ impl Workspace {
             state: cx.new(|cx| CommandState::new(window, cx)),
             current: self.folder.clone(),
             missing: Rc::default(),
+            pinning: Rc::default(),
         };
         let paths: Vec<PathBuf> = recent_folders::recent(cx)
             .iter()

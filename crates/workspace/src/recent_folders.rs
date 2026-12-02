@@ -179,10 +179,34 @@ fn update(cx: &mut App, change: impl FnOnce(&mut FolderList)) {
 /// many of its parent folders as tell them apart, nearest first: `notes —
 /// work` and `notes — home`, or `notes — a/work` and `notes — b/work`.
 pub fn labels(folders: &[RecentFolder]) -> Vec<String> {
+    label_parts(folders).iter().map(Label::to_string).collect()
+}
+
+/// A folder's name, and the parent folders that tell it from another of the
+/// same name, if another has it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Label {
+    pub name: String,
+    pub parents: Option<String>,
+}
+
+/// As the File menu shows it: `notes — work`.
+impl std::fmt::Display for Label {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.parents {
+            Some(parents) => write!(f, "{} — {parents}", self.name),
+            None => f.write_str(&self.name),
+        }
+    }
+}
+
+/// `labels`, with each folder's name apart from its parents, for a view that
+/// sets them differently.
+pub(crate) fn label_parts(folders: &[RecentFolder]) -> Vec<Label> {
     // How many parent folders each label shows.
     let mut depths = vec![0; folders.len()];
     loop {
-        let labels: Vec<String> = folders
+        let labels: Vec<Label> = folders
             .iter()
             .zip(&depths)
             .map(|(folder, depth)| label(&folder.path, *depth))
@@ -201,15 +225,45 @@ pub fn labels(folders: &[RecentFolder]) -> Vec<String> {
     }
 }
 
-/// `path`'s name, followed by its nearest `depth` parent folders.
-fn label(path: &Path, depth: usize) -> String {
+/// `path`'s name, and its nearest `depth` parent folders.
+fn label(path: &Path, depth: usize) -> Label {
     let name = folder_name(path);
     let parents = parent_names(path);
     if depth == 0 || parents.is_empty() {
-        return name;
+        return Label {
+            name,
+            parents: None,
+        };
     }
     let tail = &parents[parents.len() - depth.min(parents.len())..];
-    format!("{name} — {}", tail.join("/"))
+    Label {
+        name,
+        parents: Some(tail.join("/")),
+    }
+}
+
+/// Where `path` is, to show beside its name: the folder it is in, in two
+/// parts. The second is `parents`, from its `Label`, when the location ends
+/// with them; the first is the rest. Short of room, a view cuts the first
+/// from its start and the second from its end, so the folder that tells two
+/// same-named folders apart stays in view even when only the middle of
+/// their paths differs: `~/Drive-alice/Projects` and `~/Drive-bob/Projects`
+/// keep `Drive-alice/…` and `Drive-bob/…`. The root folder, in nothing,
+/// shows itself.
+pub(crate) fn location(
+    path: &Path,
+    parents: Option<&str>,
+    home: Option<&Path>,
+) -> (String, String) {
+    let Some(parent) = path.parent() else {
+        return (display_path(path, home), String::new());
+    };
+    let shown = display_path(parent, home);
+    match parents.and_then(|parents| Some((shown.strip_suffix(parents)?, parents))) {
+        Some((rest, parents)) => (rest.to_string(), parents.to_string()),
+        // The parents are past the home folder, which shows as `~`.
+        None => (shown, String::new()),
+    }
 }
 
 /// The names of the folders above `path`, outermost first.
@@ -405,6 +459,63 @@ mod tests {
                 "notes",
             ]
         );
+        // Apart, for a view that sets the parents in a quieter style.
+        let parents: Vec<_> = label_parts(&folders)
+            .into_iter()
+            .map(|label| (label.name, label.parents))
+            .collect();
+        assert_eq!(
+            parents,
+            [
+                ("notes".to_string(), Some("a/work".to_string())),
+                ("notes".to_string(), Some("b/work".to_string())),
+                ("notes".to_string(), Some("c".to_string())),
+                ("notes".to_string(), None),
+                ("notes".to_string(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn location_keeps_the_parents_that_tell_folders_apart() {
+        let home = Some(Path::new("/fake/home/me"));
+        let location = |path: &str, parents: Option<&str>| location(Path::new(path), parents, home);
+        // One of its name: the folder it is in, whole.
+        assert_eq!(
+            location("/fake/home/me/work/notes", None),
+            ("~/work".to_string(), String::new())
+        );
+        assert_eq!(
+            location("/fake/home/me/notes", None),
+            ("~".to_string(), String::new())
+        );
+        assert_eq!(
+            location("/Volumes/USB/notes", None),
+            ("/Volumes/USB".to_string(), String::new())
+        );
+        // Two of one name: the parents that differ come apart.
+        assert_eq!(
+            location("/fake/home/me/work/notes", Some("work")),
+            ("~/".to_string(), "work".to_string())
+        );
+        assert_eq!(
+            location(
+                "/fake/home/me/Drive-alice@corp.com/My Drive/2024/notes",
+                Some("Drive-alice@corp.com/My Drive/2024")
+            ),
+            (
+                "~/".to_string(),
+                "Drive-alice@corp.com/My Drive/2024".to_string()
+            )
+        );
+        // The home folder's own name is hidden in `~`; the location stays
+        // whole.
+        assert_eq!(
+            location("/fake/home/me/notes", Some("me")),
+            ("~".to_string(), String::new())
+        );
+        // The root folder, in nothing, shows itself.
+        assert_eq!(location("/", None), ("/".to_string(), String::new()));
     }
 
     #[test]
