@@ -6,19 +6,21 @@ use std::path::{Path, PathBuf};
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Global, Menu, MenuItem, OsAction,
+    AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, Menu, MenuItem, OsAction,
     SystemMenuType, WeakEntity, WindowBounds, WindowKind, WindowOptions, size,
 };
 #[cfg(feature = "diagnostics")]
 use workspace::LatencyBench;
 use workspace::{
-    CloseTab, CloseWindow, ExportDocx, ExportHtml, ExportPdf, FixLintIssues, FocusLeftPane,
-    FocusRightPane, NewFile, NewFolder, NewTab, NextTab, Open, OpenFolder, OpenSettings,
-    PreviousTab, Quit, RefreshFolder, ResetZoom, Save, SaveAs, ShowChanges, ShowEditor, ShowFiles,
-    ShowHistory, ShowOutline, ShowPreview, ShowSearch, ShowSplit, SplitLeft, SplitRight,
-    ToggleBold, ToggleItalic, ToggleLineNumbers, ToggleSidebar, ToggleTheme, ToggleZen, Workspace,
-    ZoomIn, ZoomOut,
+    ClearRecentFolders, CloseTab, CloseWindow, ExportDocx, ExportHtml, ExportPdf, FixLintIssues,
+    FocusLeftPane, FocusRightPane, NewFile, NewFolder, NewTab, NextTab, Open, OpenFolder,
+    OpenRecentFolder, OpenSettings, PreviousTab, Quit, RefreshFolder, ResetZoom, Save, SaveAs,
+    ShowChanges, ShowEditor, ShowFiles, ShowHistory, ShowOutline, ShowPreview, ShowSearch,
+    ShowSplit, SplitLeft, SplitRight, SwitchFolder, ToggleBold, ToggleItalic, ToggleLineNumbers,
+    ToggleSidebar, ToggleTheme, ToggleZen, Workspace, ZoomIn, ZoomOut,
 };
 
 /// Every open document window, so files opened from Finder can reuse one.
@@ -68,6 +70,12 @@ fn main() {
         set_menus(can_update, cx);
         cx.set_global(OpenWorkspaces::default());
         cx.on_action(|_: &Quit, cx| cx.quit());
+        // Deferred: the action arrives while its window is still handling
+        // it, and that window cannot be updated again until it is done.
+        cx.on_action(|action: &OpenRecentFolder, cx| {
+            let action = action.clone();
+            cx.defer(move |cx| open_recent_folder(&action, cx));
+        });
         #[cfg(feature = "memory-bench")]
         if let Some(bench) = workspace::MemoryBench::from_env() {
             open_window_with_focus(Vec::new(), WindowKind::Normal, false, cx);
@@ -86,6 +94,11 @@ fn main() {
             return;
         }
         workspace::load_session(cx);
+        // After the benchmarks, as the session: a benchmark's folders are
+        // not the user's.
+        workspace::load_recent_folders(cx);
+        set_menus(can_update, cx);
+        workspace::observe_recent_folders(cx, move |cx| set_menus(can_update, cx)).detach();
         // A file opened from Finder arrives before launch finishes; it takes
         // the place of the last session, which would otherwise open beside it.
         let mut requested = launch_paths;
@@ -108,20 +121,76 @@ fn main() {
     });
 }
 
+/// The windows still open, forgetting those that closed.
+fn live_workspaces(cx: &mut App) -> Vec<(AnyWindowHandle, Entity<Workspace>)> {
+    let workspaces: Vec<_> = cx
+        .global::<OpenWorkspaces>()
+        .0
+        .iter()
+        .filter_map(|(window, workspace)| Some((*window, workspace.upgrade()?)))
+        .collect();
+    cx.global_mut::<OpenWorkspaces>().0 = workspaces
+        .iter()
+        .map(|(window, workspace)| (*window, workspace.downgrade()))
+        .collect();
+    workspaces
+}
+
+/// Show a folder from the recent list. A window that already shows it comes
+/// forward, so one folder is never open twice; else the folder opens in the
+/// window in front or, if asked, in a new one.
+fn open_recent_folder(action: &OpenRecentFolder, cx: &mut App) {
+    let path = &action.path;
+    let workspaces = live_workspaces(cx);
+    if let Some((window, _)) = workspaces
+        .iter()
+        .find(|(_, workspace)| workspace.read(cx).shows_folder(path))
+    {
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .ok();
+        return;
+    }
+    let active = cx
+        .active_window()
+        .and_then(|active| workspaces.iter().find(|(window, _)| *window == active));
+    if !path.is_dir() {
+        let message = format!(
+            "Couldn’t find “{}”. It may have moved, or be on a drive that isn’t connected.",
+            path.display()
+        );
+        match active {
+            Some((window, _)) => {
+                window
+                    .update(cx, |_, window, cx| {
+                        window.push_notification(Notification::warning(message), cx)
+                    })
+                    .ok();
+            }
+            None => eprintln!("{message}"),
+        }
+        return;
+    }
+    match active.filter(|_| !action.new_window) {
+        Some((window, workspace)) => {
+            let workspace = workspace.clone();
+            window
+                .update(cx, |_, window, cx| {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.open_path(path.clone(), window, cx)
+                    });
+                })
+                .ok();
+        }
+        None => open_window(vec![path.clone()], WindowKind::Normal, cx),
+    }
+}
+
 /// Show each file: bring forward the window and tab that already have it,
 /// reuse the empty launch window, or open a new window.
 fn open_paths(paths: Vec<PathBuf>, cx: &mut App) {
     for path in paths {
-        let workspaces: Vec<_> = cx
-            .global::<OpenWorkspaces>()
-            .0
-            .iter()
-            .filter_map(|(window, workspace)| Some((*window, workspace.upgrade()?)))
-            .collect();
-        cx.global_mut::<OpenWorkspaces>().0 = workspaces
-            .iter()
-            .map(|(window, workspace)| (*window, workspace.downgrade()))
-            .collect();
+        let workspaces = live_workspaces(cx);
 
         let already_open = workspaces
             .iter()
@@ -243,6 +312,33 @@ fn path_from_file_url(url: &str) -> Option<PathBuf> {
     Some(Path::new(&path).to_path_buf())
 }
 
+/// File > Open Recent: the pinned folders, then the others, as Switch
+/// Folder lists them. Clear Menu keeps the pinned ones.
+fn open_recent_menu(cx: &App) -> Menu {
+    let folders = workspace::recent_folders(cx);
+    let labels = workspace::recent_folder_labels(&folders);
+    let mut items = Vec::new();
+    let mut pinned_before = false;
+    for (folder, label) in folders.iter().zip(labels) {
+        if pinned_before && !folder.is_pinned() {
+            items.push(MenuItem::separator());
+        }
+        pinned_before = folder.is_pinned();
+        items.push(MenuItem::action(
+            label,
+            OpenRecentFolder {
+                path: folder.path().to_path_buf(),
+                new_window: false,
+            },
+        ));
+    }
+    if folders.iter().any(|folder| !folder.is_pinned()) {
+        items.push(MenuItem::separator());
+        items.push(MenuItem::action("Clear Menu", ClearRecentFolders));
+    }
+    Menu::new("Open Recent").items(items)
+}
+
 fn set_menus(can_update: bool, cx: &mut App) {
     let mut app_menu = Vec::new();
     if can_update {
@@ -267,6 +363,8 @@ fn set_menus(can_update: bool, cx: &mut App) {
             MenuItem::action("New Folder…", NewFolder),
             MenuItem::action("Open File…", Open),
             MenuItem::action("Open Folder…", OpenFolder),
+            MenuItem::action("Switch Folder…", SwitchFolder),
+            MenuItem::submenu(open_recent_menu(cx)),
             MenuItem::action("Refresh Folder", RefreshFolder),
             MenuItem::separator(),
             MenuItem::action("Save", Save),

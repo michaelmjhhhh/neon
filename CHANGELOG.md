@@ -34,6 +34,9 @@ Groups, in this order:
 - Paste an image into a note, such as a screenshot, and Neon saves it as `image-20261202-143015.png` in an `assets` folder beside the note and links it at the cursor. A TIFF or BMP is saved as PNG.
 - Paste files copied in Finder, or drop them from Finder onto a note, to link them at the cursor. A file from outside the open folder is copied into `assets` first; one already in the folder is linked where it is.
 - Settings → Editor → Attachments chooses whether pasted and dropped files go in `assets` or beside the note.
+- Switch Folder (⌥⌘O, or click the folder's name at the top of the sidebar) lists the folders you've opened, to open one again without Finder. Return opens it in this window, ⌘Return in a new one; a folder already open in another window brings that window forward.
+- Pin folders in Switch Folder (⌘P) to keep them at the top of the list; ⌘Delete removes a folder from the list and leaves it on disk. A folder that's gone is marked Not found.
+- File → Open Recent lists the same folders, and the sidebar lists the most recent ones while no folder is open.
 
 ## [0.22.0] - 2026-12-02
 
