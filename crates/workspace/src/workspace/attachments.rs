@@ -107,17 +107,26 @@ impl Workspace {
     ) {
         // Any other file can be linked from within a sentence.
         let block = file_kind(target) == Some(FileKind::Image);
-        self.insert_links(tab_id, &[target.to_path_buf()], block, window, cx);
+        let targets = [target.to_path_buf()];
+        self.insert_links(
+            tab_id,
+            &targets,
+            block,
+            Placement::AfterSelection,
+            window,
+            cx,
+        );
     }
 
     /// Insert Markdown links to `targets` at the cursor of the note with
-    /// tab id `tab_id`, after any selection, and put focus there. With
-    /// `block`, or more than one, they go in as paragraphs of their own.
+    /// tab id `tab_id`, placed as `placement` says, and put focus there.
+    /// With `block`, or more than one, they go in as paragraphs of their own.
     fn insert_links(
         &mut self,
         tab_id: u64,
         targets: &[PathBuf],
         block: bool,
+        placement: Placement,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -140,24 +149,53 @@ impl Workspace {
         let block = block || targets.len() > 1;
         let links = links.join("\n\n");
         editor.update(cx, |editor, cx| {
-            let at = editor.selected_range().end;
+            let selected = editor.selected_range();
+            let mut range = match placement {
+                Placement::AfterSelection => selected.end..selected.end,
+                Placement::ReplaceSelection => selected,
+            };
             let (before, after) = if block {
                 let text = editor.text();
-                let row = text.offset_to_point(at).row;
+                let (row, end_row) = (
+                    text.offset_to_point(range.start).row,
+                    text.offset_to_point(range.end).row,
+                );
+                let line_start = text.line_start_offset(row);
+                let ahead = text.slice(line_start..range.start).to_string();
+                let behind = text
+                    .slice(range.end..text.line_end_offset(end_row))
+                    .to_string();
+                // A link that splits a sentence takes the spaces beside it,
+                // so neither half keeps a stray one at its edge.
+                let ahead = if ahead.trim().is_empty() {
+                    ahead.as_str()
+                } else {
+                    let kept = ahead.trim_end_matches([' ', '\t']);
+                    range.start = line_start + kept.len();
+                    kept
+                };
+                let behind = if behind.trim().is_empty() {
+                    behind.as_str()
+                } else {
+                    let kept = behind.trim_start_matches([' ', '\t']);
+                    range.end += behind.len() - kept.len();
+                    kept
+                };
                 let line_has_text = |row: usize| {
                     let line = text.slice(text.line_start_offset(row)..text.line_end_offset(row));
                     !line.to_string().trim().is_empty()
                 };
                 embed_padding(
-                    &text.slice(text.line_start_offset(row)..at).to_string(),
-                    &text.slice(at..text.line_end_offset(row)).to_string(),
+                    ahead,
+                    behind,
                     row.checked_sub(1).map(line_has_text),
-                    (row + 1 < text.lines_len()).then(|| line_has_text(row + 1)),
+                    (end_row + 1 < text.lines_len()).then(|| line_has_text(end_row + 1)),
                 )
             } else {
                 ("", "")
             };
-            editor.set_selected_range(at..at, cx);
+            let at = range.start;
+            editor.set_selected_range(range, cx);
             editor.replace(format!("{before}{links}{after}"), window, cx);
             // The cursor goes after the link, not the space below it.
             let end = at + before.len() + links.len();
@@ -186,7 +224,8 @@ impl Workspace {
                 ClipboardEntry::ExternalPaths(paths)
                     if paths.paths().iter().any(|path| path.is_file()) =>
                 {
-                    self.attach_files(tab_id, paths.paths().to_vec(), window, cx);
+                    let paths = paths.paths().to_vec();
+                    self.attach_files(tab_id, paths, Placement::ReplaceSelection, window, cx);
                     return true;
                 }
                 ClipboardEntry::Image(image) => {
@@ -222,46 +261,67 @@ impl Workspace {
         ))
     }
 
+    /// The path of the note with tab id `tab_id`, if it is saved.
+    fn note_path(&self, tab_id: u64) -> Option<PathBuf> {
+        self.tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .and_then(|tab| tab.document.path())
+            .map(Path::to_path_buf)
+    }
+
     /// Link the files at `paths` from the note with tab id `tab_id`. A file
-    /// already in the open folder, or the note's folder with none open, is
-    /// linked where it is; any other is copied into the note's attachment
-    /// folder first, off the main thread. Folders are skipped.
+    /// already in the note's home, the open folder if the note is in it or
+    /// else the note's own folder, is linked where it is; any other is
+    /// copied into the note's attachment folder first, off the main thread.
+    /// Folders are skipped.
     pub(super) fn attach_files(
         &mut self,
         tab_id: u64,
         paths: Vec<PathBuf>,
+        placement: Placement,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_loading() {
-            return;
-        }
-        let paths: Vec<PathBuf> = paths.into_iter().filter(|path| path.is_file()).collect();
-        if paths.is_empty() {
+        if self.is_loading() || paths.is_empty() {
             return;
         }
         let Some(directory) = self.attachment_folder(tab_id, window, cx) else {
             return;
         };
-        let home = self
-            .folder
-            .clone()
-            .unwrap_or_else(|| self.link_base(tab_id));
+        let note_dir = self.link_base(tab_id);
+        let home = match &self.folder {
+            Some(folder) if note_dir.starts_with(folder) => folder.clone(),
+            _ => note_dir,
+        };
+        let note = self.note_path(tab_id);
         let copy = cx.background_spawn(async move {
-            paths
+            let mut copied = false;
+            let results: Vec<_> = paths
                 .into_iter()
+                .filter(|path| path.is_file())
                 .map(|path| {
                     if is_inside(&path, &home) {
-                        Ok(path)
-                    } else {
-                        copy_attachment(&path, &directory).map_err(|error| (path, error))
+                        return Ok(path);
                     }
+                    let copy = copy_attachment(&path, &directory).map_err(|error| (path, error));
+                    copied |= copy.is_ok();
+                    copy
                 })
-                .collect::<Vec<_>>()
+                .collect();
+            (results, copied)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let results = copy.await;
+            let (results, copied) = copy.await;
             this.update_in(cx, |this, window, cx| {
+                if copied {
+                    this.reload_folder_tree(window, cx);
+                }
+                // The tab may show another file by now, which the links,
+                // relative to this one, would not fit.
+                if this.note_path(tab_id) != note {
+                    return;
+                }
                 let mut targets = Vec::new();
                 for result in results {
                     match result {
@@ -278,8 +338,7 @@ impl Workspace {
                 }
                 // A pasted or dropped file is a paragraph of its own, so a
                 // link after a pasted image leaves that image on its line.
-                this.insert_links(tab_id, &targets, true, window, cx);
-                this.reload_folder_tree(window, cx);
+                this.insert_links(tab_id, &targets, true, placement, window, cx);
             })
             .ok();
         })
@@ -303,6 +362,7 @@ impl Workspace {
         let Some(directory) = self.attachment_folder(tab_id, window, cx) else {
             return;
         };
+        let note = self.note_path(tab_id);
         let stem = chrono::Local::now()
             .format("image-%Y%m%d-%H%M%S")
             .to_string();
@@ -314,8 +374,11 @@ impl Workspace {
             let result = write.await;
             this.update_in(cx, |this, window, cx| match result {
                 Ok(path) => {
-                    this.insert_links(tab_id, &[path], true, window, cx);
                     this.reload_folder_tree(window, cx);
+                    if this.note_path(tab_id) == note {
+                        let placement = Placement::ReplaceSelection;
+                        this.insert_links(tab_id, &[path], true, placement, window, cx);
+                    }
                 }
                 Err(error) => window.push_notification(
                     Notification::error(format!(
@@ -509,7 +572,8 @@ impl Workspace {
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(tint))
             .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
                 this.dragging_paths.set(false);
-                this.attach_files(tab_id, paths.paths().to_vec(), window, cx);
+                let paths = paths.paths().to_vec();
+                this.attach_files(tab_id, paths, Placement::AfterSelection, window, cx);
             }))
             // The link goes in at the cursor, not where the file drops.
             .child(
@@ -525,6 +589,16 @@ impl Workspace {
                     .child("Drop to insert a link at the cursor"),
             )
     }
+}
+
+/// Where links go at a note's cursor.
+#[derive(Clone, Copy)]
+pub(super) enum Placement {
+    /// After any selection, which stays: a link dropped or picked in the
+    /// sidebar adds to the note.
+    AfterSelection,
+    /// In place of the selection, as a paste replaces it.
+    ReplaceSelection,
 }
 
 /// The bytes and extension to save a pasted image as. A format other apps
