@@ -75,6 +75,7 @@ gpui_kit::assets::icon_assets!(
         Columns2,
         FilePlus,
         FolderPlus,
+        FolderX,
         GitBranch,
         GitCompare,
         GitGraph,

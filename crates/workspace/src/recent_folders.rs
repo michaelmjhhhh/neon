@@ -179,10 +179,22 @@ fn update(cx: &mut App, change: impl FnOnce(&mut FolderList)) {
 /// many of its parent folders as tell them apart, nearest first: `notes —
 /// work` and `notes — home`, or `notes — a/work` and `notes — b/work`.
 pub fn labels(folders: &[RecentFolder]) -> Vec<String> {
+    label_parts(folders)
+        .into_iter()
+        .map(|(name, parents)| match parents {
+            Some(parents) => format!("{name} — {parents}"),
+            None => name,
+        })
+        .collect()
+}
+
+/// `labels`, with each folder's name apart from the parent folders that tell
+/// it from another of the same name, for a view that sets them differently.
+pub(crate) fn label_parts(folders: &[RecentFolder]) -> Vec<(String, Option<String>)> {
     // How many parent folders each label shows.
     let mut depths = vec![0; folders.len()];
     loop {
-        let labels: Vec<String> = folders
+        let labels: Vec<(String, Option<String>)> = folders
             .iter()
             .zip(&depths)
             .map(|(folder, depth)| label(&folder.path, *depth))
@@ -201,15 +213,15 @@ pub fn labels(folders: &[RecentFolder]) -> Vec<String> {
     }
 }
 
-/// `path`'s name, followed by its nearest `depth` parent folders.
-fn label(path: &Path, depth: usize) -> String {
+/// `path`'s name, and its nearest `depth` parent folders.
+fn label(path: &Path, depth: usize) -> (String, Option<String>) {
     let name = folder_name(path);
     let parents = parent_names(path);
     if depth == 0 || parents.is_empty() {
-        return name;
+        return (name, None);
     }
     let tail = &parents[parents.len() - depth.min(parents.len())..];
-    format!("{name} — {}", tail.join("/"))
+    (name, Some(tail.join("/")))
 }
 
 /// The names of the folders above `path`, outermost first.
@@ -403,6 +415,15 @@ mod tests {
                 // Nothing above to tell them apart; it still ends.
                 "notes",
                 "notes",
+            ]
+        );
+        // Apart, for a view that sets the parents in a quieter style.
+        assert_eq!(
+            label_parts(&folders[..3]),
+            [
+                ("notes".to_string(), Some("a/work".to_string())),
+                ("notes".to_string(), Some("b/work".to_string())),
+                ("notes".to_string(), Some("c".to_string())),
             ]
         );
     }

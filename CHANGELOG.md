@@ -37,6 +37,7 @@ Groups, in this order:
 - Switch Folder (⇧⌘P, or click the folder's name at the top of the sidebar) lists the folders you've opened, to open one again without Finder. Return opens it in this window, ⌘Return in a new one; a folder already open in another window brings that window forward.
 - Pin folders in Switch Folder (⌘P) to keep them at the top of the list; ⌘Delete removes a folder from the list and leaves it on disk. A folder that's gone is marked Not found.
 - File → Open Recent lists the same folders, and the sidebar lists the most recent ones while no folder is open.
+- Switch Folder shows one folder per line with where it is on the right, so more fit at once and two folders with one name read apart.
 
 ## [0.22.0] - 2026-12-02
 
