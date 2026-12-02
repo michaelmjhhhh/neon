@@ -181,8 +181,9 @@ pub fn init(cx: &mut App) {
             Some(TREE_KEY_CONTEXT),
         ),
         KeyBinding::new("secondary-shift-o", OpenFolder, Some(KEY_CONTEXT)),
-        // As Open Recent in Zed.
-        KeyBinding::new("alt-secondary-o", SwitchFolder, Some(KEY_CONTEXT)),
+        // One binding only: the menu shows an action's first, tooltips its
+        // last, and a second shortcut would show differently in each.
+        KeyBinding::new("secondary-shift-p", SwitchFolder, Some(KEY_CONTEXT)),
         // In Switch Folder's field, so they win over the field's own
         // Command-Delete, which deletes to the start of the line.
         KeyBinding::new(
