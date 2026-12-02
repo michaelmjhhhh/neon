@@ -8,6 +8,7 @@
 //! new one. Either way, a folder another window shows brings that window
 //! forward instead; see `OpenRecentFolder`.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -47,9 +48,10 @@ struct Switcher {
     state: Entity<CommandState>,
     /// The folder this window shows, left off the list.
     current: Option<PathBuf>,
-    /// Folders that were not there when the switcher opened. Checked once:
-    /// a folder on a network drive can take a while to answer.
-    missing: Rc<HashSet<PathBuf>>,
+    /// Folders that were not there when the switcher opened. Checked once,
+    /// off the main thread: a folder on a network drive that is no longer
+    /// connected can take seconds to answer. Empty until the check ends.
+    missing: Rc<RefCell<HashSet<PathBuf>>>,
 }
 
 impl Switcher {
@@ -78,7 +80,9 @@ impl Switcher {
 
     fn open(&self, folder: &RecentFolder, new_window: bool, window: &mut Window, cx: &mut App) {
         let path = folder.path().to_path_buf();
-        if self.missing.contains(&path) || !path.is_dir() {
+        // Checked again: the folder may be gone, or back, since the list
+        // was checked.
+        if !path.is_dir() {
             window.push_notification(
                 Notification::warning(format!(
                     "Couldn’t find “{}”. It may have moved, or be on a drive that isn’t connected.",
@@ -125,7 +129,7 @@ impl Switcher {
     /// while the pointer is on it.
     fn row(&self, folder: &RecentFolder, label: SharedString, cx: &App) -> CommandItem {
         let path = folder.path().to_path_buf();
-        let missing = self.missing.contains(&path);
+        let missing = self.missing.borrow().contains(&path);
         let shown_path: SharedString =
             recent_folders::display_path(&path, home_dir().as_deref()).into();
         let detail: SharedString = if missing {
@@ -193,7 +197,11 @@ impl Switcher {
                                     .tooltip_with_action(
                                         pin_label,
                                         &TogglePinned,
-                                        Some(FIELD_KEY_CONTEXT),
+                                        // From the focused search field:
+                                        // a tooltip resolves a binding in
+                                        // one context, and these bind in
+                                        // two.
+                                        None,
                                     )
                                     .on_click({
                                         let (switcher, folder) = (switcher.clone(), folder.clone());
@@ -210,11 +218,7 @@ impl Switcher {
                                     .xsmall()
                                     .icon(IconName::Close)
                                     .accessibility_label("Remove from list")
-                                    .tooltip_with_action(
-                                        "Remove from list",
-                                        &RemoveFromList,
-                                        Some(FIELD_KEY_CONTEXT),
-                                    )
+                                    .tooltip_with_action("Remove from list", &RemoveFromList, None)
                                     .on_click({
                                         let (switcher, folder) = (switcher.clone(), folder.clone());
                                         move |_, window, cx| {
@@ -239,11 +243,13 @@ impl Switcher {
                 .map(|ix| labels[ix].clone())
                 .unwrap_or_default()
         };
+        let sections = self.sections(cx);
+        let has_folders = !sections.is_empty();
         let mut command = Command::new(&self.state)
             .bordered(false)
             .max_h(window.rem_size() * 24.)
             .placeholder("Search folders");
-        for (heading, folders) in self.sections(cx) {
+        for (heading, folders) in sections {
             command = command.group(
                 CommandGroup::new().label(heading).items(
                     folders
@@ -253,7 +259,6 @@ impl Switcher {
             );
         }
         let switcher = self.clone();
-        let has_folders = !self.sections(cx).is_empty();
         div()
             .key_context(KEY_CONTEXT)
             .on_action({
@@ -366,7 +371,7 @@ impl Workspace {
         let rem = window.rem_size();
         let more = all.len() > SIDEBAR_RECENT_COUNT;
         let this = cx.weak_entity();
-        let row = |id: SharedString, icon: Option<IconName>, label: SharedString| {
+        let row = |id: SharedString, icon: Option<Icon>, label: SharedString| {
             ListItem::new(id)
                 .h_7()
                 .px_0()
@@ -384,9 +389,7 @@ impl Workspace {
                         .gap_2()
                         .w_full()
                         .min_w_0()
-                        .children(
-                            icon.map(|icon| Icon::new(icon).small().flex_none().text_color(muted)),
-                        )
+                        .children(icon.map(|icon| icon.small().flex_none().text_color(muted)))
                         .child(div().flex_1().min_w_0().truncate().child(label)),
                 )
         };
@@ -408,9 +411,15 @@ impl Workspace {
                     .children(all.iter().zip(labels).take(SIDEBAR_RECENT_COUNT).map(
                         |(folder, label)| {
                             let path = folder.path().to_path_buf();
+                            // Pinned folders lead the list; the pin says why.
+                            let icon = if folder.is_pinned() {
+                                Icon::new(AssetIcon::Pin)
+                            } else {
+                                Icon::new(IconName::Folder)
+                            };
                             row(
                                 format!("recent-folder-{}", path.display()).into(),
-                                Some(IconName::Folder),
+                                Some(icon),
                                 label.into(),
                             )
                             .on_click(move |_, window, cx| {
@@ -452,15 +461,24 @@ impl Workspace {
         let switcher = Switcher {
             state: cx.new(|cx| CommandState::new(window, cx)),
             current: self.folder.clone(),
-            missing: Rc::new(
-                recent_folders::recent(cx)
-                    .iter()
-                    .map(RecentFolder::path)
-                    .filter(|path| !path.is_dir())
-                    .map(Path::to_path_buf)
-                    .collect(),
-            ),
+            missing: Rc::default(),
         };
+        let paths: Vec<PathBuf> = recent_folders::recent(cx)
+            .iter()
+            .map(|folder| folder.path().to_path_buf())
+            .collect();
+        let check = cx.background_spawn(async move {
+            paths
+                .into_iter()
+                .filter(|path| !path.is_dir())
+                .collect::<HashSet<_>>()
+        });
+        let missing = switcher.missing.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            *missing.borrow_mut() = check.await;
+            this.update_in(cx, |_, window, _| window.refresh()).ok();
+        })
+        .detach();
         let state = switcher.state.clone();
         window.open_dialog(cx, move |dialog, window, _| {
             let switcher = switcher.clone();

@@ -139,6 +139,9 @@ fn live_workspaces(cx: &mut App) -> Vec<(AnyWindowHandle, Entity<Workspace>)> {
 /// Show a folder from the recent list. A window that already shows it comes
 /// forward, so one folder is never open twice; else the folder opens in the
 /// window in front or, if asked, in a new one.
+///
+/// The window in front is where the user picked the folder: Switch Folder,
+/// the sidebar and the menu bar all act on it.
 fn open_recent_folder(action: &OpenRecentFolder, cx: &mut App) {
     let path = &action.path;
     let workspaces = live_workspaces(cx);
@@ -182,6 +185,9 @@ fn open_recent_folder(action: &OpenRecentFolder, cx: &mut App) {
                 })
                 .ok();
         }
+        // No window in front: an empty window takes it, as a file from
+        // Finder does.
+        None if !action.new_window => open_paths(vec![path.clone()], cx),
         None => open_window(vec![path.clone()], WindowKind::Normal, cx),
     }
 }

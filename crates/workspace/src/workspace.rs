@@ -31,6 +31,7 @@ use gpui_kit::component::resizable::{
 };
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::tree::{Tree, TreeEntry, TreeEvent, TreeState};
 use gpui_kit::component::{ActiveTheme as _, TitleBar, WindowExt as _};
 use gpui_kit::component::{Disableable as _, Icon, IconName, Selectable as _, Sizable as _};
@@ -2501,6 +2502,7 @@ impl Workspace {
                 .into_any_element();
         }
 
+        let hover_bg = theme.sidebar_accent;
         let header = self.folder.as_deref().map(|folder| {
             let total = self
                 .folder_file_counts
@@ -2524,21 +2526,31 @@ impl Workspace {
                         .text_sm()
                         .child(
                             // The folder's name opens the others, as the
-                            // vault name does in Obsidian.
-                            Button::new("switch-folder")
-                                .ghost()
-                                .small()
+                            // vault name does in Obsidian. Not a Button: a
+                            // long name has to shrink and truncate, and a
+                            // Button keeps its content's width.
+                            div()
+                                .id("switch-folder")
+                                .flex()
+                                .flex_shrink(1.)
                                 .min_w_0()
-                                .dropdown_caret(true)
-                                .accessibility_label(format!(
-                                    "{}, Switch folder…",
-                                    file_name(folder)
-                                ))
-                                .tooltip_with_action(
-                                    "Switch folder…",
-                                    &SwitchFolder,
-                                    Some(KEY_CONTEXT),
-                                )
+                                .items_center()
+                                .gap_0p5()
+                                .h_6()
+                                .px_1p5()
+                                .rounded(theme.radius)
+                                .cursor_pointer()
+                                .hover(move |style| style.bg(hover_bg))
+                                .role(gpui_kit::Role::Button)
+                                .aria_label(format!("{}, Switch folder…", file_name(folder)))
+                                .tooltip(|window, cx| {
+                                    Tooltip::new("Switch folder…")
+                                        .action(&SwitchFolder, Some(KEY_CONTEXT))
+                                        .build(window, cx)
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.switch_folder(&SwitchFolder, window, cx)
+                                }))
                                 .child(
                                     div()
                                         .min_w_0()
@@ -2546,9 +2558,12 @@ impl Workspace {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(file_name(folder)),
                                 )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.switch_folder(&SwitchFolder, window, cx)
-                                })),
+                                .child(
+                                    Icon::new(IconName::ChevronDown)
+                                        .xsmall()
+                                        .flex_none()
+                                        .text_color(theme.muted_foreground),
+                                ),
                         )
                         .when(total > 0 && !reading, |this| {
                             this.child(

@@ -1,7 +1,6 @@
 //! The folders Neon has opened, so one can be opened again without Finder.
 //! Kept as JSON beside the settings, never in the folders themselves.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{App, Context, Global, Subscription};
@@ -176,24 +175,51 @@ fn update(cx: &mut App, change: impl FnOnce(&mut FolderList)) {
     }
 }
 
-/// A name for each folder: its own, or with its parent's when two folders
-/// share a name, as `notes — work` and `notes — home`.
+/// A name for each folder: its own, or, when two folders share it, with as
+/// many of its parent folders as tell them apart, nearest first: `notes —
+/// work` and `notes — home`, or `notes — a/work` and `notes — b/work`.
 pub fn labels(folders: &[RecentFolder]) -> Vec<String> {
-    let mut counts = HashMap::new();
-    for folder in folders {
-        *counts.entry(folder_name(&folder.path)).or_insert(0) += 1;
-    }
-    folders
-        .iter()
-        .map(|folder| {
-            let name = folder_name(&folder.path);
-            let parent = folder.path.parent().map(folder_name);
-            match parent {
-                Some(parent) if counts[&name] > 1 && !parent.is_empty() => {
-                    format!("{name} — {parent}")
-                }
-                _ => name,
+    // How many parent folders each label shows.
+    let mut depths = vec![0; folders.len()];
+    loop {
+        let labels: Vec<String> = folders
+            .iter()
+            .zip(&depths)
+            .map(|(folder, depth)| label(&folder.path, *depth))
+            .collect();
+        let mut deeper = false;
+        for (ix, folder) in folders.iter().enumerate() {
+            let shared = labels.iter().filter(|other| **other == labels[ix]).count() > 1;
+            if shared && depths[ix] < parent_names(&folder.path).len() {
+                depths[ix] += 1;
+                deeper = true;
             }
+        }
+        if !deeper {
+            return labels;
+        }
+    }
+}
+
+/// `path`'s name, followed by its nearest `depth` parent folders.
+fn label(path: &Path, depth: usize) -> String {
+    let name = folder_name(path);
+    let parents = parent_names(path);
+    if depth == 0 || parents.is_empty() {
+        return name;
+    }
+    let tail = &parents[parents.len() - depth.min(parents.len())..];
+    format!("{name} — {}", tail.join("/"))
+}
+
+/// The names of the folders above `path`, outermost first.
+fn parent_names(path: &Path) -> Vec<String> {
+    path.parent()
+        .into_iter()
+        .flat_map(Path::components)
+        .filter_map(|part| match part {
+            std::path::Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+            _ => None,
         })
         .collect()
 }
@@ -351,6 +377,33 @@ mod tests {
         assert_eq!(
             labels(&folders),
             ["notes — work", "notes — home", "blog", "/"]
+        );
+
+        // Same name, same parent's name: the next folder up tells them
+        // apart. A label that is already unique stays as short as it can.
+        let folders: Vec<_> = [
+            "/fake/a/work/notes",
+            "/fake/b/work/notes",
+            "/fake/c/notes",
+            "/notes",
+            "/notes",
+        ]
+        .into_iter()
+        .map(|path| RecentFolder {
+            path: PathBuf::from(path),
+            pinned: false,
+        })
+        .collect();
+        assert_eq!(
+            labels(&folders),
+            [
+                "notes — a/work",
+                "notes — b/work",
+                "notes — c",
+                // Nothing above to tell them apart; it still ends.
+                "notes",
+                "notes",
+            ]
         );
     }
 
