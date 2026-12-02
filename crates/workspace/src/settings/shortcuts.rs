@@ -12,13 +12,15 @@ use markdown_preview::{
     ScrollDown, ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop, ScrollUp,
 };
 
+use crate::workspace::folder_switcher::{OpenInNewWindow, RemoveFromList, TogglePinned};
 use crate::workspace::{
     CloseSettings, CloseTab, CloseWindow, CopyEntry, CopyEntryPath, ExitZen, FixLintIssues,
     FocusLeftPane, FocusRightPane, NewFile, NewFolder, NewTab, NextTab, Open, OpenFolder,
     OpenSettings, PasteEntry, PreviousTab, Push, Quit, RenameEntry, ResetZoom, RevealEntry, Save,
     SaveAs, SelectNextMatch, SelectPreviousMatch, ShowChanges, ShowEditor, ShowFiles, ShowOutline,
-    ShowPreview, ShowSearch, ShowSplit, SplitLeft, SplitRight, ToggleBold, ToggleItalic,
-    ToggleLineNumbers, ToggleSidebar, ToggleZen, TrashEntry, ViewEntry, ZoomIn, ZoomOut,
+    ShowPreview, ShowSearch, ShowSplit, SplitLeft, SplitRight, SwitchFolder, ToggleBold,
+    ToggleItalic, ToggleLineNumbers, ToggleSidebar, ToggleZen, TrashEntry, ViewEntry, ZoomIn,
+    ZoomOut,
 };
 
 pub(super) struct Group {
@@ -39,7 +41,7 @@ pub(super) struct Shortcut {
 /// actions that do one thing, such as Tab and Cmd-] for Indent.
 type Row = (&'static str, Vec<Box<dyn Action>>);
 
-fn rows(cx: &App) -> [(&'static str, Option<&'static str>, Vec<Row>); 9] {
+fn rows(cx: &App) -> [(&'static str, Option<&'static str>, Vec<Row>); 10] {
     let a = |actions: &[&dyn Action]| actions.iter().map(|action| action.boxed_clone()).collect();
     // GPUI Kit binds these but does not export their types.
     let named = |name: &str| {
@@ -66,6 +68,7 @@ fn rows(cx: &App) -> [(&'static str, Option<&'static str>, Vec<Row>); 9] {
                 ("New folder", a(&[&NewFolder])),
                 ("Open file", a(&[&Open])),
                 ("Open folder", a(&[&OpenFolder])),
+                ("Switch folder", a(&[&SwitchFolder])),
                 ("Save", a(&[&Save])),
                 ("Save as", a(&[&SaveAs])),
                 ("Close tab", a(&[&CloseTab])),
@@ -138,6 +141,15 @@ fn rows(cx: &App) -> [(&'static str, Option<&'static str>, Vec<Row>); 9] {
             vec![
                 ("Next match", a(&[&SelectNextMatch])),
                 ("Previous match", a(&[&SelectPreviousMatch])),
+            ],
+        ),
+        (
+            "Switch Folder",
+            Some("While Switch Folder is open."),
+            vec![
+                ("Open in new window", a(&[&OpenInNewWindow])),
+                ("Pin or unpin", a(&[&TogglePinned])),
+                ("Remove from list", a(&[&RemoveFromList])),
             ],
         ),
         (

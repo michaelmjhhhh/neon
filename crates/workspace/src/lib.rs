@@ -18,6 +18,7 @@ mod list_continuation;
 mod list_guides;
 mod present_now;
 mod preview_sync;
+mod recent_folders;
 mod scroll_anchor;
 mod scroll_metrics;
 mod session_file;
@@ -34,19 +35,26 @@ mod zen;
 use gpui_kit::component::TitleBar;
 use gpui_kit::{App, KeyBinding, TitlebarOptions, WindowOptions, point, px};
 
+use workspace::folder_switcher;
+
 pub use document_file::DocumentFile;
 #[cfg(feature = "diagnostics")]
 pub use latency_bench::LatencyBench;
+pub use recent_folders::{
+    RecentFolder, labels as recent_folder_labels, load as load_recent_folders,
+    observe as observe_recent_folders, recent as recent_folders,
+};
 pub use session_file::{Session, load as load_session, saved as saved_session};
 pub use settings_file::load as load_settings;
 #[cfg(feature = "memory-bench")]
 pub use workspace::MemoryBench;
 pub use workspace::{
-    CloseSettings, CloseTab, CloseWindow, Commit, ExitZen, ExportDocx, ExportHtml, ExportPdf,
-    FixLintIssues, FocusLeftPane, FocusRightPane, LayoutMode, NewFile, NewFolder, NewTab, NextTab,
-    Open, OpenFolder, OpenSettings, PreviousTab, Quit, RefreshFolder, ResetZoom, Save, SaveAs,
-    ShowEditor, ShowPreview, ShowSplit, SplitLeft, SplitRight, ToggleBold, ToggleItalic,
-    ToggleLineNumbers, ToggleSidebar, ToggleTheme, ToggleZen, Workspace, ZoomIn, ZoomOut,
+    ClearRecentFolders, CloseSettings, CloseTab, CloseWindow, Commit, ExitZen, ExportDocx,
+    ExportHtml, ExportPdf, FixLintIssues, FocusLeftPane, FocusRightPane, LayoutMode, NewFile,
+    NewFolder, NewTab, NextTab, Open, OpenFolder, OpenRecentFolder, OpenSettings, PreviousTab,
+    Quit, RefreshFolder, ResetZoom, Save, SaveAs, ShowEditor, ShowPreview, ShowSplit, SplitLeft,
+    SplitRight, SwitchFolder, ToggleBold, ToggleItalic, ToggleLineNumbers, ToggleSidebar,
+    ToggleTheme, ToggleZen, Workspace, ZoomIn, ZoomOut,
 };
 pub use workspace::{
     Push, ShowChanges, ShowFiles, ShowHistory, ShowOutline, ShowSearch, StageAll, UnstageAll,
@@ -74,6 +82,8 @@ gpui_kit::assets::icon_assets!(
         Keyboard,
         Lightbulb,
         PenLine,
+        Pin,
+        PinOff,
         Quote,
         Regex,
         ScanText,
@@ -124,6 +134,8 @@ pub fn window_options() -> WindowOptions {
 /// startup, before building menus, so the menus show the shortcuts.
 pub fn init(cx: &mut App) {
     theme::install(cx);
+    // From File > Open Recent, whatever window is in front.
+    cx.on_action(|_: &ClearRecentFolders, cx| recent_folders::clear(cx));
     markdown_preview::init(cx);
     cx.bind_keys([
         KeyBinding::new("secondary-n", NewFile, Some(KEY_CONTEXT)),
@@ -169,6 +181,26 @@ pub fn init(cx: &mut App) {
             Some(TREE_KEY_CONTEXT),
         ),
         KeyBinding::new("secondary-shift-o", OpenFolder, Some(KEY_CONTEXT)),
+        // One binding only: the menu shows an action's first, tooltips its
+        // last, and a second shortcut would show differently in each.
+        KeyBinding::new("secondary-shift-p", SwitchFolder, Some(KEY_CONTEXT)),
+        // In Switch Folder's field, so they win over the field's own
+        // Command-Delete, which deletes to the start of the line.
+        KeyBinding::new(
+            "secondary-enter",
+            folder_switcher::OpenInNewWindow,
+            Some(folder_switcher::FIELD_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            "secondary-p",
+            folder_switcher::TogglePinned,
+            Some(folder_switcher::FIELD_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            "secondary-backspace",
+            folder_switcher::RemoveFromList,
+            Some(folder_switcher::FIELD_KEY_CONTEXT),
+        ),
         KeyBinding::new("secondary-,", OpenSettings, Some(KEY_CONTEXT)),
         KeyBinding::new("escape", CloseSettings, Some(SETTINGS_KEY_CONTEXT)),
         KeyBinding::new("secondary-shift-b", ToggleSidebar, Some(KEY_CONTEXT)),

@@ -31,6 +31,7 @@ use gpui_kit::component::resizable::{
 };
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::tree::{Tree, TreeEntry, TreeEvent, TreeState};
 use gpui_kit::component::{ActiveTheme as _, TitleBar, WindowExt as _};
 use gpui_kit::component::{Disableable as _, Icon, IconName, Selectable as _, Sizable as _};
@@ -59,6 +60,7 @@ use crate::zen::{Zen, ZenView};
 mod attachments;
 mod changes;
 mod disk;
+pub(crate) mod folder_switcher;
 mod history;
 mod lint;
 mod outline;
@@ -107,6 +109,8 @@ gpui_kit::actions!(
         ViewEntry,
         Open,
         OpenFolder,
+        SwitchFolder,
+        ClearRecentFolders,
         RefreshFolder,
         OpenSettings,
         CloseSettings,
@@ -133,6 +137,16 @@ gpui_kit::actions!(
         Quit
     ]
 );
+
+/// Show a folder from the recent list: in the window that already shows
+/// it, else in this window or, with `new_window`, a new one. The app handles
+/// it, as it knows every window.
+#[derive(Clone, Debug, PartialEq, gpui_kit::Action)]
+#[action(namespace = workspace, no_json)]
+pub struct OpenRecentFolder {
+    pub path: PathBuf,
+    pub new_window: bool,
+}
 
 /// At most one frame per 60 Hz refresh is presented ahead of the display
 /// link; see [`Workspace::draw_soon`].
@@ -460,6 +474,12 @@ impl Workspace {
                 let LineNumbersChanged(visible) = *event;
                 this.set_line_numbers(visible, window, cx);
             }),
+            // The sidebar offers recent folders while none is open.
+            crate::recent_folders::observe_in(cx, |this, cx| {
+                if this.folder.is_none() {
+                    cx.notify();
+                }
+            }),
             // Saved from this window's settings or another's.
             crate::settings_file::observe(cx, |this, cx| {
                 let saved = crate::settings_file::saved(cx);
@@ -611,6 +631,11 @@ impl Workspace {
             && !self.tab().document.is_dirty()
             && !self.is_loading()
             && self.tab().editor.read(cx).text().len() == 0
+    }
+
+    /// Whether the sidebar shows `folder`.
+    pub fn shows_folder(&self, folder: &Path) -> bool {
+        self.folder.as_deref() == Some(folder)
     }
 
     /// Focus the pane that takes keyboard input in the current layout, or
@@ -1512,6 +1537,9 @@ impl Workspace {
                         this.folder_file_counts = Rc::new(counts);
                         if this.folder.as_ref() != Some(&path) {
                             this.expanded_folders.clear();
+                            // Only a newly opened folder: a refresh after
+                            // each save would rewrite the list for nothing.
+                            crate::recent_folders::record(&path, cx);
                         }
                         // Another folder may have opened since `select` was made.
                         let select = select.filter(|id| Path::new(id.as_ref()).starts_with(&path));
@@ -2411,6 +2439,10 @@ impl Workspace {
     /// document sheet beside it is the only raised region.
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let switch = self.render_sidebar_switch(cx);
+        let recent_folders = self
+            .folder
+            .is_none()
+            .then(|| self.render_recent_folders(window, cx));
         // Changes and History replace the folder's header and tree.
         let git_view = match self.sidebar_view {
             SidebarView::Files => None,
@@ -2470,6 +2502,7 @@ impl Workspace {
                 .into_any_element();
         }
 
+        let hover_bg = theme.sidebar_accent;
         let header = self.folder.as_deref().map(|folder| {
             let total = self
                 .folder_file_counts
@@ -2483,21 +2516,54 @@ impl Workspace {
                 .gap_1()
                 .h_8()
                 .mx_2()
-                .pl_1()
                 .child(
                     div()
                         .flex()
                         .flex_1()
-                        .items_baseline()
+                        .items_center()
                         .gap_1p5()
                         .min_w_0()
                         .text_sm()
                         .child(
+                            // The folder's name opens the others, as the
+                            // vault name does in Obsidian. Not a Button: a
+                            // long name has to shrink and truncate, and a
+                            // Button keeps its content's width.
                             div()
+                                .id("switch-folder")
+                                .flex()
+                                .flex_shrink(1.)
                                 .min_w_0()
-                                .truncate()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(file_name(folder)),
+                                .items_center()
+                                .gap_0p5()
+                                .h_6()
+                                .px_1p5()
+                                .rounded(theme.radius)
+                                .cursor_pointer()
+                                .hover(move |style| style.bg(hover_bg))
+                                .role(gpui_kit::Role::Button)
+                                .aria_label(format!("{}, Switch folder…", file_name(folder)))
+                                .tooltip(|window, cx| {
+                                    Tooltip::new("Switch folder…")
+                                        .action(&SwitchFolder, Some(KEY_CONTEXT))
+                                        .build(window, cx)
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.switch_folder(&SwitchFolder, window, cx)
+                                }))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(file_name(folder)),
+                                )
+                                .child(
+                                    Icon::new(IconName::ChevronDown)
+                                        .xsmall()
+                                        .flex_none()
+                                        .text_color(theme.muted_foreground),
+                                ),
                         )
                         .when(total > 0 && !reading, |this| {
                             this.child(
@@ -2550,6 +2616,7 @@ impl Workspace {
                                     Box::new(OpenFolder),
                                     !can_open_folder,
                                 )
+                                .menu("Switch Folder…", Box::new(SwitchFolder))
                                 .menu_with_disabled(
                                     "Refresh Folder",
                                     Box::new(RefreshFolder),
@@ -2591,6 +2658,7 @@ impl Workspace {
                         }),
                     ),
             )
+            .children(recent_folders)
             .into_any_element()
         } else if self.folder_empty && !reading {
             sidebar_empty_state(
@@ -3992,6 +4060,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::open_linked_file))
             .on_action(cx.listener(Self::open_folder))
+            .on_action(cx.listener(Self::switch_folder))
             .on_action(cx.listener(Self::refresh_folder))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::close_settings))
