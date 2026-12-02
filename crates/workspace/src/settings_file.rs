@@ -36,6 +36,10 @@ pub(crate) struct Settings {
     pub(crate) lint_issues: bool,
     /// Whether saving fixes the issues rules fix on save.
     pub(crate) lint_on_save: bool,
+    /// Whether images and files pasted or dropped into a note go in an
+    /// `assets` folder beside it. On by default, as the note's folder stays
+    /// tidy; off, they go beside the note.
+    pub(crate) attachments_in_assets: bool,
 }
 
 impl Default for Settings {
@@ -50,6 +54,7 @@ impl Default for Settings {
             linting: true,
             lint_issues: false,
             lint_on_save: false,
+            attachments_in_assets: true,
         }
     }
 }
@@ -122,6 +127,14 @@ pub(crate) fn lint_settings(cx: &App) -> LintSettings {
         issues: settings.lint_issues,
         on_save: settings.lint_on_save,
     }
+}
+
+/// Whether new attachments go in an `assets` folder beside the note.
+pub(crate) fn attachments_in_assets(cx: &App) -> bool {
+    cx.try_global::<SettingsFile>()
+        .map_or(Settings::default().attachments_in_assets, |file| {
+            file.settings.attachments_in_assets
+        })
 }
 
 /// The settings new windows start from.
@@ -216,6 +229,7 @@ mod tests {
             linting: false,
             lint_issues: true,
             lint_on_save: true,
+            attachments_in_assets: false,
         };
         write(&path, &settings).unwrap();
         assert_eq!(read::<Settings>(&path), settings);
@@ -231,8 +245,10 @@ mod tests {
         std::fs::write(&path, r#"{"preview": {"size": 20}}"#).unwrap();
         let settings: Settings = read(&path);
         assert_eq!(settings.preview.size, Some(20));
-        // Files saved before the setting existed keep linting on.
+        // Files saved before the setting existed keep linting on, and put
+        // attachments in `assets`.
         assert!(settings.linting);
+        assert!(settings.attachments_in_assets);
         assert!(!settings.line_numbers);
         assert!(!settings.readable_line_length);
         assert_eq!(settings.default_layout, LayoutMode::Split);

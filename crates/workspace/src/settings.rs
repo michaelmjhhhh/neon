@@ -80,6 +80,7 @@ pub(crate) struct SettingsView {
     linting: bool,
     lint_issues: bool,
     lint_on_save: bool,
+    attachments_in_assets: bool,
     /// The layout new windows open in.
     default_layout: LayoutMode,
     /// The app Finder opens Markdown files in; `None` when Neon can't be it.
@@ -119,6 +120,7 @@ impl SettingsView {
             linting: saved.linting,
             lint_issues: saved.lint_issues,
             lint_on_save: saved.lint_on_save,
+            attachments_in_assets: saved.attachments_in_assets,
             default_layout: saved.default_layout,
             // Read when Settings opens: asking macOS on every new window
             // would slow it down for a row that may never be seen.
@@ -141,6 +143,7 @@ impl SettingsView {
             self.linting = saved.linting;
             self.lint_issues = saved.lint_issues;
             self.lint_on_save = saved.lint_on_save;
+            self.attachments_in_assets = saved.attachments_in_assets;
             self.default_layout = saved.default_layout;
             // The user may have picked another app in Finder since.
             self.markdown_handler = default_app::current();
@@ -415,6 +418,26 @@ impl SettingsView {
                     })),
             ),
         );
+        let attachments = section(
+            "Attachments",
+            Some(
+                "Images and files pasted or dropped into a note are copied here, \
+                 and the note links to them.",
+            ),
+            None,
+            switch_row(
+                "Save in an assets folder beside the note",
+                Switch::new("attachments-in-assets")
+                    .checked(self.attachments_in_assets)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.attachments_in_assets = *checked;
+                        settings_file::update(cx, |settings| {
+                            settings.attachments_in_assets = *checked
+                        });
+                        cx.notify();
+                    })),
+            ),
+        );
         let linting = section(
             "Linting",
             Some(
@@ -525,6 +548,7 @@ impl SettingsView {
             .child(default_view)
             .child(line_numbers)
             .child(line_length)
+            .child(attachments)
             .child(linting)
     }
 

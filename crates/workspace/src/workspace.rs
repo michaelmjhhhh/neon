@@ -35,11 +35,11 @@ use gpui_kit::component::tree::{Tree, TreeEntry, TreeEvent, TreeState};
 use gpui_kit::component::{ActiveTheme as _, TitleBar, WindowExt as _};
 use gpui_kit::component::{Disableable as _, Icon, IconName, Selectable as _, Sizable as _};
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
-    FontFeatures, FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _,
+    Anchor, AnyElement, App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle,
+    Focusable, FontFeatures, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement as _, PathPromptOptions, Pixels, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription,
+    Task, Window, div, prelude::FluentBuilder as _,
 };
 use markdown_preview::{MarkdownPreview, OpenLinkedFile};
 use serde::{Deserialize, Serialize};
@@ -289,6 +289,9 @@ pub struct Workspace {
     /// panes offer to take it: a note opens there, an attachment goes in
     /// as a link. Other drags, such as a resize handle's, set nothing.
     dragging_file: Cell<Option<FileKind>>,
+    /// Whether files dragged from Finder are over the window, so the panes
+    /// offer to take them as attachments.
+    dragging_paths: Cell<bool>,
     /// How many Markdown files each listed folder holds, at any depth.
     folder_file_counts: Rc<HashMap<SharedString, usize>>,
     sidebar_visible: bool,
@@ -523,6 +526,7 @@ impl Workspace {
             renamed_label: None,
             tree_press: Rc::default(),
             dragging_file: Cell::new(None),
+            dragging_paths: Cell::new(false),
             folder_file_counts: Rc::default(),
             sidebar_visible: true,
             sidebar_shown: 1.,
@@ -3579,16 +3583,32 @@ impl Workspace {
     }
 
     /// The document panes: one, or two side by side while the sheet is
-    /// split. While a file is dragged from the sidebar, each pane, or each
-    /// half of a lone one, takes it.
+    /// split. While a file is dragged from the sidebar or Finder, each pane,
+    /// or each half of a lone one, takes it.
     fn render_documents(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .size_full()
+            // Files from Finder start no drag of ours; the first move of
+            // theirs over the window brings up the drop zones.
+            .on_drag_move::<ExternalPaths>(cx.listener(|this, _, _, cx| {
+                if !this.dragging_paths.replace(true) {
+                    cx.notify();
+                }
+            }))
+            .child(self.render_document_panes(window, cx))
+            .into_any_element()
+    }
+
+    fn render_document_panes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         // A drag that ended anywhere, dropped or not, is over.
         if !cx.has_active_drag() {
             self.dragging_file.set(None);
+            self.dragging_paths.set(false);
         }
         let dragged = self.dragging_file.get();
-        let dragging = dragged.is_some();
-        let attachment = dragged.is_some_and(|kind| kind != FileKind::Markdown);
+        let dragging = dragged.is_some() || self.dragging_paths.get();
+        let attachment =
+            self.dragging_paths.get() || dragged.is_some_and(|kind| kind != FileKind::Markdown);
         let (Some((_, active_side)), Some(other)) = (self.active_split(), self.other_pane_tab())
         else {
             let tab_id = self.tab().id;
