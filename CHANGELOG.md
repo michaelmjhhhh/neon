@@ -29,6 +29,8 @@ Groups, in this order:
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-02
+
 ### Added
 
 - Paste an image into a note, such as a screenshot, and Neon saves it as `image-20261202-143015.png` in an `assets` folder beside the note and links it at the cursor. A TIFF or BMP is saved as PNG.
