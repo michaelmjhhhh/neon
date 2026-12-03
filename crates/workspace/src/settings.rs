@@ -433,8 +433,8 @@ impl SettingsView {
             "Vim keys",
             Some(
                 "Normal mode moves and edits with letter keys; i, a or o switch to \
-                 Insert mode to type, and Esc switches back. The status bar shows \
-                 the mode. ⌃⌘V turns Vim keys on or off.",
+                 Insert mode to type, v or V select, and Esc switches back. The \
+                 status bar shows the mode. ⌃⌘V turns Vim keys on or off.",
             ),
             None,
             switch_row(

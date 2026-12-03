@@ -40,12 +40,33 @@ fn lines_text(text: &Rope, first: usize, last: usize) -> String {
 
 /// `operator` applied to `target`, the caret at `caret` before it.
 pub(crate) fn operate(text: &Rope, caret: usize, target: Target, operator: Operator) -> Outcome {
+    match operator {
+        Operator::Indent | Operator::Outdent => {
+            let (first, last) = target.rows(text);
+            return indent_lines(text, first, last, operator == Operator::Outdent);
+        }
+        Operator::Lowercase | Operator::Uppercase | Operator::OppositeCase => {
+            return convert_case(text, caret, target, operator);
+        }
+        Operator::Join | Operator::JoinNoSpace => {
+            let (first, last) = target.rows(text);
+            return join_lines(text, caret, first, last, operator == Operator::Join);
+        }
+        Operator::Delete | Operator::Change | Operator::Yank => {}
+    }
     match target {
         Target::Lines(rows) => {
             let (first, last) = (*rows.start(), *rows.end());
             let yank = Some(lines_text(text, first, last));
             match operator {
-                Operator::Yank => Outcome {
+                Operator::Yank
+                | Operator::Indent
+                | Operator::Outdent
+                | Operator::Lowercase
+                | Operator::Uppercase
+                | Operator::OppositeCase
+                | Operator::Join
+                | Operator::JoinNoSpace => Outcome {
                     // `yk` goes up to the first line, keeping the column;
                     // `yj` stays.
                     cursor: if row(text, caret) == first {
@@ -82,7 +103,14 @@ pub(crate) fn operate(text: &Rope, caret: usize, target: Target, operator: Opera
         Target::Chars(range) => {
             let yank = (!range.is_empty()).then(|| text.slice(range.clone()).to_string());
             match operator {
-                Operator::Yank => Outcome {
+                Operator::Yank
+                | Operator::Indent
+                | Operator::Outdent
+                | Operator::Lowercase
+                | Operator::Uppercase
+                | Operator::OppositeCase
+                | Operator::Join
+                | Operator::JoinNoSpace => Outcome {
                     cursor: range.start,
                     yank,
                     ..Outcome::default()
@@ -108,6 +136,249 @@ pub(crate) fn operate(text: &Rope, caret: usize, target: Target, operator: Opera
                 },
             }
         }
+    }
+}
+
+/// The indent `>` adds, as Tab adds on a list item.
+const SHIFT: &str = "  ";
+
+/// `>` and `<`: indent the lines by one level or take one away, leaving
+/// blank lines alone, with the caret on the first one's text.
+fn indent_lines(text: &Rope, first: usize, last: usize, outdent: bool) -> Outcome {
+    let start = text.line_start_offset(first);
+    let end = text.line_end_offset(last);
+    let lines: Vec<String> = text
+        .slice(start..end)
+        .to_string()
+        .split('\n')
+        .map(|line| shift_line(line, outdent))
+        .collect();
+    let changed = lines.join("\n");
+    let after = apply(text, start..end, &changed);
+    Outcome {
+        cursor: first_non_blank(&after, first),
+        edit: Some((start..end, changed)),
+        ..Outcome::default()
+    }
+}
+
+/// `line` indented one level more, or one less.
+fn shift_line(line: &str, outdent: bool) -> String {
+    if outdent {
+        let strip = if line.starts_with('\t') {
+            1
+        } else {
+            line.len() - line.trim_start_matches(' ').len()
+        };
+        line[strip.min(SHIFT.len())..].to_string()
+    } else if line.trim().is_empty() {
+        line.to_string()
+    } else {
+        format!("{SHIFT}{line}")
+    }
+}
+
+/// Insert mode's Ctrl-T and Ctrl-D: indent the caret's line one level more
+/// or less, the caret staying with the text it was in.
+pub(crate) fn shift_line_keeping_caret(text: &Rope, caret: usize, outdent: bool) -> Outcome {
+    let row = row(text, caret);
+    let start = text.line_start_offset(row);
+    let end = text.line_end_offset(row);
+    let line = text.slice(start..end).to_string();
+    let changed = shift_line(&line, outdent);
+    let delta = changed.len() as isize - line.len() as isize;
+    let cursor = (caret as isize + delta).max(start as isize) as usize;
+    Outcome {
+        edit: (changed != line).then_some((start..end, changed)),
+        cursor,
+        ..Outcome::default()
+    }
+}
+
+fn opposite_case(ch: char) -> String {
+    if ch.is_lowercase() {
+        ch.to_uppercase().collect()
+    } else if ch.is_uppercase() {
+        ch.to_lowercase().collect()
+    } else {
+        ch.to_string()
+    }
+}
+
+fn case_converted(text: &str, operator: Operator) -> String {
+    match operator {
+        Operator::Lowercase => text.to_lowercase(),
+        Operator::Uppercase => text.to_uppercase(),
+        _ => text.chars().map(opposite_case).collect(),
+    }
+}
+
+/// `gu`, `gU` and `g~`, with the caret at the start of the text changed,
+/// or where it was for whole lines.
+fn convert_case(text: &Rope, caret: usize, target: Target, operator: Operator) -> Outcome {
+    let (range, cursor) = match target {
+        Target::Chars(range) => (range.clone(), range.start),
+        Target::Lines(rows) => (
+            text.line_start_offset(*rows.start())..text.line_end_offset(*rows.end()),
+            clamp(text, caret),
+        ),
+    };
+    let original = text.slice(range.clone()).to_string();
+    let changed = case_converted(&original, operator);
+    let after = apply(text, range.clone(), &changed);
+    Outcome {
+        cursor: clamp(&after, cursor.min(after.len())),
+        edit: (changed != original).then_some((range, changed)),
+        ..Outcome::default()
+    }
+}
+
+/// `~`: switch the case of `times` characters from the caret and move past
+/// them, staying on the line.
+pub(crate) fn toggle_case_forward(text: &Rope, caret: usize, times: usize) -> Option<Outcome> {
+    let caret = clamp(text, caret);
+    let line_end = text.line_end_offset(row(text, caret));
+    if caret >= line_end {
+        return None;
+    }
+    let mut end = caret;
+    for _ in 0..times {
+        if end >= line_end {
+            break;
+        }
+        end = next_char(text, end);
+    }
+    let changed: String = text.slice(caret..end).chars().map(opposite_case).collect();
+    let after = apply(text, caret..end, &changed);
+    Some(Outcome {
+        cursor: clamp(&after, caret + changed.len()),
+        edit: Some((caret..end, changed)),
+        ..Outcome::default()
+    })
+}
+
+/// `r`: put `ch` in place of `times` characters from the caret, with the
+/// caret on the last. Nothing when the line has fewer left.
+pub(crate) fn replace_chars(text: &Rope, caret: usize, ch: char, times: usize) -> Option<Outcome> {
+    let caret = clamp(text, caret);
+    let line_end = text.line_end_offset(row(text, caret));
+    let mut end = caret;
+    for _ in 0..times {
+        if end >= line_end {
+            return None;
+        }
+        end = next_char(text, end);
+    }
+    let changed = ch.to_string().repeat(times);
+    let last = caret + changed.len() - ch.len_utf8();
+    Some(Outcome {
+        edit: Some((caret..end, changed)),
+        cursor: last,
+        ..Outcome::default()
+    })
+}
+
+/// `r` in Visual mode: `ch` in place of every character of the selection
+/// but its line breaks.
+pub(crate) fn replace_selection(text: &Rope, target: Target, ch: char) -> Outcome {
+    let range = target.offsets(text);
+    let changed: String = text
+        .slice(range.clone())
+        .chars()
+        .map(|c| if c == '\n' { '\n' } else { ch })
+        .collect();
+    Outcome {
+        cursor: range.start,
+        edit: Some((range, changed)),
+        ..Outcome::default()
+    }
+}
+
+/// `J` and `gJ`: join lines `first..=last` into one, or with the next line
+/// when that is just one. `J` drops the joined lines' indent and puts a
+/// space between, and in Markdown, the next list item's marker and a
+/// quote's `>`, so `- a` and `- b` join into `- a b`.
+fn join_lines(text: &Rope, caret: usize, first: usize, last: usize, spaces: bool) -> Outcome {
+    let last = last.max(first + 1);
+    if last > last_row(text) {
+        return Outcome {
+            cursor: clamp(text, caret),
+            ..Outcome::default()
+        };
+    }
+    let start = text.line_start_offset(first);
+    let end = text.line_end_offset(last);
+    let line = |row| {
+        text.slice(text.line_start_offset(row)..text.line_end_offset(row))
+            .to_string()
+    };
+    let head = line(first);
+    let in_list = list_continuation::prefix_len(&head).is_some();
+    let in_quote = head.trim_start().starts_with('>');
+    let mut joined = head;
+    let mut cursor = 0;
+    for row in first + 1..=last {
+        let next = line(row);
+        if !spaces {
+            cursor = joined.len();
+            joined.push_str(&next);
+            continue;
+        }
+        let mut next = next.trim_start_matches([' ', '\t']);
+        if in_quote && let Some(rest) = next.strip_prefix('>') {
+            next = rest.strip_prefix(' ').unwrap_or(rest);
+        }
+        if in_list && let Some(prefix) = list_continuation::prefix_len(next) {
+            next = &next[prefix..];
+        }
+        cursor = joined.len();
+        if !next.is_empty() && !joined.ends_with([' ', '\t']) && !next.starts_with(')') {
+            joined.push(' ');
+        }
+        joined.push_str(next);
+    }
+    let after = apply(text, start..end, &joined);
+    Outcome {
+        cursor: clamp(&after, start + cursor),
+        edit: Some((start..end, joined)),
+        ..Outcome::default()
+    }
+}
+
+/// `p` and `P` in Visual mode: `content` in place of the selection, which
+/// `p` puts on the clipboard. Lines replace lines; lines pasted over
+/// characters go on lines of their own.
+pub(crate) fn paste_over(text: &Rope, target: Target, content: &str, keep: bool) -> Outcome {
+    let content = content.replace("\r\n", "\n");
+    let linewise = content.ends_with('\n');
+    let lines = content.strip_suffix('\n').unwrap_or(&content);
+    let (range, insert, yank) = match &target {
+        Target::Lines(rows) => {
+            let range = text.line_start_offset(*rows.start())..text.line_end_offset(*rows.end());
+            let yank = format!("{}\n", text.slice(range.clone()));
+            (range, lines.to_string(), yank)
+        }
+        Target::Chars(range) => {
+            let insert = if linewise {
+                format!("\n{lines}\n")
+            } else {
+                content.clone()
+            };
+            (range.clone(), insert, text.slice(range.clone()).to_string())
+        }
+    };
+    // On the last character pasted, or the first of pasted lines.
+    let cursor = if linewise {
+        range.start + usize::from(matches!(target, Target::Chars(_)))
+    } else {
+        let after = apply(text, range.clone(), &insert);
+        prev_char(&after, range.start + insert.len()).max(range.start)
+    };
+    Outcome {
+        edit: Some((range, insert)),
+        cursor,
+        yank: (!keep).then_some(yank),
+        insert: false,
     }
 }
 
@@ -455,5 +726,135 @@ mod tests {
         assert_eq!(o("  a|b\nc", false), "  ab\n  |\nc");
         assert_eq!(o("x\n  a|b", true), "x\n  |\n  ab");
         assert_eq!(o("a|b", false), "ab\n|");
+    }
+
+    #[test]
+    fn indent_and_outdent_whole_lines() {
+        let shift = |marked, operator, motion| op(marked, operator, motion, None).0;
+        assert_eq!(
+            shift("a|b\nc", Operator::Indent, Motion::CurrentLine),
+            "  |ab\nc"
+        );
+        assert_eq!(
+            shift("- a|\n\n- b", Operator::Indent, Motion::EndOfDocument),
+            "  |- a\n\n  - b"
+        );
+        assert_eq!(
+            shift("    a|b", Operator::Outdent, Motion::CurrentLine),
+            "  |ab"
+        );
+        assert_eq!(shift(" a|b", Operator::Outdent, Motion::CurrentLine), "|ab");
+        assert_eq!(
+            shift("\ta|b", Operator::Outdent, Motion::CurrentLine),
+            "|ab"
+        );
+        // A motion within a line indents the line.
+        assert_eq!(shift("a|b c", Operator::Indent, W), "  |ab c");
+    }
+
+    #[test]
+    fn insert_mode_shifts_keep_the_caret_in_its_text() {
+        let shift = |marked, outdent| {
+            let (text, caret) = at(marked);
+            show(&text, &shift_line_keeping_caret(&text, caret, outdent))
+        };
+        assert_eq!(shift("- a|b", false), "  - a|b");
+        assert_eq!(shift("  - a|b", true), "- a|b");
+        assert_eq!(shift(" |ab", true), "|ab");
+        assert_eq!(shift("|ab", true), "|ab");
+    }
+
+    #[test]
+    fn case_operators() {
+        let case = |marked, operator, motion| op(marked, operator, motion, None).0;
+        assert_eq!(case("|Foo bar", Operator::Uppercase, W), "|FOO bar");
+        assert_eq!(case("|FoO bar", Operator::Lowercase, W), "|foo bar");
+        assert_eq!(case("|FoO bar", Operator::OppositeCase, W), "|fOo bar");
+        assert_eq!(
+            case("ab|c\nd", Operator::Uppercase, Motion::CurrentLine),
+            "AB|C\nd"
+        );
+        assert_eq!(
+            case("|straße", Operator::Uppercase, Motion::EndOfLine),
+            "|STRASSE"
+        );
+    }
+
+    #[test]
+    fn tilde_switches_case_and_moves_on() {
+        let tilde = |marked, times| {
+            let (text, caret) = at(marked);
+            toggle_case_forward(&text, caret, times).map(|outcome| show(&text, &outcome))
+        };
+        assert_eq!(tilde("|abc", 1).as_deref(), Some("A|bc"));
+        assert_eq!(tilde("|abc", 2).as_deref(), Some("AB|c"));
+        assert_eq!(tilde("a|bc", 9).as_deref(), Some("aB|C"));
+        assert_eq!(tilde("x\n|\ny", 1), None);
+    }
+
+    #[test]
+    fn r_replaces_characters_under_the_caret() {
+        let r = |marked, ch, times| {
+            let (text, caret) = at(marked);
+            replace_chars(&text, caret, ch, times).map(|outcome| show(&text, &outcome))
+        };
+        assert_eq!(r("a|bc", 'x', 1).as_deref(), Some("a|xc"));
+        assert_eq!(r("|abc", 'x', 2).as_deref(), Some("x|xc"));
+        assert_eq!(r("a|bc", 'x', 3), None);
+        assert_eq!(r("|ab", '中', 2).as_deref(), Some("中|中"));
+        let (text, _) = at("|ab\ncd");
+        assert_eq!(
+            show(&text, &replace_selection(&text, Target::Chars(1..4), '-')),
+            "a|-\n-d"
+        );
+    }
+
+    #[test]
+    fn j_joins_lines_with_a_space() {
+        let j = |marked, times, spaces| {
+            let operator = if spaces {
+                Operator::Join
+            } else {
+                Operator::JoinNoSpace
+            };
+            op(marked, operator, Motion::CurrentLine, times).0
+        };
+        assert_eq!(j("a|b\n   cd\ne", None, true), "ab| cd\ne");
+        assert_eq!(j("a|b\ncd\ne", Some(3), true), "ab cd| e");
+        assert_eq!(j("a|b \ncd", None, true), "ab |cd");
+        assert_eq!(j("a|b\n\ncd", None, true), "a|b\ncd");
+        assert_eq!(j("f(|a\n)", None, true), "f(a|)");
+        assert_eq!(j("a|b\n  cd", None, false), "ab|  cd");
+        assert_eq!(j("o|nly", None, true), "o|nly");
+        // Markdown: the next item's marker and a quote's `>` go.
+        assert_eq!(j("- a|\n- b", None, true), "- a| b");
+        assert_eq!(j("- [ ] a|\n- [ ] b", None, true), "- [ ] a| b");
+        assert_eq!(j("> a|\n> b", None, true), "> a| b");
+        assert_eq!(j("a|\n- b", None, true), "a| - b");
+    }
+
+    #[test]
+    fn visual_paste_replaces_the_selection() {
+        let (text, _) = at("|one two\nthree");
+        let pasted = |target, content: &str, keep| {
+            let outcome = paste_over(&text, target, content, keep);
+            (show(&text, &outcome), outcome.yank)
+        };
+        assert_eq!(
+            pasted(Target::Chars(0..3), "1", false),
+            ("|1 two\nthree".into(), yanked("one"))
+        );
+        assert_eq!(
+            pasted(Target::Chars(0..3), "1", true),
+            ("|1 two\nthree".into(), None)
+        );
+        assert_eq!(
+            pasted(Target::Lines(1..=1), "x\n", false),
+            ("one two\n|x".into(), yanked("three\n"))
+        );
+        assert_eq!(
+            pasted(Target::Chars(4..7), "x\n", false),
+            ("one \n|x\n\nthree".into(), yanked("two"))
+        );
     }
 }

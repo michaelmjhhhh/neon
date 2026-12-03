@@ -40,8 +40,8 @@ pub(crate) struct Settings {
     /// `assets` folder beside it. On by default, as the note's folder stays
     /// tidy; off, they go beside the note.
     pub(crate) attachments_in_assets: bool,
-    /// Whether the editor takes Vim keys: Normal and Insert modes. Off by
-    /// default.
+    /// Whether the editor takes Vim keys: Normal, Insert and Visual modes.
+    /// Off by default.
     pub(crate) vim_mode: bool,
 }
 
