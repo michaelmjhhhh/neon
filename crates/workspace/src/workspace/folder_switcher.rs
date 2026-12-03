@@ -25,7 +25,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     Keystroke, ParentElement as _, SharedString, Styled as _, Window, div,
-    prelude::FluentBuilder as _,
+    prelude::FluentBuilder as _, px,
 };
 
 use super::{OpenRecentFolder, SwitchFolder, Workspace, home_dir};
@@ -300,8 +300,11 @@ impl Switcher {
         };
         let sections = self.sections(cx);
         let has_folders = !sections.is_empty();
+        // The dialog draws the border; the list paints the fill, so it takes
+        // the border's inner radius or its square corners show past the curve.
         let mut command = Command::new(&self.state)
             .bordered(false)
+            .rounded(cx.theme().radius_lg - px(1.))
             .max_h(window.rem_size() * 24.)
             .placeholder("Search folders");
         for (heading, folders) in sections {

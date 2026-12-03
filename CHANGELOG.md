@@ -29,6 +29,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Fixed
+
+- Switch Folder's corners are cleanly rounded; square white corners no longer show past its border.
+
 ## [0.23.0] - 2026-12-02
 
 ### Added
