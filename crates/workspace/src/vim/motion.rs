@@ -6,6 +6,7 @@ use std::ops::{Range, RangeInclusive};
 use gpui_kit::component::input::{Rope, RopeExt as _};
 
 use super::Operator;
+use super::markdown::Outline;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Motion {
@@ -35,6 +36,38 @@ pub(crate) enum Motion {
     PreviousLineStart,
     /// The second key of `dd`, `cc` and `yy`.
     CurrentLine,
+    /// `f` and `t`: to the next `char` on the line, or with `before`, just
+    /// before it. `repeat` is for `;`: `t` then passes over a match right
+    /// after the caret, where the last `t` left it.
+    FindForward {
+        before: bool,
+        char: char,
+        repeat: bool,
+    },
+    /// `F` and `T`: to the previous `char` on the line, or with `after`,
+    /// just after it.
+    FindBackward {
+        after: bool,
+        char: char,
+        repeat: bool,
+    },
+    /// `%`: the bracket matching the one at or after the caret on its line.
+    Matching,
+    /// `{count}%`: the line that many percent through the text.
+    Percentage,
+    /// `{` and `}`: the blank line before or after the paragraph.
+    StartOfParagraph,
+    EndOfParagraph,
+    /// `(` and `)`: the start of the sentence, or of the next one.
+    SentenceBackward,
+    SentenceForward,
+    /// `[[` and `]]`: the previous or next Markdown heading.
+    PreviousHeading,
+    NextHeading,
+    /// `H`, `M` and `L`, once the pane has found the line on screen.
+    Row(usize),
+    /// `n`, `N`, `*` and `#`, once the pane has found the match.
+    Offset(usize),
 }
 
 /// Where moving up and down aims, kept across moves: a column, or the ends
@@ -62,6 +95,31 @@ pub(crate) enum Target {
     Lines(RangeInclusive<usize>),
 }
 
+impl Target {
+    /// The first and last line the target touches.
+    pub(crate) fn rows(&self, text: &Rope) -> (usize, usize) {
+        match self {
+            Target::Lines(rows) => (*rows.start(), *rows.end()),
+            Target::Chars(range) if range.end > range.start => (
+                row(text, range.start),
+                row(text, prev_char(text, range.end)),
+            ),
+            Target::Chars(range) => (row(text, range.start), row(text, range.start)),
+        }
+    }
+
+    /// The text the target covers, whole lines without their last line
+    /// break.
+    pub(crate) fn offsets(&self, text: &Rope) -> Range<usize> {
+        match self {
+            Target::Lines(rows) => {
+                text.line_start_offset(*rows.start())..text.line_end_offset(*rows.end())
+            }
+            Target::Chars(range) => range.clone(),
+        }
+    }
+}
+
 impl Motion {
     fn default_kind(self) -> MotionKind {
         match self {
@@ -71,8 +129,13 @@ impl Motion {
             | Motion::EndOfDocument
             | Motion::NextLineStart
             | Motion::PreviousLineStart
-            | Motion::CurrentLine => MotionKind::Linewise,
-            Motion::EndOfLine | Motion::NextWordEnd { .. } => MotionKind::Inclusive,
+            | Motion::CurrentLine
+            | Motion::Percentage
+            | Motion::Row(_) => MotionKind::Linewise,
+            Motion::EndOfLine
+            | Motion::NextWordEnd { .. }
+            | Motion::FindForward { .. }
+            | Motion::Matching => MotionKind::Inclusive,
             Motion::Left
             | Motion::Right
             | Motion::WrappingLeft
@@ -80,7 +143,15 @@ impl Motion {
             | Motion::NextWordStart { .. }
             | Motion::PreviousWordStart { .. }
             | Motion::StartOfLine
-            | Motion::FirstNonWhitespace => MotionKind::Exclusive,
+            | Motion::FirstNonWhitespace
+            | Motion::FindBackward { .. }
+            | Motion::StartOfParagraph
+            | Motion::EndOfParagraph
+            | Motion::SentenceBackward
+            | Motion::SentenceForward
+            | Motion::PreviousHeading
+            | Motion::NextHeading
+            | Motion::Offset(_) => MotionKind::Exclusive,
         }
     }
 
@@ -152,6 +223,30 @@ impl Motion {
                 first_non_blank(text, to)
             }
             Motion::CurrentLine => first_non_blank(text, (row + n - 1).min(last)),
+            Motion::FindForward {
+                before,
+                char,
+                repeat,
+            } => find_forward(text, offset, n, char, before, repeat)?,
+            Motion::FindBackward {
+                after,
+                char,
+                repeat,
+            } => find_backward(text, offset, n, char, after, repeat)?,
+            Motion::Matching => matching(text, offset)?,
+            Motion::Percentage => {
+                let percent = times?.min(100);
+                let lines = last + 1;
+                first_non_blank(text, ((percent * lines).div_ceil(100)).saturating_sub(1))
+            }
+            Motion::StartOfParagraph => start_of_paragraph(text, offset, n),
+            Motion::EndOfParagraph => clamp(text, end_of_paragraph(text, offset, n)),
+            Motion::SentenceBackward => sentence_backward(text, offset, n),
+            Motion::SentenceForward => clamp(text, sentence_forward(text, offset, n)),
+            Motion::PreviousHeading => previous_heading(text, offset, n)?,
+            Motion::NextHeading => next_heading(text, offset, n)?,
+            Motion::Row(to) => first_non_blank(text, to.min(last)),
+            Motion::Offset(to) => clamp(text, to),
         };
         Some((moved, None))
     }
@@ -191,6 +286,10 @@ impl Motion {
             Motion::NextWordStart { ignore_punctuation } => {
                 next_word_start_or_end(text, caret, n, ignore_punctuation)
             }
+            // Past the last paragraph or sentence, to the end of the text.
+            Motion::EndOfParagraph => end_of_paragraph(text, caret, n),
+            Motion::SentenceForward => sentence_forward(text, caret, n),
+            Motion::Offset(to) => to.min(text.len()),
             _ => self.move_point(text, caret, goal, times)?.0,
         };
         let (start, mut end) = (caret.min(target), caret.max(target));
@@ -246,12 +345,19 @@ pub(crate) fn prev_char(text: &Rope, offset: usize) -> usize {
     text.char_indices_at(offset).prev().map_or(0, |(ix, _)| ix)
 }
 
+/// `offset` in the text and on a character boundary. Offsets Vim keeps,
+/// such as a Visual selection's ends, can go stale when the text changes
+/// under them, and the rope panics on one inside a character.
+pub(crate) fn snap(text: &Rope, offset: usize) -> usize {
+    text.floor_char_boundary(offset.min(text.len()))
+}
+
 /// The character Normal mode's caret is on: `offset`, or a line's last
 /// character for an offset at the end of a line that has one. Zed keeps its
 /// editor's caret there; GPUI Kit's editor can place it past the last
 /// character, as after a click, so commands start from here.
 pub(crate) fn clamp(text: &Rope, offset: usize) -> usize {
-    let offset = offset.min(text.len());
+    let offset = snap(text, offset);
     let row = row(text, offset);
     let (start, end) = (text.line_start_offset(row), text.line_end_offset(row));
     if offset >= end && end > start {
@@ -562,6 +668,353 @@ fn previous_word_start_once(text: &Rope, offset: usize, ignore_punctuation: bool
     start
 }
 
+/// `f` and `t`: the `times`th `ch` after `offset` on its line, or the
+/// character before it with `before`. `None` when the line has too few.
+fn find_forward(
+    text: &Rope,
+    offset: usize,
+    times: usize,
+    ch: char,
+    before: bool,
+    repeat: bool,
+) -> Option<usize> {
+    let line_end = text.line_end_offset(row(text, offset));
+    let mut from = next_char(text, offset);
+    // `;` after `t` would find the match the caret stands before.
+    if before && repeat && from < line_end && text.char(from) == ch {
+        from = next_char(text, from);
+    }
+    let mut left = times;
+    for (ix, found) in text.char_indices_at(from) {
+        if ix >= line_end {
+            break;
+        }
+        if found == ch {
+            left -= 1;
+            if left == 0 {
+                return Some(if before { prev_char(text, ix) } else { ix });
+            }
+        }
+    }
+    None
+}
+
+/// `F` and `T`: the `times`th `ch` before `offset` on its line, or the
+/// character after it with `after`.
+fn find_backward(
+    text: &Rope,
+    offset: usize,
+    times: usize,
+    ch: char,
+    after: bool,
+    repeat: bool,
+) -> Option<usize> {
+    let line_start = text.line_start_offset(row(text, offset));
+    let mut from = offset;
+    if after && repeat && from > line_start && text.char(prev_char(text, from)) == ch {
+        from = prev_char(text, from);
+    }
+    let mut chars = text.char_indices_at(from);
+    let mut left = times;
+    while let Some((ix, found)) = chars.prev() {
+        if ix < line_start {
+            break;
+        }
+        if found == ch {
+            left -= 1;
+            if left == 0 {
+                return Some(if after { next_char(text, ix) } else { ix });
+            }
+        }
+    }
+    None
+}
+
+const BRACKETS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
+
+/// `%`: the bracket matching the first one at or after `offset` on its
+/// line, counting nested pairs of the same kind.
+fn matching(text: &Rope, offset: usize) -> Option<usize> {
+    let line_end = text.line_end_offset(row(text, offset));
+    let (ix, ch) = text
+        .char_indices_at(offset)
+        .take_while(|(ix, _)| *ix < line_end)
+        .find(|(_, ch)| {
+            BRACKETS
+                .iter()
+                .any(|(open, close)| ch == open || ch == close)
+        })?;
+    let &(open, close) = BRACKETS
+        .iter()
+        .find(|(open, close)| ch == *open || ch == *close)?;
+    let mut depth = 0usize;
+    if ch == open {
+        for (jx, ch) in text.char_indices_at(ix) {
+            if ch == open {
+                depth += 1;
+            } else if ch == close {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(jx);
+                }
+            }
+        }
+    } else {
+        let mut chars = text.char_indices_at(next_char(text, ix));
+        while let Some((jx, ch)) = chars.prev() {
+            if ch == close {
+                depth += 1;
+            } else if ch == open {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(jx);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Whether `row` has nothing but spaces, which ends a paragraph.
+pub(crate) fn is_blank_row(text: &Rope, row: usize) -> bool {
+    text.slice_line(row).chars().all(char::is_whitespace)
+}
+
+/// `{`: the start of the `times`th blank line above the paragraph, as Zed
+/// finds it, or the start of the text.
+fn start_of_paragraph(text: &Rope, offset: usize, times: usize) -> usize {
+    let mut row = row(text, offset);
+    for _ in 0..times {
+        let mut found_text = false;
+        let mut to = 0;
+        for r in (0..=row).rev() {
+            let blank = is_blank_row(text, r);
+            if found_text && blank {
+                to = r;
+                break;
+            }
+            found_text |= !blank;
+        }
+        row = to;
+        if row == 0 {
+            break;
+        }
+    }
+    text.line_start_offset(row)
+}
+
+/// `}`: the start of the `times`th blank line below the paragraph, or the
+/// end of the text, past its last character.
+fn end_of_paragraph(text: &Rope, offset: usize, times: usize) -> usize {
+    let last = last_row(text);
+    let mut row = row(text, offset);
+    for _ in 0..times {
+        let mut found_text = false;
+        let mut to = None;
+        for r in row..=last {
+            let blank = is_blank_row(text, r);
+            if found_text && blank {
+                to = Some(r);
+                break;
+            }
+            found_text |= !blank;
+        }
+        match to {
+            Some(to) => row = to,
+            None => return text.len(),
+        }
+    }
+    text.line_start_offset(row)
+}
+
+const SENTENCE_ENDS: [char; 3] = ['.', '!', '?'];
+/// Chinese and Japanese full stops end a sentence without a space after.
+const WIDE_SENTENCE_ENDS: [char; 3] = ['。', '！', '？'];
+/// What may close a sentence after its full stop, as the `)` of `(Yes.)`.
+const SENTENCE_CLOSERS: [char; 9] = [')', ']', '"', '\'', '”', '’', '）', '」', '』'];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SentenceState {
+    /// The next non-blank character starts a sentence.
+    Seek,
+    Within,
+    /// After `.`, `!` or `?`: a blank next ends the sentence.
+    End,
+    /// After `。`: anything but a closer starts the next sentence.
+    WideEnd,
+}
+
+fn sentence_state_after(ch: char) -> SentenceState {
+    if SENTENCE_ENDS.contains(&ch) {
+        SentenceState::End
+    } else if WIDE_SENTENCE_ENDS.contains(&ch) {
+        SentenceState::WideEnd
+    } else {
+        SentenceState::Within
+    }
+}
+
+/// Call `f` with each sentence start from `from`, which must start a
+/// paragraph, in order, until it returns false. As in Vim, a sentence ends
+/// at `.`, `!` or `?` followed by a blank or the end of the line, and a
+/// blank line both ends one and counts as one.
+fn sentence_starts(text: &Rope, from: usize, mut f: impl FnMut(usize) -> bool) {
+    use SentenceState::*;
+    let mut state = Seek;
+    let mut line_start = from;
+    let mut line_blank = true;
+    let mut previous_blank = false;
+    for (ix, ch) in text.char_indices_at(from) {
+        if ch == '\n' {
+            if line_blank {
+                if !previous_blank && !f(line_start) {
+                    return;
+                }
+                state = Seek;
+            } else if state != Within {
+                state = Seek;
+            }
+            previous_blank = line_blank;
+            line_start = ix + 1;
+            line_blank = true;
+            continue;
+        }
+        let blank = ch.is_whitespace();
+        line_blank &= blank;
+        state = match state {
+            Seek | WideEnd if blank => Seek,
+            End if blank => Seek,
+            Seek => {
+                if !f(ix) {
+                    return;
+                }
+                sentence_state_after(ch)
+            }
+            End if SENTENCE_CLOSERS.contains(&ch) || SENTENCE_ENDS.contains(&ch) => End,
+            WideEnd if SENTENCE_CLOSERS.contains(&ch) || WIDE_SENTENCE_ENDS.contains(&ch) => {
+                WideEnd
+            }
+            WideEnd => {
+                if !f(ix) {
+                    return;
+                }
+                sentence_state_after(ch)
+            }
+            Within | End => sentence_state_after(ch),
+        };
+    }
+}
+
+/// The start of the paragraph `row` is in, or with `paragraphs` above 0,
+/// of a paragraph that many above it: a place to read sentences from.
+fn sentence_origin(text: &Rope, row: usize, paragraphs: usize) -> usize {
+    let mut found = 0;
+    let mut r = row;
+    while r > 0 {
+        if !is_blank_row(text, r) && is_blank_row(text, r - 1) {
+            if found == paragraphs {
+                return text.line_start_offset(r);
+            }
+            found += 1;
+        }
+        r -= 1;
+    }
+    0
+}
+
+/// The sentence starts around `offset`: the last at or before it, and the
+/// first after it, or the end of the text.
+pub(crate) fn sentence_around(text: &Rope, offset: usize) -> (usize, usize) {
+    let mut paragraphs = 0;
+    loop {
+        let origin = sentence_origin(text, row(text, offset), paragraphs);
+        let mut start = None;
+        let mut end = text.len();
+        sentence_starts(text, origin, |s| {
+            if s <= offset {
+                start = Some(s);
+                true
+            } else {
+                end = s;
+                false
+            }
+        });
+        if let Some(start) = start {
+            return (start, end);
+        }
+        if origin == 0 {
+            return (0, end);
+        }
+        paragraphs += 1;
+    }
+}
+
+/// `)`: the start of the `times`th sentence after `offset`, or the end of
+/// the text.
+fn sentence_forward(text: &Rope, offset: usize, times: usize) -> usize {
+    let origin = sentence_origin(text, row(text, offset), 0);
+    let mut left = times;
+    let mut to = text.len();
+    sentence_starts(text, origin, |start| {
+        if start > offset {
+            left -= 1;
+            if left == 0 {
+                to = start;
+                return false;
+            }
+        }
+        true
+    });
+    to
+}
+
+/// `(`: the start of the `times`th sentence before `offset`, the current
+/// one first when the caret is inside it.
+fn sentence_backward(text: &Rope, offset: usize, times: usize) -> usize {
+    let mut paragraphs = times;
+    loop {
+        let origin = sentence_origin(text, row(text, offset), paragraphs);
+        let mut starts = Vec::new();
+        sentence_starts(text, origin, |start| {
+            if start < offset {
+                starts.push(start);
+                true
+            } else {
+                false
+            }
+        });
+        if starts.len() >= times {
+            return starts[starts.len() - times];
+        }
+        if origin == 0 {
+            return starts.first().copied().unwrap_or(0).min(offset);
+        }
+        paragraphs *= 2;
+    }
+}
+
+/// `]]`: the start of the `times`th heading below the caret's line, or the
+/// last one there is.
+fn next_heading(text: &Rope, offset: usize, times: usize) -> Option<usize> {
+    let row = row(text, offset);
+    let outline = Outline::of(text);
+    let below = outline.headings.iter().filter(|(r, _)| *r > row);
+    let (to, _) = below.take(times).last()?;
+    Some(text.line_start_offset(*to))
+}
+
+/// `[[`: the start of the `times`th heading above the caret, or the first.
+fn previous_heading(text: &Rope, offset: usize, times: usize) -> Option<usize> {
+    let outline = Outline::of(text);
+    let above = outline
+        .headings
+        .iter()
+        .rev()
+        .filter(|(r, _)| text.line_start_offset(*r) < offset);
+    let (to, _) = above.take(times).last()?;
+    Some(text.line_start_offset(*to))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -824,5 +1277,241 @@ mod tests {
             Some(Target::Chars(4..7))
         );
         assert_eq!(range("foo\n|baz", b, None, d), Some(Target::Lines(0..=0)));
+    }
+
+    fn find(forward: bool, till: bool, ch: char, repeat: bool) -> Motion {
+        if forward {
+            Motion::FindForward {
+                before: till,
+                char: ch,
+                repeat,
+            }
+        } else {
+            Motion::FindBackward {
+                after: till,
+                char: ch,
+                repeat,
+            }
+        }
+    }
+
+    #[test]
+    fn f_and_t_find_on_the_line() {
+        assert_eq!(
+            moved("|a,b,c", find(true, false, ',', false), None),
+            "a|,b,c"
+        );
+        assert_eq!(
+            moved("|a,b,c", find(true, false, ',', false), Some(2)),
+            "a,b|,c"
+        );
+        assert_eq!(
+            moved("|a,b,c", find(true, true, ',', false), None),
+            "|a,b,c"
+        );
+        assert_eq!(moved("|ab,c", find(true, true, ',', false), None), "a|b,c");
+        // `;` after `t` goes on to the next match.
+        assert_eq!(
+            moved("a|b,c,d", find(true, true, ',', true), None),
+            "ab,|c,d"
+        );
+        assert_eq!(
+            moved("a,b,|c", find(false, false, ',', false), None),
+            "a,b|,c"
+        );
+        assert_eq!(
+            moved("a,b,|c", find(false, true, ',', false), None),
+            "a,b,|c"
+        );
+        assert_eq!(
+            moved("a,b,c|d", find(false, true, ',', false), None),
+            "a,b,|cd"
+        );
+        assert_eq!(
+            moved("a,b,|c", find(false, true, ',', true), None),
+            "a,|b,c"
+        );
+        // Not past the line.
+        assert_eq!(
+            moved("|ab\n,c", find(true, false, ',', false), None),
+            "|ab\n,c"
+        );
+        assert_eq!(
+            moved("|中文，好", find(true, false, '，', false), None),
+            "中文|，好"
+        );
+    }
+
+    #[test]
+    fn df_takes_the_character_found_and_dt_stops_before() {
+        let d = Operator::Delete;
+        assert_eq!(
+            range("|ab,cd", find(true, false, ',', false), None, d),
+            Some(Target::Chars(0..3))
+        );
+        assert_eq!(
+            range("|ab,cd", find(true, true, ',', false), None, d),
+            Some(Target::Chars(0..2))
+        );
+        assert_eq!(
+            range("ab,c|d", find(false, false, ',', false), None, d),
+            Some(Target::Chars(2..4))
+        );
+        assert_eq!(range("|abcd", find(true, false, ',', false), None, d), None);
+    }
+
+    #[test]
+    fn percent_jumps_between_brackets() {
+        assert_eq!(moved("|f(a(b)c)", Motion::Matching, None), "f(a(b)c|)");
+        assert_eq!(moved("f(a(b)c|)", Motion::Matching, None), "f|(a(b)c)");
+        assert_eq!(moved("f(a|(b)c)", Motion::Matching, None), "f(a(b|)c)");
+        assert_eq!(
+            moved("x |{\n  [y]\n}", Motion::Matching, None),
+            "x {\n  [y]\n|}"
+        );
+        assert_eq!(
+            moved("|no brackets", Motion::Matching, None),
+            "|no brackets"
+        );
+        assert_eq!(
+            range("|(ab) c", Motion::Matching, None, Operator::Delete),
+            Some(Target::Chars(0..4))
+        );
+        assert_eq!(
+            moved("|a\nb\nc\nd", Motion::Percentage, Some(50)),
+            "a\n|b\nc\nd"
+        );
+        assert_eq!(
+            moved("|a\nb\nc\nd", Motion::Percentage, Some(100)),
+            "a\nb\nc\n|d"
+        );
+    }
+
+    #[test]
+    fn braces_move_between_paragraphs() {
+        let doc = "a\nb|b\n\nc\nd\n\n\ne";
+        assert_eq!(
+            moved(doc, Motion::EndOfParagraph, None),
+            "a\nbb\n|\nc\nd\n\n\ne"
+        );
+        assert_eq!(
+            moved(doc, Motion::EndOfParagraph, Some(2)),
+            "a\nbb\n\nc\nd\n|\n\ne"
+        );
+        assert_eq!(
+            moved(doc, Motion::StartOfParagraph, None),
+            "|a\nbb\n\nc\nd\n\n\ne"
+        );
+        assert_eq!(
+            moved("a\n\nb\nc|c", Motion::StartOfParagraph, None),
+            "a\n|\nb\ncc"
+        );
+        assert_eq!(moved("a\n\nb|b", Motion::EndOfParagraph, None), "a\n\nb|b");
+        // `d}` takes the paragraph's lines, or to the end of the text.
+        assert_eq!(
+            range("|a\nb\n\nc", Motion::EndOfParagraph, None, Operator::Delete),
+            Some(Target::Lines(0..=1))
+        );
+        assert_eq!(
+            range("a|b", Motion::EndOfParagraph, None, Operator::Delete),
+            Some(Target::Chars(1..2))
+        );
+    }
+
+    #[test]
+    fn parens_move_between_sentences() {
+        let doc = "|One. Two here! Three?\n\nNew para. End";
+        assert_eq!(
+            moved("|One. Two here! Three?", Motion::SentenceForward, None),
+            "One. |Two here! Three?"
+        );
+        assert_eq!(
+            moved(doc, Motion::SentenceForward, Some(3)),
+            "One. Two here! Three?\n|\nNew para. End"
+        );
+        assert_eq!(
+            moved(
+                "One. Two here! Three?\n\nNew p|ara. End",
+                Motion::SentenceBackward,
+                None
+            ),
+            "One. Two here! Three?\n\n|New para. End"
+        );
+        assert_eq!(
+            moved(
+                "One. Two here! Three?\n\n|New para. End",
+                Motion::SentenceBackward,
+                None
+            ),
+            "One. Two here! Three?\n|\nNew para. End"
+        );
+        assert_eq!(
+            moved("One. Two here! Th|ree?", Motion::SentenceBackward, Some(2)),
+            "One. |Two here! Three?"
+        );
+        // Not after an abbreviation's dot inside a word, nor a decimal.
+        assert_eq!(
+            moved("|Pi is 3.14 ok. Next", Motion::SentenceForward, None),
+            "Pi is 3.14 ok. |Next"
+        );
+        assert_eq!(
+            moved("|(Yes.) Then", Motion::SentenceForward, None),
+            "(Yes.) |Then"
+        );
+        assert_eq!(
+            moved("|第一句。第二句", Motion::SentenceForward, None),
+            "第一句。|第二句"
+        );
+    }
+
+    #[test]
+    fn brackets_move_between_headings() {
+        let doc = "# A\ntext|\n```\n# code\n```\n## B\nmore\n### C";
+        assert_eq!(
+            moved(doc, Motion::NextHeading, None),
+            "# A\ntext\n```\n# code\n```\n|## B\nmore\n### C"
+        );
+        assert_eq!(
+            moved(doc, Motion::NextHeading, Some(5)),
+            "# A\ntext\n```\n# code\n```\n## B\nmore\n|### C"
+        );
+        assert_eq!(
+            moved(doc, Motion::PreviousHeading, None),
+            "|# A\ntext\n```\n# code\n```\n## B\nmore\n### C"
+        );
+        assert_eq!(moved("# A\n|text", Motion::NextHeading, None), "# A\n|text");
+        // `d]]` takes the lines up to the next heading.
+        assert_eq!(
+            range(
+                "|# A\ntext\n# B",
+                Motion::NextHeading,
+                None,
+                Operator::Delete
+            ),
+            Some(Target::Lines(0..=1))
+        );
+    }
+
+    #[test]
+    fn rows_and_offsets_from_the_pane() {
+        assert_eq!(moved("|a\n  b\nc", Motion::Row(1), None), "a\n  |b\nc");
+        assert_eq!(moved("|a\nb", Motion::Row(9), None), "a\n|b");
+        assert_eq!(
+            range("a\nb|b\nc", Motion::Row(0), None, Operator::Delete),
+            Some(Target::Lines(0..=1))
+        );
+        assert_eq!(moved("|foo bar", Motion::Offset(4), None), "foo |bar");
+        assert_eq!(
+            range("foo |bar", Motion::Offset(0), None, Operator::Delete),
+            Some(Target::Chars(0..4))
+        );
+    }
+
+    #[test]
+    fn targets_know_their_rows() {
+        let (text, _) = at("|ab\ncd\nef");
+        assert_eq!(Target::Chars(1..4).rows(&text), (0, 1));
+        assert_eq!(Target::Chars(1..3).rows(&text), (0, 0));
+        assert_eq!(Target::Lines(1..=2).offsets(&text), 3..8);
     }
 }

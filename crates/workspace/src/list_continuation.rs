@@ -46,6 +46,12 @@ pub(crate) fn marker(line: &str) -> Option<Range<usize>> {
     Some(item.indent.len()..item.marker_end)
 }
 
+/// The bytes from the line's start to the item's text, past its marker and
+/// checkbox, if `line` is a list item: 6 for `- [ ] milk`.
+pub(crate) fn prefix_len(line: &str) -> Option<usize> {
+    Some(ListItem::parse(line)?.prefix_len)
+}
+
 struct ListItem<'a> {
     indent: &'a str,
     marker: Marker,

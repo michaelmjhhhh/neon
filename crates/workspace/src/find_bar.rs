@@ -6,11 +6,20 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, ThemeStyled as _,
 };
 use gpui_kit::{
-    AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, rems,
+    AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
+    rems,
 };
 
 const KEY_CONTEXT: &str = "FindBar";
+
+/// A search typed after Vim's `/` or `?`, sent when Enter closes the bar.
+pub(crate) struct VimSearchSubmitted {
+    pub(crate) query: String,
+    pub(crate) backward: bool,
+}
+
+impl EventEmitter<VimSearchSubmitted> for FindBar {}
 /// The key context the input binds Find and Replace in; tooltips read the
 /// shortcut from there.
 const INPUT_KEY_CONTEXT: &str = "Input";
@@ -32,6 +41,9 @@ pub(crate) struct FindBar {
     /// The count names a current match the editor has not scrolled to yet:
     /// the query changed since the last move. The next move goes to it.
     unrevealed: bool,
+    /// Opened by Vim's `/`, or with `true`, `?`: Enter sends the query to
+    /// the editor pane and closes the bar.
+    vim_search: Option<bool>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -43,29 +55,35 @@ impl FindBar {
     ) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
         let replacement = cx.new(|cx| InputState::new(window, cx).placeholder("Replace with"));
-        let subscriptions = [
-            cx.subscribe(&query, |this, _, event: &InputEvent, cx| match event {
-                InputEvent::Change => this.search(cx),
-                InputEvent::PressEnter { shift: true, .. } => this.previous(cx),
-                InputEvent::PressEnter { .. } => this.next(cx),
-                _ => {}
-            }),
-            cx.subscribe_in(
-                &replacement,
-                window,
-                |this, _, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. }) {
-                        this.replace_one(window, cx);
+        let subscriptions =
+            [
+                cx.subscribe_in(&query, window, |this, _, event: &InputEvent, window, cx| {
+                    match event {
+                        InputEvent::Change => this.search(cx),
+                        InputEvent::PressEnter { .. } if this.vim_search.is_some() => {
+                            this.submit_vim_search(window, cx)
+                        }
+                        InputEvent::PressEnter { shift: true, .. } => this.previous(cx),
+                        InputEvent::PressEnter { .. } => this.next(cx),
+                        _ => {}
                     }
-                },
-            ),
-            // The count follows edits to the document.
-            cx.observe(&editor, |this, _, cx| {
-                if this.open {
-                    cx.notify();
-                }
-            }),
-        ];
+                }),
+                cx.subscribe_in(
+                    &replacement,
+                    window,
+                    |this, _, event: &InputEvent, window, cx| {
+                        if matches!(event, InputEvent::PressEnter { .. }) {
+                            this.replace_one(window, cx);
+                        }
+                    },
+                ),
+                // The count follows edits to the document.
+                cx.observe(&editor, |this, _, cx| {
+                    if this.open {
+                        cx.notify();
+                    }
+                }),
+            ];
         Self {
             editor,
             query,
@@ -75,6 +93,7 @@ impl FindBar {
             match_case: false,
             readonly: false,
             unrevealed: false,
+            vim_search: None,
             _subscriptions: subscriptions,
         }
     }
@@ -96,13 +115,43 @@ impl FindBar {
             self.query
                 .update(cx, |query, cx| query.set_value(selection, window, cx));
         }
+        self.open_bar(replacing, window, cx);
+    }
+
+    /// Show the bar with the last query, selected so typing replaces it.
+    fn open_bar(&mut self, replacing: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.open = true;
+        self.vim_search = None;
         self.replacing = replacing && self.can_replace(cx);
         self.query.update(cx, |query, cx| {
             query.focus(window, cx);
             query.select_all(window, cx);
         });
         self.search(cx);
+    }
+
+    /// Show the bar for Vim's `/`, or `?` with `backward`: Enter then goes
+    /// to the match from where the caret was and closes the bar.
+    pub(crate) fn show_for_vim(
+        &mut self,
+        backward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Not with a Visual selection as the query: `/` extends it.
+        self.open_bar(false, window, cx);
+        self.vim_search = Some(backward);
+    }
+
+    fn submit_vim_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(backward) = self.vim_search.take() else {
+            return;
+        };
+        let query = self.query.read(cx).value().to_string();
+        self.hide(window, cx);
+        if !query.is_empty() {
+            cx.emit(VimSearchSubmitted { query, backward });
+        }
     }
 
     /// Hide the bar if it shows. Returns whether it did, so Escape can pass
@@ -117,6 +166,7 @@ impl FindBar {
 
     fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
+        self.vim_search = None;
         self.editor.update(cx, |editor, cx| {
             editor.close_search(cx);
             editor.focus(window, cx);
