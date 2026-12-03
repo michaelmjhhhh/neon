@@ -2,24 +2,30 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{
-    Editor, EditorState, Escape, Replace, Rope, RopeExt as _, Search,
+    Editor, EditorState, Escape, MoveDown, MoveUp, Redo, Replace, Rope, RopeExt as _, Search, Undo,
 };
 use gpui_kit::{
-    AppContext as _, Bounds, Context, DispatchPhase, ElementInputHandler, Entity,
-    EntityInputHandler, Focusable as _, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _,
-    Subscription, TextRun, UTF16Selection, Window, canvas, div, point,
+    AppContext as _, Bounds, Context, DispatchPhase, Div, ElementInputHandler, Entity,
+    EntityInputHandler, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, SharedString,
+    Styled as _, Subscription, TextRun, UTF16Selection, Window, canvas, div, fill, point,
+    prelude::FluentBuilder as _, size,
 };
 use markdown_preview::{MarkdownPreview, SourceAnchor};
 
 use crate::find_bar::FindBar;
+use crate::input_source;
 use crate::list_guides;
 use crate::preview_sync::{self, LayoutKey};
 use crate::scroll_anchor::ScrollAnchor;
 use crate::slash_commands::SlashMenu;
 use crate::slash_menu;
 use crate::typography::Typography;
+use crate::vim::motion::{self, Motion};
+use crate::vim::normal::{self, Outcome};
+use crate::vim::{self, Mode, Operator, Vim};
 
 /// Takes a paste the editor would insert as text, such as an image, and
 /// returns whether it did; see [`Editor::on_paste`].
@@ -56,8 +62,20 @@ pub(crate) struct EditorPane {
     synced: Rc<Cell<Option<(LayoutKey, SourceAnchor)>>>,
     /// A double-click asked to bring the preview beside the caret's line.
     align_caret: Rc<Cell<bool>>,
+    /// Vim keys, while they are on in Settings; see [`crate::vim`].
+    vim: Option<Vim>,
+    /// Keys typed toward a binding of several, such as the `g` of `gg`, for
+    /// the mode indicator.
+    pending_keys: String,
     _slash_menu_changed: Subscription,
+    _pending_input_changed: Subscription,
+    _focus_changes: [Subscription; 3],
 }
+
+/// The pane's Vim mode or count changed, for the status bar.
+pub(crate) struct VimChanged;
+
+impl EventEmitter<VimChanged> for EditorPane {}
 
 impl EditorPane {
     pub(crate) fn new(
@@ -71,6 +89,28 @@ impl EditorPane {
     ) -> Self {
         let find_bar = cx.new(|cx| FindBar::new(editor.clone(), window, cx));
         let slash_menu_changed = cx.observe(&slash_menu, |_, _, cx| cx.notify());
+        let pending_input_changed = cx.observe_pending_input(window, |this, window, cx| {
+            let keys = window
+                .pending_input_keystrokes()
+                .map(vim::keystrokes_text)
+                .unwrap_or_default();
+            if this.pending_keys != keys {
+                this.pending_keys = keys;
+                if this.vim.is_some() {
+                    this.vim_changed(cx);
+                }
+            }
+        });
+        // Normal mode types on an English keyboard while the editor has the
+        // keys, and gives the user's input method back when it does not.
+        let focus = editor.read(cx).focus_handle(cx);
+        let focus_changes = [
+            cx.on_focus_in(&focus, window, |this, _, _| this.sync_input_source(true)),
+            cx.on_blur(&focus, window, |this, _, _| this.sync_input_source(false)),
+            cx.observe_window_activation(window, move |this, window, _| {
+                this.sync_input_source(window.is_window_active() && focus.is_focused(window));
+            }),
+        ];
         Self {
             editor,
             typography,
@@ -85,7 +125,11 @@ impl EditorPane {
             sync_preview: false,
             synced: Rc::default(),
             align_caret: Rc::default(),
+            vim: None,
+            pending_keys: String::new(),
             _slash_menu_changed: slash_menu_changed,
+            _pending_input_changed: pending_input_changed,
+            _focus_changes: focus_changes,
         }
     }
 
@@ -143,6 +187,400 @@ impl EditorPane {
                 .update(cx, |find_bar, cx| find_bar.set_readonly(readonly, cx));
             cx.notify();
         }
+    }
+
+    /// Turn Vim keys on, starting in Normal mode, or off.
+    pub(crate) fn set_vim(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if on == self.vim.is_some() {
+            return;
+        }
+        self.vim = on.then(Vim::new);
+        let focused = self.editor.read(cx).focus_handle(cx).is_focused(window);
+        self.sync_input_source(focused && window.is_window_active());
+        self.vim_changed(cx);
+    }
+
+    /// The Vim mode and the keys typed toward a command, while Vim keys are
+    /// on, for the mode indicator.
+    pub(crate) fn vim_status(&self) -> Option<(Mode, SharedString)> {
+        let vim = self.vim.as_ref()?;
+        let pending = format!("{}{}", vim.status(), self.pending_keys);
+        Some((vim.mode, pending.into()))
+    }
+
+    fn vim_changed(&mut self, cx: &mut Context<Self>) {
+        cx.emit(VimChanged);
+        cx.notify();
+    }
+
+    /// An English keyboard while Normal mode has the keys, else the input
+    /// method the user had.
+    fn sync_input_source(&self, has_keys: bool) {
+        if has_keys
+            && self
+                .vim
+                .as_ref()
+                .is_some_and(|vim| vim.mode == Mode::Normal)
+        {
+            input_source::use_ascii();
+        } else {
+            input_source::restore();
+        }
+    }
+
+    fn is_normal(&self) -> bool {
+        self.vim
+            .as_ref()
+            .is_some_and(|vim| vim.mode == Mode::Normal)
+    }
+
+    /// Zed's `switch_mode`: a new mode drops any waiting operator and count.
+    fn switch_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(vim) = &mut self.vim else {
+            return;
+        };
+        vim.clear_operators();
+        vim.set_goal(0, None);
+        if vim.mode != mode {
+            vim.mode = mode;
+            let focused = self.editor.read(cx).focus_handle(cx).is_focused(window);
+            self.sync_input_source(focused);
+        }
+        self.vim_changed(cx);
+    }
+
+    fn caret(&self, cx: &gpui_kit::App) -> (Rope, usize) {
+        let editor = self.editor.read(cx);
+        (editor.text().clone(), editor.cursor())
+    }
+
+    fn move_caret(&mut self, caret: usize, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.set_selected_range(caret..caret, cx));
+    }
+
+    /// A motion key: move the caret, or with an operator waiting, run it
+    /// over the text the motion covers.
+    fn vim_motion(&mut self, motion: Motion, window: &mut Window, cx: &mut Context<Self>) {
+        let (text, caret) = self.caret(cx);
+        let Some(vim) = &mut self.vim else {
+            return;
+        };
+        let times = vim.take_count();
+        let goal = vim.goal_at(caret);
+        let operator = vim.operator.take();
+        match operator {
+            None => {
+                if let Some((caret, goal)) = motion.move_point(&text, caret, goal, times) {
+                    vim.set_goal(caret, goal);
+                    self.move_caret(caret, cx);
+                }
+            }
+            Some(operator) => {
+                vim.set_goal(0, None);
+                let read_only = self.readonly && operator != Operator::Yank;
+                if let Some(target) = motion
+                    .range(&text, caret, goal, times, operator)
+                    .filter(|_| !read_only)
+                {
+                    let outcome = normal::operate(&text, caret, target, operator);
+                    self.apply_outcome(outcome, window, cx);
+                }
+            }
+        }
+        self.vim_changed(cx);
+    }
+
+    /// `x`, `D`, `Y` and the like: an operator and its motion in one key.
+    fn operator_motion(
+        &mut self,
+        operator: Operator,
+        motion: Motion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(vim) = &mut self.vim {
+            vim.push_operator(operator);
+        }
+        self.vim_motion(motion, window, cx);
+    }
+
+    fn push_operator(&mut self, operator: Operator, cx: &mut Context<Self>) {
+        if let Some(vim) = &mut self.vim {
+            vim.push_operator(operator);
+        }
+        self.vim_changed(cx);
+    }
+
+    /// Drop a waiting operator and count. Returns whether there was one.
+    fn clear_operators(&mut self, cx: &mut Context<Self>) -> bool {
+        let cleared = self.vim.as_mut().is_some_and(Vim::clear_operators);
+        if cleared {
+            self.vim_changed(cx);
+        }
+        cleared
+    }
+
+    /// `gj` and `gk`: the editor's own move down or up a row on screen,
+    /// which follows wrapped lines.
+    fn display_motion(
+        &mut self,
+        action: impl gpui_kit::Action + Clone,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vim) = &mut self.vim else {
+            return;
+        };
+        let times = vim.take_count().unwrap_or(1);
+        // Operators take text by lines through the text, not the screen.
+        if vim.operator.take().is_none() {
+            for _ in 0..times {
+                window.dispatch_action(action.boxed_clone(), cx);
+            }
+        }
+        self.vim_changed(cx);
+    }
+
+    /// Run an editor action as many times as the count, as `u` runs undo.
+    /// Once they have run, put the caret at the start of what they
+    /// selected: undo selects the text it brings back, and Normal mode has
+    /// no selection.
+    fn repeat_and_collapse(
+        &mut self,
+        action: impl gpui_kit::Action + Clone,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let times = self.vim.as_mut().and_then(Vim::take_count).unwrap_or(1);
+        for _ in 0..times {
+            window.dispatch_action(action.boxed_clone(), cx);
+        }
+        cx.defer_in(window, |this, _, cx| {
+            let (text, _) = this.caret(cx);
+            let selected = this.editor.read(cx).selected_range();
+            // Undoing `dd` selects from the newline before the line.
+            let start = if !selected.is_empty() && text.char(selected.start) == '\n' {
+                selected.start + 1
+            } else {
+                selected.start
+            };
+            this.move_caret(motion::clamp(&text, start), cx);
+        });
+        self.vim_changed(cx);
+    }
+
+    fn apply_outcome(&mut self, outcome: Outcome, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((text, linewise)) = outcome.yank {
+            vim::write_register(text, linewise, cx);
+        }
+        self.editor.update(cx, |editor, cx| {
+            if let Some((range, text)) = outcome.edit {
+                editor.set_selected_range(range, cx);
+                editor.replace(text, window, cx);
+            }
+            editor.set_selected_range(outcome.cursor..outcome.cursor, cx);
+        });
+        if outcome.insert {
+            self.switch_mode(Mode::Insert, window, cx);
+        }
+    }
+
+    /// `i`, `a`, `I`, `A`: put the caret where `place` says, then type.
+    fn insert_at(
+        &mut self,
+        place: fn(&Rope, usize) -> usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.readonly {
+            self.clear_operators(cx);
+            return;
+        }
+        let (text, caret) = self.caret(cx);
+        self.move_caret(place(&text, caret), cx);
+        self.switch_mode(Mode::Insert, window, cx);
+    }
+
+    /// `o` and `O`.
+    fn insert_line(&mut self, above: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.readonly {
+            self.clear_operators(cx);
+            return;
+        }
+        let (text, caret) = self.caret(cx);
+        self.apply_outcome(normal::insert_line(&text, caret, above), window, cx);
+    }
+
+    fn paste(&mut self, before: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let times = self.vim.as_mut().and_then(Vim::take_count).unwrap_or(1);
+        let (text, caret) = self.caret(cx);
+        let outcome =
+            vim::read_register(cx)
+                .filter(|_| !self.readonly)
+                .and_then(|(content, linewise)| {
+                    normal::paste(&text, caret, &content, linewise, before, times)
+                });
+        if let Some(outcome) = outcome {
+            self.apply_outcome(outcome, window, cx);
+        }
+        self.vim_changed(cx);
+    }
+
+    /// Esc in Insert mode, Zed's `NormalBefore`: close the `/` menu, then
+    /// back to Normal mode on the character before the caret.
+    fn normal_before(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.slash_menu.update(cx, |menu, cx| {
+            if menu.close() {
+                cx.notify();
+            }
+        });
+        let (text, caret) = self.caret(cx);
+        self.move_caret(normal::normal_before(&text, caret), cx);
+        self.switch_mode(Mode::Normal, window, cx);
+    }
+
+    /// The keys of Vim's Normal mode and its operators, while Vim keys are
+    /// on. The bindings that send them are live only in those modes; see
+    /// [`vim::bindings`].
+    fn on_vim_actions(div: Div, cx: &mut Context<Self>) -> Div {
+        macro_rules! motion {
+            ($div:expr, $action:ty, $motion:expr) => {
+                $div.on_action(
+                    cx.listener(|this, _: &$action, window, cx| {
+                        this.vim_motion($motion, window, cx)
+                    }),
+                )
+            };
+        }
+        macro_rules! operator_motion {
+            ($div:expr, $action:ty, $operator:expr, $motion:expr) => {
+                $div.on_action(cx.listener(|this, _: &$action, window, cx| {
+                    this.operator_motion($operator, $motion, window, cx)
+                }))
+            };
+        }
+        let div = motion!(div, vim::Left, Motion::Left);
+        let div = motion!(div, vim::Right, Motion::Right);
+        let div = motion!(div, vim::WrappingLeft, Motion::WrappingLeft);
+        let div = motion!(div, vim::WrappingRight, Motion::WrappingRight);
+        let div = motion!(div, vim::Down, Motion::Down);
+        let div = motion!(div, vim::Up, Motion::Up);
+        let div = motion!(div, vim::StartOfLine, Motion::StartOfLine);
+        let div = motion!(div, vim::FirstNonWhitespace, Motion::FirstNonWhitespace);
+        let div = motion!(div, vim::EndOfLine, Motion::EndOfLine);
+        let div = motion!(div, vim::StartOfDocument, Motion::StartOfDocument);
+        let div = motion!(div, vim::EndOfDocument, Motion::EndOfDocument);
+        let div = motion!(div, vim::NextLineStart, Motion::NextLineStart);
+        let div = motion!(div, vim::PreviousLineStart, Motion::PreviousLineStart);
+        let div = motion!(div, vim::CurrentLine, Motion::CurrentLine);
+        let div = operator_motion!(div, vim::DeleteRight, Operator::Delete, Motion::Right);
+        let div = operator_motion!(div, vim::DeleteLeft, Operator::Delete, Motion::Left);
+        let div = operator_motion!(
+            div,
+            vim::DeleteToEndOfLine,
+            Operator::Delete,
+            Motion::EndOfLine
+        );
+        let div = operator_motion!(
+            div,
+            vim::ChangeToEndOfLine,
+            Operator::Change,
+            Motion::EndOfLine
+        );
+        let div = operator_motion!(div, vim::Substitute, Operator::Change, Motion::Right);
+        let div = operator_motion!(
+            div,
+            vim::SubstituteLine,
+            Operator::Change,
+            Motion::CurrentLine
+        );
+        let div = operator_motion!(div, vim::YankLine, Operator::Yank, Motion::CurrentLine);
+        div.on_action(
+            cx.listener(|this, action: &vim::NextWordStart, window, cx| {
+                let ignore_punctuation = action.ignore_punctuation;
+                this.vim_motion(Motion::NextWordStart { ignore_punctuation }, window, cx)
+            }),
+        )
+        .on_action(cx.listener(|this, action: &vim::NextWordEnd, window, cx| {
+            let ignore_punctuation = action.ignore_punctuation;
+            this.vim_motion(Motion::NextWordEnd { ignore_punctuation }, window, cx)
+        }))
+        .on_action(
+            cx.listener(|this, action: &vim::PreviousWordStart, window, cx| {
+                let ignore_punctuation = action.ignore_punctuation;
+                this.vim_motion(Motion::PreviousWordStart { ignore_punctuation }, window, cx)
+            }),
+        )
+        .on_action(cx.listener(|this, _: &vim::DisplayDown, window, cx| {
+            this.display_motion(MoveDown, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &vim::DisplayUp, window, cx| {
+            this.display_motion(MoveUp, window, cx)
+        }))
+        .on_action(cx.listener(|this, digit: &vim::Number, _, cx| {
+            if let Some(vim) = &mut this.vim {
+                vim.push_digit(digit.0);
+            }
+            this.vim_changed(cx);
+        }))
+        .on_action(
+            cx.listener(|this, _: &vim::PushDelete, _, cx| {
+                this.push_operator(Operator::Delete, cx)
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &vim::PushChange, _, cx| {
+                this.push_operator(Operator::Change, cx)
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &vim::PushYank, _, cx| this.push_operator(Operator::Yank, cx)),
+        )
+        .on_action(cx.listener(|this, _: &vim::ClearOperators, _, cx| {
+            this.clear_operators(cx);
+        }))
+        .on_action(cx.listener(|this, _: &vim::Tab, _, cx| {
+            this.clear_operators(cx);
+        }))
+        .on_action(cx.listener(|this, _: &vim::InsertBefore, window, cx| {
+            this.insert_at(normal::insert_before, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &vim::InsertAfter, window, cx| {
+            this.insert_at(normal::insert_after, window, cx)
+        }))
+        .on_action(
+            cx.listener(|this, _: &vim::InsertFirstNonWhitespace, window, cx| {
+                this.insert_at(normal::insert_first_non_whitespace, window, cx)
+            }),
+        )
+        .on_action(cx.listener(|this, _: &vim::InsertEndOfLine, window, cx| {
+            this.insert_at(normal::insert_end_of_line, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &vim::InsertLineBelow, window, cx| {
+            this.insert_line(false, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &vim::InsertLineAbove, window, cx| {
+            this.insert_line(true, window, cx)
+        }))
+        .on_action(
+            cx.listener(|this, paste: &vim::Paste, window, cx| {
+                this.paste(paste.before, window, cx)
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &vim::Undo, window, cx| {
+                this.repeat_and_collapse(Undo, window, cx)
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &vim::Redo, window, cx| {
+                this.repeat_and_collapse(Redo, window, cx)
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &vim::NormalBefore, window, cx| this.normal_before(window, cx)),
+        )
     }
 
     /// Where `offset` in the editor's current text is drawn, and the line
@@ -216,6 +654,18 @@ impl Render for EditorPane {
             align_caret: self.align_caret.clone(),
         });
         let size = typography.editor_size(cx);
+        // As Zed draws it: a block in Normal mode, an underline while an
+        // operator waits for its motion.
+        let block_caret = self
+            .vim
+            .as_ref()
+            .filter(|vim| vim.mode == Mode::Normal)
+            .map(|vim| BlockCaret {
+                font: typography.editor_font(cx),
+                size: window.rem_size() * (size / 16.),
+                color: cx.theme().caret.opacity(0.4),
+                underline: vim.operator.is_some(),
+            });
         let on_paste = self.on_paste.clone();
         let slash_menu = slash_menu::render(
             &self.slash_menu,
@@ -224,9 +674,13 @@ impl Render for EditorPane {
             window.rem_size() * (size / 16.),
             cx,
         );
-        div()
+        let vim_on = self.vim.is_some();
+        let pane = div()
             .size_full()
             .relative()
+            .when_some(self.vim.as_ref().map(Vim::key_context), |this, context| {
+                this.key_context(context.as_str())
+            })
             // From the editor or the find bar itself.
             .on_action(cx.listener(|this, _: &Search, window, cx| {
                 this.find_bar
@@ -237,11 +691,14 @@ impl Render for EditorPane {
                     .update(cx, |find_bar, cx| find_bar.show(true, window, cx));
             }))
             // Escape the editor had no use for, such as with no menu open,
-            // closes the find bar too.
+            // closes the find bar too, then drops a Vim count being typed.
+            // Only after that does it reach the window, to leave Zen.
+            // Vim's Insert mode binds Escape itself; see [`vim::bindings`].
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
                 if !this
                     .find_bar
                     .update(cx, |find_bar, cx| find_bar.dismiss(window, cx))
+                    && !this.clear_operators(cx)
                 {
                     cx.propagate();
                 }
@@ -272,6 +729,9 @@ impl Render for EditorPane {
                         if let Some(sync) = &sync {
                             sync.paint(&editor, window, cx);
                         }
+                        if let Some(block_caret) = &block_caret {
+                            block_caret.paint(&editor, window, cx);
+                        }
                         let focus = editor.read(cx).focus_handle(cx);
                         window.handle_input(&focus, ElementInputHandler::new(bounds, pane), cx);
                     },
@@ -283,7 +743,77 @@ impl Render for EditorPane {
                 .inset_0(),
             )
             .child(self.find_bar.clone())
-            .children(slash_menu)
+            .children(slash_menu);
+        if vim_on {
+            Self::on_vim_actions(pane, cx)
+        } else {
+            pane
+        }
+    }
+}
+
+/// Normal mode's caret: a block over the character it is on, over the
+/// editor's thin caret.
+struct BlockCaret {
+    font: SharedString,
+    size: Pixels,
+    color: gpui_kit::Hsla,
+    /// A bar under the character instead.
+    underline: bool,
+}
+
+impl BlockCaret {
+    fn paint(&self, editor: &Entity<EditorState>, window: &mut Window, cx: &mut gpui_kit::App) {
+        let state = editor.read(cx);
+        if !state.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        let Some(text_bounds) = state.text_bounds() else {
+            return;
+        };
+        let text = state.text().clone();
+        let offset = motion::clamp(&text, state.cursor());
+        let next = motion::next_char(&text, offset);
+        let caret_at = |offset: usize, window: &mut Window, cx: &mut gpui_kit::App| {
+            let utf16 = text.offset_to_offset_utf16(offset);
+            editor.update(cx, |editor, cx| {
+                editor.bounds_for_range(utf16..utf16, text_bounds, window, cx)
+            })
+        };
+        let Some(start) = caret_at(offset, window, cx) else {
+            return;
+        };
+        // The character's width, or a space's on an empty line or where
+        // the next character wraps to the next row.
+        let on_character = next > offset && text.char(offset) != '\n';
+        let width = on_character
+            .then(|| caret_at(next, window, cx))
+            .flatten()
+            .filter(|end| end.origin.y == start.origin.y && end.origin.x > start.origin.x)
+            .map(|end| end.origin.x - start.origin.x)
+            .unwrap_or_else(|| {
+                let run = TextRun {
+                    len: 1,
+                    font: gpui_kit::font(self.font.clone()),
+                    color: gpui_kit::black(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                window
+                    .text_system()
+                    .shape_line(" ".into(), self.size, &[run], None)
+                    .width
+            });
+        let height = start.size.height;
+        let bounds = if self.underline {
+            let thickness = gpui_kit::px(2.);
+            let origin = point(start.origin.x, start.origin.y + height - thickness);
+            Bounds::new(origin, size(width, thickness))
+        } else {
+            Bounds::new(start.origin, size(width, height))
+        };
+        window.paint_quad(fill(bounds, self.color));
     }
 }
 
@@ -393,6 +923,12 @@ impl EntityInputHandler for EditorPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Normal mode types nothing: a key it has no command for is
+        // dropped, and drops a waiting operator, as in Zed.
+        if self.is_normal() {
+            self.clear_operators(cx);
+            return;
+        }
         self.editor.update(cx, |editor, cx| {
             editor.replace_text_in_range(range, text, window, cx)
         });
@@ -406,6 +942,10 @@ impl EntityInputHandler for EditorPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_normal() {
+            self.clear_operators(cx);
+            return;
+        }
         self.editor.update(cx, |editor, cx| {
             editor.replace_and_mark_text_in_range(range, new_text, new_selected_range, window, cx)
         });

@@ -500,6 +500,14 @@ impl Workspace {
                     this.glide_zen_caret(window, cx);
                 }
             }),
+            // Vim keys turned on or off, here or in another window.
+            crate::settings_file::observe_in(window, cx, |this, window, cx| {
+                let vim = crate::settings_file::vim_mode(cx);
+                for tab in &this.tabs {
+                    tab.editor_pane
+                        .update(cx, |pane, cx| pane.set_vim(vim, window, cx));
+                }
+            }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.remember_session(cx);
@@ -3890,6 +3898,7 @@ impl Workspace {
 
     fn render_sheet_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let position = self.tab().editor.read(cx).cursor_position();
+        let vim = self.tab().editor_pane.read(cx).vim_status();
         let theme = cx.theme();
 
         StatusBar::new()
@@ -3906,6 +3915,12 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_4()
+                    .when_some(
+                        vim.filter(|_| self.layout.shows_editor()),
+                        |this, (mode, pending)| {
+                            this.child(crate::vim::mode_indicator(mode, pending, cx))
+                        },
+                    )
                     .when(self.layout.shows_editor(), |this| {
                         this.child(format!(
                             "Ln {}, Col {}",

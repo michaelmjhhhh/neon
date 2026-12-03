@@ -29,6 +29,11 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Added
+
+- Vim keys in the editor (Settings → Editor → Vim keys), following Zed's vim mode. Normal mode moves with `h j k l`, `gj gk`, `w b e`, `0 ^ $`, `gg G` and counts such as `5j`; the `d`, `c` and `y` operators take a motion, as in `dw`, `c$` or `2dd`; and `x`, `X`, `D`, `C`, `s`, `S`, `Y`, `p`, `P`, `u` and `Ctrl-R` edit. `i`, `a`, `I`, `A`, `o` and `O` switch to Insert mode, and Esc switches back. The status bar and Zen show NORMAL or INSERT with the keys typed so far, and Normal mode draws a block caret.
+- With Vim keys on, Normal mode switches macOS to an English keyboard so a Chinese, Japanese or Korean input method doesn't take its keys, and Insert mode switches back to your input method.
+
 ### Fixed
 
 - Switch Folder's corners are cleanly rounded; square white corners no longer show past its border.

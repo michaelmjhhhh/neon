@@ -12,6 +12,7 @@ mod git;
 mod highlighter;
 mod image_viewer;
 mod inline_format;
+mod input_source;
 #[cfg(feature = "diagnostics")]
 mod latency_bench;
 mod list_continuation;
@@ -28,6 +29,7 @@ mod slash_commands;
 mod slash_menu;
 mod theme;
 mod typography;
+mod vim;
 mod word_count;
 mod workspace;
 mod zen;
@@ -283,6 +285,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-{", PreviousTab, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-q", Quit, None),
     ]);
+    // After GPUI Kit's, so Normal mode's Enter and Tab win over the
+    // editor's.
+    cx.bind_keys(vim::bindings());
 }
 
 #[cfg(test)]
