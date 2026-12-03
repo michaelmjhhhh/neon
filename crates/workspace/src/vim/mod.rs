@@ -101,6 +101,7 @@ gpui_kit::actions!(
         Repeat,
         NormalBefore,
         ClearOperators,
+        ReplaceWithNewline,
         Tab,
         InsertIndent,
         InsertOutdent,
@@ -407,6 +408,8 @@ pub(crate) fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("r", PushReplace, visual),
         KeyBinding::new("shift-i", InsertBefore, visual),
         KeyBinding::new("shift-a", InsertAfter, visual),
+        KeyBinding::new("/", Search { backward: false }, visual),
+        KeyBinding::new("?", Search { backward: true }, visual),
         KeyBinding::new("i", PushObject { around: false }, visual),
         KeyBinding::new("a", PushObject { around: true }, visual),
         // Text objects, after `i` or `a`.
@@ -454,6 +457,12 @@ pub(crate) fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-tab", ClearOperators, waiting),
         KeyBinding::new("backspace", ClearOperators, waiting),
         KeyBinding::new("delete", ClearOperators, waiting),
+        // `r` then Enter splits the line, as in Vim and Zed.
+        KeyBinding::new(
+            "enter",
+            ReplaceWithNewline,
+            Some("vim_operator == r > Input"),
+        ),
         // Insert mode.
         KeyBinding::new("escape", NormalBefore, insert),
         KeyBinding::new("ctrl-c", NormalBefore, insert),

@@ -42,8 +42,7 @@ fn lines_text(text: &Rope, first: usize, last: usize) -> String {
 pub(crate) fn operate(text: &Rope, caret: usize, target: Target, operator: Operator) -> Outcome {
     match operator {
         Operator::Indent | Operator::Outdent => {
-            let (first, last) = target.rows(text);
-            return indent_lines(text, first, last, operator == Operator::Outdent);
+            return shift_lines(text, &target, operator == Operator::Outdent, 1);
         }
         Operator::Lowercase | Operator::Uppercase | Operator::OppositeCase => {
             return convert_case(text, caret, target, operator);
@@ -142,16 +141,18 @@ pub(crate) fn operate(text: &Rope, caret: usize, target: Target, operator: Opera
 /// The indent `>` adds, as Tab adds on a list item.
 const SHIFT: &str = "  ";
 
-/// `>` and `<`: indent the lines by one level or take one away, leaving
-/// blank lines alone, with the caret on the first one's text.
-fn indent_lines(text: &Rope, first: usize, last: usize, outdent: bool) -> Outcome {
+/// `>` and `<`: indent the target's lines by `levels`, as `3>` in Visual
+/// mode does, or take as many away, leaving blank lines alone, with the
+/// caret on the first one's text.
+pub(crate) fn shift_lines(text: &Rope, target: &Target, outdent: bool, levels: usize) -> Outcome {
+    let (first, last) = target.rows(text);
     let start = text.line_start_offset(first);
     let end = text.line_end_offset(last);
     let lines: Vec<String> = text
         .slice(start..end)
         .to_string()
         .split('\n')
-        .map(|line| shift_line(line, outdent))
+        .map(|line| (0..levels.max(1)).fold(line.to_string(), |line, _| shift_line(&line, outdent)))
         .collect();
     let changed = lines.join("\n");
     let after = apply(text, start..end, &changed);
@@ -258,7 +259,8 @@ pub(crate) fn toggle_case_forward(text: &Rope, caret: usize, times: usize) -> Op
 }
 
 /// `r`: put `ch` in place of `times` characters from the caret, with the
-/// caret on the last. Nothing when the line has fewer left.
+/// caret on the last. Nothing when the line has fewer left. As in Vim and
+/// Zed, `r` then Enter puts one line break in place of them all.
 pub(crate) fn replace_chars(text: &Rope, caret: usize, ch: char, times: usize) -> Option<Outcome> {
     let caret = clamp(text, caret);
     let line_end = text.line_end_offset(row(text, caret));
@@ -268,6 +270,13 @@ pub(crate) fn replace_chars(text: &Rope, caret: usize, ch: char, times: usize) -
             return None;
         }
         end = next_char(text, end);
+    }
+    if ch == '\n' {
+        return Some(Outcome {
+            edit: Some((caret..end, "\n".into())),
+            cursor: caret + 1,
+            ..Outcome::default()
+        });
     }
     let changed = ch.to_string().repeat(times);
     let last = caret + changed.len() - ch.len_utf8();
@@ -750,6 +759,12 @@ mod tests {
         );
         // A motion within a line indents the line.
         assert_eq!(shift("a|b c", Operator::Indent, W), "  |ab c");
+        // `2>` in Visual mode: two levels.
+        let (text, _) = at("|a\n\nb");
+        let twice = shift_lines(&text, &Target::Lines(0..=2), false, 2);
+        assert_eq!(show(&text, &twice), "    |a\n\n    b");
+        let back = shift_lines(&Rope::from("     a"), &Target::Lines(0..=0), true, 2);
+        assert_eq!(show(&Rope::from("     a"), &back), " |a");
     }
 
     #[test]
@@ -802,6 +817,7 @@ mod tests {
         assert_eq!(r("|abc", 'x', 2).as_deref(), Some("x|xc"));
         assert_eq!(r("a|bc", 'x', 3), None);
         assert_eq!(r("|ab", '中', 2).as_deref(), Some("中|中"));
+        assert_eq!(r("a|bcd", '\n', 2).as_deref(), Some("a\n|d"));
         let (text, _) = at("|ab\ncd");
         assert_eq!(
             show(&text, &replace_selection(&text, Target::Chars(1..4), '-')),

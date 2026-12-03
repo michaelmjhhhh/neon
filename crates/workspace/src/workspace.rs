@@ -3909,8 +3909,14 @@ impl Workspace {
     }
 
     fn render_sheet_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let position = self.tab().editor.read(cx).cursor_position();
-        let vim = self.tab().editor_pane.read(cx).vim_status();
+        let pane = self.tab().editor_pane.read(cx);
+        let position = self
+            .tab()
+            .editor
+            .read(cx)
+            .text()
+            .offset_to_position(pane.caret_offset(cx));
+        let vim = pane.vim_status();
         let theme = cx.theme();
 
         StatusBar::new()

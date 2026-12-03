@@ -70,11 +70,15 @@ impl Outline {
         outline
     }
 
-    /// The code block `row` is in, its fences included.
+    /// The code block `row` is in, its fences included. The blocks come
+    /// in order, so this is a binary search: `il` asks for each line above.
     pub(crate) fn code_block_at(&self, row: usize) -> Option<&CodeBlock> {
-        self.code_blocks
-            .iter()
-            .find(|block| block.rows.contains(&row))
+        let after = self
+            .code_blocks
+            .partition_point(|block| *block.rows.start() <= row);
+        self.code_blocks[..after]
+            .last()
+            .filter(|block| block.rows.contains(&row))
     }
 
     pub(crate) fn in_code_block(&self, row: usize) -> bool {

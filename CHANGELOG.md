@@ -32,10 +32,10 @@ Groups, in this order:
 ### Added
 
 - Vim keys in the editor (Settings → Editor → Vim keys), following Zed's vim mode. Normal mode moves with `h j k l`, `gj gk`, `w b e`, `0 ^ $`, `gg G` and counts such as `5j`; the `d`, `c` and `y` operators take a motion, as in `dw`, `c$` or `2dd`; and `x`, `X`, `D`, `C`, `s`, `S`, `Y`, `p`, `P`, `u` and `Ctrl-R` edit. `i`, `a`, `I`, `A`, `o` and `O` switch to Insert mode, with `o` on a list item starting the next item, and Esc switches back. The status bar and Zen show NORMAL or INSERT with the keys typed so far, and Normal mode draws a block caret.
-- Vim keys: Visual (`v`) and Visual Line (`V`) modes, with `d`, `c`, `y`, `p`, `>`, `<`, `u`, `U`, `~`, `J`, `r`, `o` and `gv`; dragging over text with the mouse also switches to Visual mode.
+- Vim keys: Visual (`v`) and Visual Line (`V`) modes, with `d`, `c`, `y`, `p`, `>`, `<`, `u`, `U`, `~`, `J`, `r`, `o`, `/` and `gv`; `v$` takes the line break, as in Vim, and dragging over text with the mouse also switches to Visual mode.
 - Vim keys: text objects such as `iw`, `aw`, `is`, `ip`, `i"` and `a(`, plus `ih`/`ah` for a heading's section, `il`/`al` for a list item and `ic`/`ac` for a fenced code block, as in `dap` or `cih`.
 - Vim keys: motions `f`, `t`, `F`, `T` with `;` and `,`, `%`, `{` `}`, `(` `)`, `]]` and `[[` between headings, `H` `M` `L`, `Ctrl-D` `Ctrl-U` `Ctrl-F` `Ctrl-B` and `zt` `zz` `zb`.
-- Vim keys: `.` repeats the last change; `/`, `?`, `n`, `N`, `*` and `#` search; `r`, `J` (joining list items without their markers), `~`, `>>`, `<<`, `gu`, `gU` and `g~` edit; `Ctrl-W`, `Ctrl-U`, `Ctrl-T` and `Ctrl-D` work in Insert mode.
+- Vim keys: `.` repeats the last change, and `3.` after an insert types it three times; `/`, `?`, `n`, `N`, `*` and `#` search; `r` (with Enter splitting the line), `J` (joining list items without their markers), `~`, `>>`, `<<`, `gu`, `gU` and `g~` edit; `Ctrl-W`, `Ctrl-U`, `Ctrl-T` and `Ctrl-D` work in Insert mode.
 - View → Toggle Vim Mode (⌃⌘V) turns Vim keys on or off in every window.
 - With Vim keys on, Normal mode switches macOS to an English keyboard so a Chinese, Japanese or Korean input method doesn't take its keys, and Insert mode switches back to your input method.
 

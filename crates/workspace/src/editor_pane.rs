@@ -262,6 +262,13 @@ impl EditorPane {
         self.is_normal()
     }
 
+    /// Where the status bar's line and column are: the caret, or in Visual
+    /// mode, the selection's moving end, where the block caret is, rather
+    /// than the editor's caret past the selection.
+    pub(crate) fn caret_offset(&self, cx: &gpui_kit::App) -> usize {
+        self.head(cx).1
+    }
+
     /// The Vim mode and the keys typed toward a command, while Vim keys are
     /// on, for the mode indicator.
     pub(crate) fn vim_status(&self) -> Option<(Mode, SharedString)> {
@@ -371,7 +378,10 @@ impl EditorPane {
     fn head(&self, cx: &gpui_kit::App) -> (Rope, usize) {
         let (text, caret) = self.caret(cx);
         match &self.vim {
-            Some(vim) if vim.mode.is_visual() => (text, vim.head),
+            Some(vim) if vim.mode.is_visual() => {
+                let head = motion::snap(&text, vim.head);
+                (text, head)
+            }
             _ => (text, caret),
         }
     }
@@ -403,6 +413,14 @@ impl EditorPane {
         if vim.mode.is_visual() {
             vim.operator = None;
             if let Some((head, goal)) = motion.move_point(&text, caret, goal, times) {
+                // As in Zed, whose Visual mode does not clip at line ends,
+                // `$` takes the line break too, so `v$d` joins the lines;
+                // `j` and `k` after it keep doing so.
+                let head = if goal == Some(motion::Goal::EndOfLine) {
+                    text.line_end_offset(motion::row(&text, head))
+                } else {
+                    head
+                };
                 vim.set_goal(head, goal);
                 vim.head = head;
                 self.show_visual(cx);
@@ -452,7 +470,13 @@ impl EditorPane {
             TargetKind::Object { object, around } => {
                 object.range(&text, caret, around, times.unwrap_or(1), Some(operator))
             }
-            TargetKind::Visual(extent) => Some(extent.target(&text, motion::clamp(&text, caret))),
+            TargetKind::Visual(extent) => {
+                let covered = extent.target(&text, motion::clamp(&text, caret));
+                let outcome = visual_outcome(&text, covered, operator, times);
+                self.apply_outcome(outcome, window, cx);
+                self.record(Command::Operate { operator, target }, times, cx);
+                return;
+            }
         };
         let Some(covered) = covered else {
             return;
@@ -519,8 +543,19 @@ impl EditorPane {
             .as_ref()
             .is_some_and(|vim| vim.mode == Mode::Insert);
         if let Some(inserted) = change.inserted.as_ref().filter(|_| in_insert) {
+            // As in Vim and Zed, `3.` after `ifoo` Esc types `foo` three
+            // times; a count after an operator went to the operator.
+            let times = match change.command {
+                Command::Insert(
+                    InsertKind::Before
+                    | InsertKind::After
+                    | InsertKind::FirstNonWhitespace
+                    | InsertKind::EndOfLine,
+                ) => count.unwrap_or(1),
+                _ => 1,
+            };
             let (text, caret) = self.caret(cx);
-            let (range, insert) = inserted.at(&text, caret);
+            let (range, insert) = inserted.at(&text, caret, times);
             let cursor = range.start + insert.len();
             self.editor.update(cx, |editor, cx| {
                 if !(range.is_empty() && insert.is_empty()) {
@@ -696,10 +731,20 @@ impl EditorPane {
         let Some(vim) = &mut self.vim else {
             return;
         };
+        // The editor's move would drop a Visual selection, which moves by
+        // lines through the text instead.
+        if vim.mode.is_visual() {
+            let motion = if action.partial_eq(&MoveDown) {
+                Motion::Down
+            } else {
+                Motion::Up
+            };
+            self.vim_motion(motion, window, cx);
+            return;
+        }
         let times = vim.take_count().unwrap_or(1);
-        // Operators take text by lines through the text, not the screen,
-        // and the editor's move would drop a Visual selection.
-        if vim.operator.take().is_none() && !vim.mode.is_visual() {
+        // Operators take text by lines through the text, not the screen.
+        if vim.operator.take().is_none() {
             for _ in 0..times {
                 window.dispatch_action(action.boxed_clone(), cx);
             }
@@ -798,7 +843,7 @@ impl EditorPane {
     /// `/` and `?`: type the search in the find bar.
     fn start_search(&mut self, backward: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_operators(cx);
-        self.search_origin = Some(self.caret(cx).1);
+        self.search_origin = Some(self.head(cx).1);
         self.find_bar.update(cx, |find_bar, cx| {
             find_bar.show_for_vim(backward, window, cx)
         });
@@ -822,8 +867,8 @@ impl EditorPane {
             backward: search.backward,
         };
         vim.last_search = Some(search.clone());
-        let (text, caret) = self.caret(cx);
-        if let Some(to) = search.find(&text, origin.unwrap_or(caret), 1, false) {
+        let (text, head) = self.head(cx);
+        if let Some(to) = search.find(&text, origin.unwrap_or(head), 1, false) {
             self.motion_with(Motion::Offset(to), None, window, cx);
         }
     }
@@ -1156,6 +1201,7 @@ impl EditorPane {
         vim.mode = mode;
         vim.anchor = anchor.min(len);
         vim.head = head.min(len);
+        vim.set_goal(0, None);
         self.show_visual(cx);
         self.vim_changed(cx);
     }
@@ -1186,7 +1232,7 @@ impl EditorPane {
         if !vim.mode.is_visual() {
             return;
         }
-        vim.take_count();
+        let count = vim.take_count();
         let mode = if line { Mode::VisualLine } else { vim.mode };
         let (anchor, head) = (vim.anchor.min(text.len()), vim.head.min(text.len()));
         let covered = visual_target(&text, mode, anchor, head);
@@ -1195,13 +1241,12 @@ impl EditorPane {
             self.move_caret(motion::clamp(&text, head), cx);
             return;
         }
-        let start = covered.offsets(&text).start;
         let extent = VisualExtent::of(&text, &covered);
-        let outcome = normal::operate(&text, start, covered, operator);
+        let outcome = visual_outcome(&text, covered, operator, count);
         self.apply_outcome(outcome, window, cx);
         if operator != Operator::Yank {
             let target = TargetKind::Visual(extent);
-            self.record(Command::Operate { operator, target }, None, cx);
+            self.record(Command::Operate { operator, target }, count, cx);
         }
     }
 
@@ -1251,7 +1296,14 @@ impl EditorPane {
         if self.readonly {
             return;
         }
-        self.move_caret(if after { range.end } else { range.start }, cx);
+        // After `v$`, the selection ends past the line break; type before it.
+        let last = motion::prev_char(&text, range.end);
+        let end = if range.end > range.start && text.char(last) == '\n' {
+            last
+        } else {
+            range.end
+        };
+        self.move_caret(if after { end } else { range.start }, cx);
         self.switch_mode(Mode::Insert, window, cx);
         self.record(Command::Insert(InsertKind::Before), None, cx);
     }
@@ -1445,6 +1497,8 @@ impl EditorPane {
             .insert_shift(false, window, cx));
         let div = on!(div, vim::InsertOutdent, |this, window, cx| this
             .insert_shift(true, window, cx));
+        let div = on!(div, vim::ReplaceWithNewline, |this, window, cx| this
+            .waiting_input("\n", window, cx));
         let div = on!(div, vim::ClearOperators, |this, _window, cx| this
             .clear_operators(cx));
         let div = on!(div, vim::Tab, |this, _window, cx| this.clear_operators(cx));
@@ -1721,11 +1775,34 @@ impl Render for EditorPane {
 /// The text a Visual selection from `anchor` to `head` covers: their
 /// characters and those between, or in Visual Line mode, their lines.
 fn visual_target(text: &Rope, mode: Mode, anchor: usize, head: usize) -> Target {
+    let (anchor, head) = (motion::snap(text, anchor), motion::snap(text, head));
     let (start, end) = (anchor.min(head), anchor.max(head));
     if mode == Mode::VisualLine {
         Target::Lines(motion::row(text, start)..=motion::row(text, end))
     } else {
         Target::Chars(start..motion::next_char(text, end))
+    }
+}
+
+/// A Visual mode operator over `covered`, from its start. A count before
+/// `>` or `<` shifts that many levels, as in Vim.
+fn visual_outcome(
+    text: &Rope,
+    covered: Target,
+    operator: Operator,
+    count: Option<usize>,
+) -> Outcome {
+    match operator {
+        Operator::Indent | Operator::Outdent => normal::shift_lines(
+            text,
+            &covered,
+            operator == Operator::Outdent,
+            count.unwrap_or(1),
+        ),
+        _ => {
+            let start = covered.offsets(text).start;
+            normal::operate(text, start, covered, operator)
+        }
     }
 }
 
@@ -1753,7 +1830,11 @@ impl BlockCaret {
             return;
         };
         let text = state.text().clone();
-        let offset = motion::clamp(&text, self.offset.unwrap_or(state.cursor()));
+        // Visual mode's head may be on a line break, after `v$`.
+        let offset = match self.offset {
+            Some(offset) => motion::snap(&text, offset),
+            None => motion::clamp(&text, state.cursor()),
+        };
         let next = motion::next_char(&text, offset);
         let caret_at = |offset: usize, window: &mut Window, cx: &mut gpui_kit::App| {
             let utf16 = text.offset_to_offset_utf16(offset);

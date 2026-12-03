@@ -132,28 +132,15 @@ pub(crate) struct Inserted {
 
 impl Inserted {
     /// The change from `before`, where Insert mode started at `caret`, to
-    /// `after`.
+    /// `after`. Compares the ropes' chunks in place: copying a long note
+    /// out twice on each Esc would cost more than the comparison.
     pub(crate) fn between(before: &Rope, after: &Rope, caret: usize) -> Self {
-        let (before, after) = (before.to_string(), after.to_string());
-        let caret = caret.min(before.len());
+        let caret = before.floor_char_boundary(caret.min(before.len()));
         // Not past the caret: typing `a` after `a|` typed the second one.
-        let mut prefix = before
-            .bytes()
-            .zip(after.bytes())
-            .take_while(|(a, b)| a == b)
-            .count()
-            .min(caret);
-        while !before.is_char_boundary(prefix) {
-            prefix -= 1;
-        }
+        let prefix = common_prefix(before, after).min(caret);
+        let prefix = before.floor_char_boundary(prefix);
         let room = before.len().min(after.len()) - prefix;
-        let mut suffix = before
-            .bytes()
-            .rev()
-            .zip(after.bytes().rev())
-            .take(room)
-            .take_while(|(a, b)| a == b)
-            .count();
+        let mut suffix = common_suffix(before, after).min(room);
         while !before.is_char_boundary(before.len() - suffix) {
             suffix -= 1;
         }
@@ -161,15 +148,15 @@ impl Inserted {
         let old_end = caret.max(before.len() - suffix);
         let new_end = after.len() + old_end - before.len();
         Self {
-            deleted_before: before[start..caret].chars().count(),
-            deleted_after: before[caret..old_end].chars().count(),
-            text: after[start..new_end].to_string(),
+            deleted_before: before.slice(start..caret).chars().count(),
+            deleted_after: before.slice(caret..old_end).chars().count(),
+            text: after.slice(start..new_end).to_string(),
         }
     }
 
-    /// The edit that makes this change again at `caret`: the range to
-    /// replace and its text.
-    pub(crate) fn at(&self, text: &Rope, caret: usize) -> (Range<usize>, String) {
+    /// The edit that makes this change again at `caret`, its text typed
+    /// `times` over: the range to replace and its text.
+    pub(crate) fn at(&self, text: &Rope, caret: usize, times: usize) -> (Range<usize>, String) {
         let mut start = caret.min(text.len());
         for _ in 0..self.deleted_before {
             start = prev_char(text, start);
@@ -178,7 +165,77 @@ impl Inserted {
         for _ in 0..self.deleted_after {
             end = next_char(text, end);
         }
-        (start..end, self.text.clone())
+        (start..end, self.text.repeat(times.max(1)))
+    }
+}
+
+/// How many bytes `a` and `b` share from the start.
+fn common_prefix(a: &Rope, b: &Rope) -> usize {
+    common_run(
+        a.chunks().map(str::as_bytes),
+        b.chunks().map(str::as_bytes),
+        false,
+    )
+}
+
+/// How many bytes `a` and `b` share at the end.
+fn common_suffix(a: &Rope, b: &Rope) -> usize {
+    common_run(backward_chunks(a), backward_chunks(b), true)
+}
+
+/// The rope's chunks, last first.
+fn backward_chunks(rope: &Rope) -> impl Iterator<Item = &[u8]> {
+    let mut chunks = rope.chunks_at(rope.len()).0;
+    std::iter::from_fn(move || chunks.prev()).map(str::as_bytes)
+}
+
+/// The length of the run of equal bytes two chunk sequences start with, or
+/// with `reversed`, end with, the chunks then coming last first.
+fn common_run<'a>(
+    mut a: impl Iterator<Item = &'a [u8]>,
+    mut b: impl Iterator<Item = &'a [u8]>,
+    reversed: bool,
+) -> usize {
+    let (mut left, mut right): (&[u8], &[u8]) = (&[], &[]);
+    let mut equal = 0;
+    loop {
+        if left.is_empty() {
+            match a.next() {
+                Some(chunk) => left = chunk,
+                None => return equal,
+            }
+            continue;
+        }
+        if right.is_empty() {
+            match b.next() {
+                Some(chunk) => right = chunk,
+                None => return equal,
+            }
+            continue;
+        }
+        let len = left.len().min(right.len());
+        let same = if reversed {
+            let (l, r) = (&left[left.len() - len..], &right[right.len() - len..]);
+            l.iter()
+                .rev()
+                .zip(r.iter().rev())
+                .take_while(|(x, y)| x == y)
+                .count()
+        } else {
+            let (l, r) = (&left[..len], &right[..len]);
+            l.iter().zip(r).take_while(|(x, y)| x == y).count()
+        };
+        equal += same;
+        if same < len {
+            return equal;
+        }
+        if reversed {
+            left = &left[..left.len() - len];
+            right = &right[..right.len() - len];
+        } else {
+            left = &left[len..];
+            right = &right[len..];
+        }
     }
 }
 
@@ -193,7 +250,7 @@ mod tests {
         let (before, caret) = at(before);
         let inserted = Inserted::between(&before, &Rope::from(after), caret);
         let (text, caret) = at(again);
-        let (range, insert) = inserted.at(&text, caret);
+        let (range, insert) = inserted.at(&text, caret, 1);
         let mut result = text.to_string();
         result.replace_range(range.clone(), &insert);
         mark(&Rope::from(result.as_str()), range.start + insert.len())
@@ -213,6 +270,21 @@ mod tests {
         assert_eq!(replayed("a|b", "ab", "x|y"), "x|y");
         // Enter continuing a list item.
         assert_eq!(replayed("- a|", "- a\n- b", "- c|"), "- c\n- b|");
+    }
+
+    #[test]
+    fn chunks_compare_across_their_boundaries() {
+        // Long enough for the rope to split into several chunks.
+        let long = "word ".repeat(4000);
+        let before = Rope::from(format!("{long}|{long}").replacen('|', "", 1).as_str());
+        let after = Rope::from(format!("{long}typed{long}").as_str());
+        assert!(before.chunks().count() > 1);
+        assert_eq!(common_prefix(&before, &after), long.len());
+        assert_eq!(common_suffix(&before, &after), long.len());
+        let inserted = Inserted::between(&before, &after, long.len());
+        assert_eq!(inserted.text, "typed");
+        assert_eq!((inserted.deleted_before, inserted.deleted_after), (0, 0));
+        assert_eq!(common_prefix(&before, &before), before.len());
     }
 
     #[test]

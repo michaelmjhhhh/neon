@@ -115,6 +115,11 @@ impl FindBar {
             self.query
                 .update(cx, |query, cx| query.set_value(selection, window, cx));
         }
+        self.open_bar(replacing, window, cx);
+    }
+
+    /// Show the bar with the last query, selected so typing replaces it.
+    fn open_bar(&mut self, replacing: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.open = true;
         self.vim_search = None;
         self.replacing = replacing && self.can_replace(cx);
@@ -133,7 +138,8 @@ impl FindBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.show(false, window, cx);
+        // Not with a Visual selection as the query: `/` extends it.
+        self.open_bar(false, window, cx);
         self.vim_search = Some(backward);
     }
 

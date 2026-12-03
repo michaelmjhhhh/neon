@@ -345,12 +345,19 @@ pub(crate) fn prev_char(text: &Rope, offset: usize) -> usize {
     text.char_indices_at(offset).prev().map_or(0, |(ix, _)| ix)
 }
 
+/// `offset` in the text and on a character boundary. Offsets Vim keeps,
+/// such as a Visual selection's ends, can go stale when the text changes
+/// under them, and the rope panics on one inside a character.
+pub(crate) fn snap(text: &Rope, offset: usize) -> usize {
+    text.floor_char_boundary(offset.min(text.len()))
+}
+
 /// The character Normal mode's caret is on: `offset`, or a line's last
 /// character for an offset at the end of a line that has one. Zed keeps its
 /// editor's caret there; GPUI Kit's editor can place it past the last
 /// character, as after a click, so commands start from here.
 pub(crate) fn clamp(text: &Rope, offset: usize) -> usize {
-    let offset = offset.min(text.len());
+    let offset = snap(text, offset);
     let row = row(text, offset);
     let (start, end) = (text.line_start_offset(row), text.line_end_offset(row));
     if offset >= end && end > start {

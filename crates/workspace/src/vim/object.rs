@@ -295,25 +295,45 @@ fn quotes(text: &Rope, caret: usize, quote: char, around: bool) -> Option<Range<
     Some(start..end)
 }
 
+/// Whether the character at `offset` follows a backslash, as `\(` does,
+/// which Markdown shows as itself rather than as a bracket.
+fn escaped(text: &Rope, offset: usize) -> bool {
+    offset > 0 && text.char(prev_char(text, offset)) == '\\'
+}
+
 /// The `open` bracket that encloses `offset`, the one at it included.
 fn enclosing_open(text: &Rope, offset: usize, open: char, close: char) -> Option<usize> {
+    // A bracket at the caret is its own pair's.
+    if offset < text.len() && text.char(offset) == open && !escaped(text, offset) {
+        return Some(offset);
+    }
     let mut depth = 0usize;
     let mut chars = text.char_indices_at(offset);
-    // A bracket at the caret is its own pair's.
-    if let Some((ix, ch)) = chars.next()
-        && ch == open
-    {
-        return Some(ix);
-    }
-    let mut chars = text.char_indices_at(offset);
     while let Some((ix, ch)) = chars.prev() {
+        if (ch != open && ch != close) || escaped(text, ix) {
+            continue;
+        }
         if ch == close {
             depth += 1;
-        } else if ch == open {
-            if depth == 0 {
-                return Some(ix);
-            }
+        } else if depth == 0 {
+            return Some(ix);
+        } else {
             depth -= 1;
+        }
+    }
+    None
+}
+
+/// As Zed does outside any pair: the first `open` bracket after `offset`
+/// on its line, unless a `close` one comes first.
+fn next_open_on_line(text: &Rope, offset: usize, open: char, close: char) -> Option<usize> {
+    let line_end = text.line_end_offset(row(text, offset));
+    for (ix, ch) in text.char_indices_at(offset) {
+        if ix >= line_end || (ch == close && !escaped(text, ix)) {
+            return None;
+        }
+        if ch == open && !escaped(text, ix) {
+            return Some(ix);
         }
     }
     None
@@ -323,9 +343,12 @@ fn enclosing_open(text: &Rope, offset: usize, open: char, close: char) -> Option
 fn matching_close(text: &Rope, open_at: usize, open: char, close: char) -> Option<usize> {
     let mut depth = 0usize;
     for (ix, ch) in text.char_indices_at(open_at) {
+        if (ch != open && ch != close) || escaped(text, ix) {
+            continue;
+        }
         if ch == open {
             depth += 1;
-        } else if ch == close {
+        } else {
             depth -= 1;
             if depth == 0 {
                 return Some(ix);
@@ -337,7 +360,9 @@ fn matching_close(text: &Rope, open_at: usize, open: char, close: char) -> Optio
 
 /// `i(` and `a(`, across lines. Around takes the brackets too. Inside a
 /// pair on lines of their own, the lines between them, as Vim does: `di{`
-/// leaves the braces, `ci{` an empty line between them to type on.
+/// leaves the braces, and `ci{` and Visual mode keep the last line break,
+/// for an empty line between them to type on. Outside any pair, the next
+/// pair on the line, as in Zed.
 fn brackets(
     text: &Rope,
     caret: usize,
@@ -347,7 +372,9 @@ fn brackets(
     times: usize,
     operator: Option<Operator>,
 ) -> Option<Range<usize>> {
-    let mut open_at = enclosing_open(text, caret, open, close)?;
+    let mut open_at = enclosing_open(text, caret, open, close)
+        .filter(|&open_at| matching_close(text, open_at, open, close).is_some())
+        .or_else(|| next_open_on_line(text, caret, open, close))?;
     let mut close_at = matching_close(text, open_at, open, close)?;
     for _ in 1..times {
         if open_at == 0 {
@@ -381,7 +408,7 @@ fn brackets(
                 return Some(start..start);
             }
             start = text.line_start_offset(open_row + 1);
-            end = if operator == Some(Operator::Change) {
+            end = if matches!(operator, Some(Operator::Change) | None) {
                 text.line_end_offset(close_row - 1)
             } else {
                 text.line_start_offset(close_row)
@@ -641,14 +668,24 @@ mod tests {
         assert_eq!(picked("f|(x)", b, false, 1), "f([x])");
         assert_eq!(picked("f(x|)", b, false, 1), "f([x])");
         assert_eq!(picked("no |parens", b, false, 1), "none");
+        // Outside a pair, the next one on the line, as in Zed.
+        assert_eq!(picked("|call(x) y", b, false, 1), "call([x]) y");
+        assert_eq!(picked("|a) (b)", b, false, 1), "none");
+        // Markdown's escaped brackets are text.
+        assert_eq!(picked(r"(a \( b| c)", b, false, 1), r"([a \( b c])");
+        assert_eq!(picked(r"\(a|)", b, false, 1), "none");
         let curly = Object::Brackets('{', '}');
         assert_eq!(
             picked("x {\n  a|\n  b\n}", curly, false, 1),
-            "x {\n[  a\n  b\n]}"
+            "x {\n[  a\n  b]\n}"
         );
         assert_eq!(
             picked_for("x {\n  a|\n}", curly, false, 1, Some(Operator::Change)),
             "x {\n[  a]\n}"
+        );
+        assert_eq!(
+            picked_for("x {\n  a|\n}", curly, false, 1, Some(Operator::Delete)),
+            "x {\n[  a\n]}"
         );
     }
 
