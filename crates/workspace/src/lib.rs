@@ -12,6 +12,7 @@ mod git;
 mod highlighter;
 mod image_viewer;
 mod inline_format;
+mod input_source;
 #[cfg(feature = "diagnostics")]
 mod latency_bench;
 mod list_continuation;
@@ -28,6 +29,7 @@ mod slash_commands;
 mod slash_menu;
 mod theme;
 mod typography;
+mod vim;
 mod word_count;
 mod workspace;
 mod zen;
@@ -54,7 +56,7 @@ pub use workspace::{
     NewFolder, NewTab, NextTab, Open, OpenFolder, OpenRecentFolder, OpenSettings, PreviousTab,
     Quit, RefreshFolder, ResetZoom, Save, SaveAs, ShowEditor, ShowPreview, ShowSplit, SplitLeft,
     SplitRight, SwitchFolder, ToggleBold, ToggleItalic, ToggleLineNumbers, ToggleSidebar,
-    ToggleTheme, ToggleZen, Workspace, ZoomIn, ZoomOut,
+    ToggleTheme, ToggleVimMode, ToggleZen, Workspace, ZoomIn, ZoomOut,
 };
 pub use workspace::{
     Push, ShowChanges, ShowFiles, ShowHistory, ShowOutline, ShowSearch, StageAll, UnstageAll,
@@ -137,6 +139,17 @@ pub fn init(cx: &mut App) {
     theme::install(cx);
     // From File > Open Recent, whatever window is in front.
     cx.on_action(|_: &ClearRecentFolders, cx| recent_folders::clear(cx));
+    // Every window follows the saved setting, as Zed's ToggleVimMode does.
+    cx.on_action(|_: &ToggleVimMode, cx| {
+        settings_file::update(cx, |settings| settings.vim_mode = !settings.vim_mode)
+    });
+    // Quitting from Vim's Normal mode gives back the input method it
+    // switched away from.
+    cx.on_app_quit(|_| {
+        input_source::restore();
+        async {}
+    })
+    .detach();
     markdown_preview::init(cx);
     cx.bind_keys([
         KeyBinding::new("secondary-n", NewFile, Some(KEY_CONTEXT)),
@@ -248,6 +261,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-shift-l", ToggleLineNumbers, Some(KEY_CONTEXT)),
         // Z for Zen. macOS menus cannot show Enter, so not Cmd-Shift-Enter.
         KeyBinding::new("ctrl-secondary-z", ToggleZen, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-secondary-v", ToggleVimMode, Some(KEY_CONTEXT)),
         // Fields and the editor bind Escape themselves and win over this.
         KeyBinding::new("escape", ExitZen, Some(KEY_CONTEXT)),
         // The menu shows the first binding; Cmd-+ also works, as in Safari.
@@ -283,6 +297,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-{", PreviousTab, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-q", Quit, None),
     ]);
+    // After GPUI Kit's, so Normal mode's Enter and Tab win over the
+    // editor's.
+    cx.bind_keys(vim::bindings());
 }
 
 #[cfg(test)]

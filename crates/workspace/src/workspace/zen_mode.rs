@@ -10,7 +10,7 @@ use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, Context, EntityInputHandler as _,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement as _, Pixels, ScrollWheelEvent, StyleRefinement, Styled as _,
-    Window, div, ease_in_out, point, px,
+    Window, div, ease_in_out, point, prelude::FluentBuilder as _, px,
 };
 use markdown_preview::MarkdownPreview;
 
@@ -405,6 +405,7 @@ impl Workspace {
         let band = rem * SHEET_HEADER_REMS;
         let column = self.zen_column_width(window, cx);
         let view = self.zen_view().unwrap_or(ZenView::Editor);
+        let vim = self.tab().editor_pane.read(cx).vim_status();
         let (lift, chrome_hidden) = self
             .zen
             .as_ref()
@@ -470,6 +471,16 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .when_some(
+                        vim.filter(|_| view == ZenView::Editor),
+                        |this, (mode, pending)| {
+                            this.child(
+                                div()
+                                    .mr_2()
+                                    .child(crate::vim::mode_indicator(mode, pending, cx)),
+                            )
+                        },
+                    )
                     .child(view_button(
                         "zen-editor",
                         ZenView::Editor,

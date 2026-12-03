@@ -22,7 +22,7 @@ use markdown_preview::MarkdownPreview;
 use super::{CloseTab, NewTab, Workspace, file_name, home_dir, split_extension};
 use crate::KEY_CONTEXT;
 use crate::document_file::DocumentFile;
-use crate::editor_pane::{EditorPane, PasteHandler};
+use crate::editor_pane::{EditorPane, PasteHandler, VimChanged};
 use crate::slash_commands::SlashMenu;
 use crate::typography::Typography;
 use crate::zen::ZenFocus;
@@ -53,7 +53,7 @@ pub(super) struct DocumentTab {
     /// The text length a change from another app leaves, until its change
     /// event arrives, so the event is not taken for typing.
     pub(super) external_edit: Option<usize>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 impl DocumentTab {
@@ -106,6 +106,8 @@ impl DocumentTab {
                 cx,
             )
         });
+        let vim = crate::settings_file::vim_mode(cx);
+        editor_pane.update(cx, |pane, cx| pane.set_vim(vim, window, cx));
         // A click in the other pane's editor or preview focuses that pane.
         let editor_focus = editor.read(cx).focus_handle(cx);
         let preview_focus = preview.read(cx).focus_handle(cx);
@@ -121,6 +123,8 @@ impl DocumentTab {
             cx.on_blur(&editor_focus, window, |this, _, cx| {
                 this.close_slash_menu(cx)
             }),
+            // The status bar shows the Vim mode.
+            cx.subscribe(&editor_pane, |_, _, _: &VimChanged, cx| cx.notify()),
         ];
         Self {
             id,

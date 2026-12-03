@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::{App, Context, Global, Subscription};
+use gpui_kit::{App, Context, Global, Subscription, Window};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -40,6 +40,9 @@ pub(crate) struct Settings {
     /// `assets` folder beside it. On by default, as the note's folder stays
     /// tidy; off, they go beside the note.
     pub(crate) attachments_in_assets: bool,
+    /// Whether the editor takes Vim keys: Normal and Insert modes. Off by
+    /// default.
+    pub(crate) vim_mode: bool,
 }
 
 impl Default for Settings {
@@ -55,6 +58,7 @@ impl Default for Settings {
             lint_issues: false,
             lint_on_save: false,
             attachments_in_assets: true,
+            vim_mode: false,
         }
     }
 }
@@ -137,6 +141,12 @@ pub(crate) fn attachments_in_assets(cx: &App) -> bool {
         })
 }
 
+/// Whether editors take Vim keys.
+pub(crate) fn vim_mode(cx: &App) -> bool {
+    cx.try_global::<SettingsFile>()
+        .is_some_and(|file| file.settings.vim_mode)
+}
+
 /// The settings new windows start from.
 pub(crate) fn saved(cx: &App) -> Settings {
     cx.try_global::<SettingsFile>()
@@ -151,6 +161,15 @@ pub(crate) fn observe<T: 'static>(
     changed: impl FnMut(&mut T, &mut Context<T>) + 'static,
 ) -> Subscription {
     cx.observe_global::<SettingsFile>(changed)
+}
+
+/// [`observe`], for a change that needs the window.
+pub(crate) fn observe_in<T: 'static>(
+    window: &mut Window,
+    cx: &mut Context<T>,
+    changed: impl FnMut(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> Subscription {
+    cx.observe_global_in::<SettingsFile>(window, changed)
 }
 
 /// Change the settings and save them, if they were loaded.
@@ -230,6 +249,7 @@ mod tests {
             lint_issues: true,
             lint_on_save: true,
             attachments_in_assets: false,
+            vim_mode: true,
         };
         write(&path, &settings).unwrap();
         assert_eq!(read::<Settings>(&path), settings);
@@ -251,6 +271,7 @@ mod tests {
         assert!(settings.attachments_in_assets);
         assert!(!settings.line_numbers);
         assert!(!settings.readable_line_length);
+        assert!(!settings.vim_mode);
         assert_eq!(settings.default_layout, LayoutMode::Split);
         std::fs::write(&path, r#"{"default_layout": "editor"}"#).unwrap();
         let settings: Settings = read(&path);

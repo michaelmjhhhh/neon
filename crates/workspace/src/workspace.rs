@@ -128,6 +128,7 @@ gpui_kit::actions!(
         ShowSplit,
         ShowPreview,
         ToggleTheme,
+        ToggleVimMode,
         ToggleZen,
         ExitZen,
         ZoomIn,
@@ -498,6 +499,14 @@ impl Workspace {
             cx.observe_window_bounds(window, |this, window, cx| {
                 if this.zen.is_some() {
                     this.glide_zen_caret(window, cx);
+                }
+            }),
+            // Vim keys turned on or off, here or in another window.
+            crate::settings_file::observe_in(window, cx, |this, window, cx| {
+                let vim = crate::settings_file::vim_mode(cx);
+                for tab in &this.tabs {
+                    tab.editor_pane
+                        .update(cx, |pane, cx| pane.set_vim(vim, window, cx));
                 }
             }),
             cx.observe_window_activation(window, |this, window, cx| {
@@ -915,6 +924,17 @@ impl Workspace {
         edited: bool,
         cx: &mut Context<Self>,
     ) {
+        // Vim's Normal mode types nothing, so it neither opens the menu,
+        // as `p` pasting a `/` would, nor selects a template's placeholder
+        // the caret moves into.
+        let normal_mode = self
+            .tabs
+            .iter()
+            .any(|tab| tab.editor == *editor && tab.editor_pane.read(cx).in_normal_mode());
+        if normal_mode {
+            self.close_slash_menu(cx);
+            return;
+        }
         let selection = editor.read(cx).selected_range();
         let id = editor.entity_id();
         let placeholder = self.slash_menu.update(cx, |menu, cx| {
@@ -3890,6 +3910,7 @@ impl Workspace {
 
     fn render_sheet_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let position = self.tab().editor.read(cx).cursor_position();
+        let vim = self.tab().editor_pane.read(cx).vim_status();
         let theme = cx.theme();
 
         StatusBar::new()
@@ -3906,6 +3927,12 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_4()
+                    .when_some(
+                        vim.filter(|_| self.layout.shows_editor()),
+                        |this, (mode, pending)| {
+                            this.child(crate::vim::mode_indicator(mode, pending, cx))
+                        },
+                    )
                     .when(self.layout.shows_editor(), |this| {
                         this.child(format!(
                             "Ln {}, Col {}",

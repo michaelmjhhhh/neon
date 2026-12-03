@@ -81,6 +81,7 @@ pub(crate) struct SettingsView {
     lint_issues: bool,
     lint_on_save: bool,
     attachments_in_assets: bool,
+    vim_mode: bool,
     /// The layout new windows open in.
     default_layout: LayoutMode,
     /// The app Finder opens Markdown files in; `None` when Neon can't be it.
@@ -91,7 +92,7 @@ pub(crate) struct SettingsView {
     shortcut_query: Entity<InputState>,
     shortcuts: Vec<shortcuts::Group>,
     focus_handle: FocusHandle,
-    _subscriptions: [Subscription; 1],
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<LineNumbersChanged> for SettingsView {}
@@ -110,6 +111,14 @@ impl SettingsView {
                     cx.notify();
                 }
             }),
+            // Toggle Vim Mode flips the setting while this may be showing.
+            settings_file::observe(cx, |this, cx| {
+                let vim_mode = settings_file::vim_mode(cx);
+                if this.vim_mode != vim_mode {
+                    this.vim_mode = vim_mode;
+                    cx.notify();
+                }
+            }),
         ];
         let saved = settings_file::saved(cx);
         Self {
@@ -121,6 +130,7 @@ impl SettingsView {
             lint_issues: saved.lint_issues,
             lint_on_save: saved.lint_on_save,
             attachments_in_assets: saved.attachments_in_assets,
+            vim_mode: saved.vim_mode,
             default_layout: saved.default_layout,
             // Read when Settings opens: asking macOS on every new window
             // would slow it down for a row that may never be seen.
@@ -144,6 +154,7 @@ impl SettingsView {
             self.lint_issues = saved.lint_issues;
             self.lint_on_save = saved.lint_on_save;
             self.attachments_in_assets = saved.attachments_in_assets;
+            self.vim_mode = saved.vim_mode;
             self.default_layout = saved.default_layout;
             // The user may have picked another app in Finder since.
             self.markdown_handler = default_app::current();
@@ -418,6 +429,26 @@ impl SettingsView {
                     })),
             ),
         );
+        let vim_mode = section(
+            "Vim keys",
+            Some(
+                "Normal mode moves and edits with letter keys; i, a or o switch to \
+                 Insert mode to type, and Esc switches back. The status bar shows \
+                 the mode. ⌃⌘V turns Vim keys on or off.",
+            ),
+            None,
+            switch_row(
+                "Use Vim keys in the editor",
+                Switch::new("vim-mode")
+                    .checked(self.vim_mode)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.vim_mode = *checked;
+                        // Every window follows the saved setting.
+                        settings_file::update(cx, |settings| settings.vim_mode = *checked);
+                        cx.notify();
+                    })),
+            ),
+        );
         let attachments = section(
             "Attachments",
             Some(
@@ -548,6 +579,7 @@ impl SettingsView {
             .child(default_view)
             .child(line_numbers)
             .child(line_length)
+            .child(vim_mode)
             .child(attachments)
             .child(linting)
     }
