@@ -92,7 +92,7 @@ pub(crate) struct SettingsView {
     shortcut_query: Entity<InputState>,
     shortcuts: Vec<shortcuts::Group>,
     focus_handle: FocusHandle,
-    _subscriptions: [Subscription; 1],
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<LineNumbersChanged> for SettingsView {}
@@ -108,6 +108,14 @@ impl SettingsView {
         let subscriptions = [
             cx.subscribe(&shortcut_query, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+            // Toggle Vim Mode flips the setting while this may be showing.
+            settings_file::observe(cx, |this, cx| {
+                let vim_mode = settings_file::vim_mode(cx);
+                if this.vim_mode != vim_mode {
+                    this.vim_mode = vim_mode;
                     cx.notify();
                 }
             }),
@@ -426,7 +434,7 @@ impl SettingsView {
             Some(
                 "Normal mode moves and edits with letter keys; i, a or o switch to \
                  Insert mode to type, and Esc switches back. The status bar shows \
-                 the mode.",
+                 the mode. ⌃⌘V turns Vim keys on or off.",
             ),
             None,
             switch_row(

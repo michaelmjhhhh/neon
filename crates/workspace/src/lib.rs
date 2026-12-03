@@ -56,7 +56,7 @@ pub use workspace::{
     NewFolder, NewTab, NextTab, Open, OpenFolder, OpenRecentFolder, OpenSettings, PreviousTab,
     Quit, RefreshFolder, ResetZoom, Save, SaveAs, ShowEditor, ShowPreview, ShowSplit, SplitLeft,
     SplitRight, SwitchFolder, ToggleBold, ToggleItalic, ToggleLineNumbers, ToggleSidebar,
-    ToggleTheme, ToggleZen, Workspace, ZoomIn, ZoomOut,
+    ToggleTheme, ToggleVimMode, ToggleZen, Workspace, ZoomIn, ZoomOut,
 };
 pub use workspace::{
     Push, ShowChanges, ShowFiles, ShowHistory, ShowOutline, ShowSearch, StageAll, UnstageAll,
@@ -139,6 +139,10 @@ pub fn init(cx: &mut App) {
     theme::install(cx);
     // From File > Open Recent, whatever window is in front.
     cx.on_action(|_: &ClearRecentFolders, cx| recent_folders::clear(cx));
+    // Every window follows the saved setting, as Zed's ToggleVimMode does.
+    cx.on_action(|_: &ToggleVimMode, cx| {
+        settings_file::update(cx, |settings| settings.vim_mode = !settings.vim_mode)
+    });
     markdown_preview::init(cx);
     cx.bind_keys([
         KeyBinding::new("secondary-n", NewFile, Some(KEY_CONTEXT)),
@@ -250,6 +254,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-shift-l", ToggleLineNumbers, Some(KEY_CONTEXT)),
         // Z for Zen. macOS menus cannot show Enter, so not Cmd-Shift-Enter.
         KeyBinding::new("ctrl-secondary-z", ToggleZen, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-secondary-v", ToggleVimMode, Some(KEY_CONTEXT)),
         // Fields and the editor bind Escape themselves and win over this.
         KeyBinding::new("escape", ExitZen, Some(KEY_CONTEXT)),
         // The menu shows the first binding; Cmd-+ also works, as in Safari.

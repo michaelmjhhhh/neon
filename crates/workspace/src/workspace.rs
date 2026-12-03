@@ -128,6 +128,7 @@ gpui_kit::actions!(
         ShowSplit,
         ShowPreview,
         ToggleTheme,
+        ToggleVimMode,
         ToggleZen,
         ExitZen,
         ZoomIn,
