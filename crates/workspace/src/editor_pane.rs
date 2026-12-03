@@ -68,6 +68,7 @@ pub(crate) struct EditorPane {
     /// the mode indicator.
     pending_keys: String,
     _slash_menu_changed: Subscription,
+    _editor_changed: Subscription,
     _pending_input_changed: Subscription,
     _focus_changes: [Subscription; 3],
 }
@@ -89,6 +90,9 @@ impl EditorPane {
     ) -> Self {
         let find_bar = cx.new(|cx| FindBar::new(editor.clone(), window, cx));
         let slash_menu_changed = cx.observe(&slash_menu, |_, _, cx| cx.notify());
+        // Zed's `clip_at_line_ends`: in Normal mode the caret stays on a
+        // character, even after a click past the end of a line.
+        let editor_changed = cx.observe(&editor, |this, _, cx| this.clip_at_line_end(cx));
         let pending_input_changed = cx.observe_pending_input(window, |this, window, cx| {
             let keys = window
                 .pending_input_keystrokes()
@@ -128,6 +132,7 @@ impl EditorPane {
             vim: None,
             pending_keys: String::new(),
             _slash_menu_changed: slash_menu_changed,
+            _editor_changed: editor_changed,
             _pending_input_changed: pending_input_changed,
             _focus_changes: focus_changes,
         }
@@ -225,6 +230,23 @@ impl EditorPane {
             input_source::use_ascii();
         } else {
             input_source::restore();
+        }
+    }
+
+    /// Bring a caret past the end of a line back onto its last character,
+    /// in Normal mode and with nothing selected.
+    fn clip_at_line_end(&mut self, cx: &mut Context<Self>) {
+        if !self.is_normal() {
+            return;
+        }
+        let editor = self.editor.read(cx);
+        let selected = editor.selected_range();
+        if !selected.is_empty() {
+            return;
+        }
+        let clipped = motion::clamp(editor.text(), selected.start);
+        if clipped != selected.start {
+            self.move_caret(clipped, cx);
         }
     }
 
@@ -663,7 +685,8 @@ impl Render for EditorPane {
             .map(|vim| BlockCaret {
                 font: typography.editor_font(cx),
                 size: window.rem_size() * (size / 16.),
-                color: cx.theme().caret.opacity(0.4),
+                color: cx.theme().caret,
+                text_color: cx.theme().background,
                 underline: vim.operator.is_some(),
             });
         let on_paste = self.on_paste.clone();
@@ -752,12 +775,15 @@ impl Render for EditorPane {
     }
 }
 
-/// Normal mode's caret: a block over the character it is on, over the
+/// Normal mode's caret, as Zed draws it: a solid block with the character
+/// it is on drawn over it in the background color, covering the editor's
+/// thin caret beneath it,
 /// editor's thin caret.
 struct BlockCaret {
     font: SharedString,
     size: Pixels,
     color: gpui_kit::Hsla,
+    text_color: gpui_kit::Hsla,
     /// A bar under the character instead.
     underline: bool,
 }
@@ -786,34 +812,52 @@ impl BlockCaret {
         // The character's width, or a space's on an empty line or where
         // the next character wraps to the next row.
         let on_character = next > offset && text.char(offset) != '\n';
+        let shape = |text: SharedString, window: &mut Window| {
+            let run = TextRun {
+                len: text.len(),
+                font: gpui_kit::font(self.font.clone()),
+                color: self.text_color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            window
+                .text_system()
+                .shape_line(text, self.size, &[run], None)
+        };
         let width = on_character
             .then(|| caret_at(next, window, cx))
             .flatten()
             .filter(|end| end.origin.y == start.origin.y && end.origin.x > start.origin.x)
             .map(|end| end.origin.x - start.origin.x)
-            .unwrap_or_else(|| {
-                let run = TextRun {
-                    len: 1,
-                    font: gpui_kit::font(self.font.clone()),
-                    color: gpui_kit::black(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                window
-                    .text_system()
-                    .shape_line(" ".into(), self.size, &[run], None)
-                    .width
-            });
+            .unwrap_or_else(|| shape(" ".into(), window).width);
         let height = start.size.height;
-        let bounds = if self.underline {
+        if self.underline {
             let thickness = gpui_kit::px(2.);
             let origin = point(start.origin.x, start.origin.y + height - thickness);
-            Bounds::new(origin, size(width, thickness))
-        } else {
-            Bounds::new(start.origin, size(width, height))
-        };
-        window.paint_quad(fill(bounds, self.color));
+            window.paint_quad(fill(
+                Bounds::new(origin, size(width, thickness)),
+                self.color,
+            ));
+            return;
+        }
+        window.paint_quad(fill(
+            Bounds::new(start.origin, size(width, height)),
+            self.color,
+        ));
+        // Past the last character, as in an empty note, there is none.
+        let ch = on_character.then(|| text.char(offset));
+        if let Some(ch) = ch.filter(|ch| !ch.is_whitespace()) {
+            let glyph = shape(ch.to_string().into(), window);
+            let _ = glyph.paint(
+                start.origin,
+                height,
+                gpui_kit::TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        }
     }
 }
 
