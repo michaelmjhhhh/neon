@@ -143,6 +143,13 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &ToggleVimMode, cx| {
         settings_file::update(cx, |settings| settings.vim_mode = !settings.vim_mode)
     });
+    // Quitting from Vim's Normal mode gives back the input method it
+    // switched away from.
+    cx.on_app_quit(|_| {
+        input_source::restore();
+        async {}
+    })
+    .detach();
     markdown_preview::init(cx);
     cx.bind_keys([
         KeyBinding::new("secondary-n", NewFile, Some(KEY_CONTEXT)),

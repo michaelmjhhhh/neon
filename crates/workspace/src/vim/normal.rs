@@ -8,17 +8,19 @@ use gpui_kit::component::input::{Rope, RopeExt as _};
 
 use super::Operator;
 use super::motion::{
-    Target, clamp, ends_with_newline, first_non_blank, indent, last_row, next_char, prev_char, row,
+    Goal, Target, at_goal, clamp, column, first_non_blank, indent, last_row, next_char, prev_char,
+    row,
 };
+use crate::list_continuation;
 
 /// What a command does: replace `edit.0` with `edit.1`, put the caret at
-/// `cursor` in the changed text, put `yank` on the clipboard (with whether
-/// it is whole lines), and switch to Insert mode with `insert`.
+/// `cursor` in the changed text, put `yank` on the clipboard (whole lines
+/// end in a newline), and switch to Insert mode with `insert`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Outcome {
     pub(crate) edit: Option<(Range<usize>, String)>,
     pub(crate) cursor: usize,
-    pub(crate) yank: Option<(String, bool)>,
+    pub(crate) yank: Option<String>,
     pub(crate) insert: bool,
 }
 
@@ -41,14 +43,15 @@ pub(crate) fn operate(text: &Rope, caret: usize, target: Target, operator: Opera
     match target {
         Target::Lines(rows) => {
             let (first, last) = (*rows.start(), *rows.end());
-            let yank = Some((lines_text(text, first, last), true));
+            let yank = Some(lines_text(text, first, last));
             match operator {
                 Operator::Yank => Outcome {
-                    // `yk` goes up to the first line; `yj` stays.
+                    // `yk` goes up to the first line, keeping the column;
+                    // `yj` stays.
                     cursor: if row(text, caret) == first {
                         caret
                     } else {
-                        first_non_blank(text, first)
+                        at_goal(text, first, Goal::Column(column(text, caret)))
                     },
                     yank,
                     ..Outcome::default()
@@ -77,7 +80,7 @@ pub(crate) fn operate(text: &Rope, caret: usize, target: Target, operator: Opera
             }
         }
         Target::Chars(range) => {
-            let yank = (!range.is_empty()).then(|| (text.slice(range.clone()).to_string(), false));
+            let yank = (!range.is_empty()).then(|| text.slice(range.clone()).to_string());
             match operator {
                 Operator::Yank => Outcome {
                     cursor: range.start,
@@ -116,12 +119,6 @@ fn delete_lines_range(text: &Rope, first: usize, last: usize) -> (Range<usize>, 
             text.line_start_offset(first)..text.line_start_offset(last + 1),
             first,
         )
-    } else if ends_with_newline(text) {
-        // The line above keeps its newline, which now ends the text.
-        (
-            text.line_start_offset(first)..text.len(),
-            first.saturating_sub(1),
-        )
     } else if first > 0 {
         // The last lines, with the newline that ended the line above.
         (text.line_end_offset(first - 1)..text.len(), first - 1)
@@ -131,19 +128,20 @@ fn delete_lines_range(text: &Rope, first: usize, last: usize) -> (Range<usize>, 
 }
 
 /// `p` and `P`: paste `times` copies after or before the caret's
-/// character, or below or above its line for whole lines.
+/// character. As in Zed, text that ends in a newline is whole lines, which
+/// go below or above the caret's line.
 pub(crate) fn paste(
     text: &Rope,
     caret: usize,
     content: &str,
-    linewise: bool,
     before: bool,
     times: usize,
 ) -> Option<Outcome> {
     if content.is_empty() {
         return None;
     }
-    let content = content.repeat(times);
+    let content = content.replace("\r\n", "\n").repeat(times);
+    let linewise = content.ends_with('\n');
     let caret_row = row(text, caret);
     let (at, insert, cursor) = if linewise {
         let lines = content.strip_suffix('\n').unwrap_or(&content);
@@ -168,8 +166,12 @@ pub(crate) fn paste(
         } else {
             insert_after(text, caret)
         };
-        let changed = apply(text, at..at, &content);
-        let cursor = prev_char(&changed, at + content.len());
+        // On the last character pasted, or the first of several lines.
+        let cursor = if content.contains('\n') {
+            at
+        } else {
+            prev_char(&apply(text, at..at, &content), at + content.len())
+        };
         (at, content, cursor)
     };
     Some(Outcome {
@@ -209,6 +211,19 @@ pub(crate) fn insert_end_of_line(text: &Rope, caret: usize) -> usize {
 /// with the caret on it.
 pub(crate) fn insert_line(text: &Rope, caret: usize, above: bool) -> Outcome {
     let row = row(text, caret);
+    // Below a list item, the next item starts, as Enter at its end does.
+    let line_end = text.line_end_offset(row);
+    if !above
+        && let Some((range, insert)) = list_continuation::on_enter(text, line_end)
+        && range.is_empty()
+    {
+        return Outcome {
+            cursor: range.start + insert.len(),
+            edit: Some((range, insert)),
+            insert: true,
+            ..Outcome::default()
+        };
+    }
     let indent = indent(text, row);
     let (at, insert, cursor) = if above {
         let at = text.line_start_offset(row);
@@ -248,7 +263,7 @@ mod tests {
         operator: Operator,
         motion: Motion,
         times: Option<usize>,
-    ) -> (String, Option<(String, bool)>, bool) {
+    ) -> (String, Option<String>, bool) {
         let (text, caret) = at(marked);
         let Some(target) = motion.range(&text, caret, None, times, operator) else {
             return (marked.to_string(), None, false);
@@ -265,8 +280,8 @@ mod tests {
         mark(&changed, outcome.cursor)
     }
 
-    fn yanked(text: &str, linewise: bool) -> Option<(String, bool)> {
-        Some((text.to_string(), linewise))
+    fn yanked(text: &str) -> Option<String> {
+        Some(text.to_string())
     }
 
     const W: Motion = Motion::NextWordStart {
@@ -282,22 +297,22 @@ mod tests {
         assert_eq!(x("x\n|\ny", None), "x\n|\ny");
         assert_eq!(x("|中文", None), "|文");
         let capital_x = op("ab|c", Operator::Delete, Motion::Left, Some(5));
-        assert_eq!(capital_x, ("|c".into(), yanked("ab", false), false));
+        assert_eq!(capital_x, ("|c".into(), yanked("ab"), false));
     }
 
     #[test]
     fn dd_deletes_whole_lines() {
         let dd = |marked, times| {
             let (text, yank, _) = op(marked, Operator::Delete, Motion::CurrentLine, times);
-            (text, yank.unwrap().0)
+            (text, yank.unwrap())
         };
         assert_eq!(dd("a\nb|b\n  c", None), ("a\n  |c".into(), "bb\n".into()));
         assert_eq!(dd("a\nb\nc|c", None), ("a\n|b".into(), "cc\n".into()));
         assert_eq!(dd("a|a\nb\nc", Some(2)), ("|c".into(), "aa\nb\n".into()));
         assert_eq!(dd("a\nb|b", Some(9)), ("|a".into(), "bb\n".into()));
         assert_eq!(dd("o|nly", None), ("|".into(), "only\n".into()));
-        // A final newline stays, as the line above now ends the text.
-        assert_eq!(dd("a\n\nl|ast\n", None), ("a\n|\n".into(), "last\n".into()));
+        // The empty line after a final newline is a line, as in Zed.
+        assert_eq!(dd("a\n\nl|ast\n", None), ("a\n\n|".into(), "last\n".into()));
         assert_eq!(dd("o|nly\n", None), ("|".into(), "only\n".into()));
     }
 
@@ -310,23 +325,24 @@ mod tests {
         assert_eq!(d("ab|c", Motion::StartOfLine), "|c");
         assert_eq!(d("a\nb|b\nc\nd", Motion::Down), "a\n|d");
         assert_eq!(d("a\nb|b\nc", Motion::EndOfDocument), "|a");
+        // The last word: to the end of the text, or of its line.
+        assert_eq!(d("foo |bar", W), "foo| ");
+        assert_eq!(d("foo |bar\nbaz", W), "foo| \nbaz");
+        assert_eq!(d("foo |bar\n", W), "foo| \n");
     }
 
     #[test]
     fn c_changes_and_types() {
         let c = |marked, motion| op(marked, Operator::Change, motion, None);
-        assert_eq!(
-            c("|foo bar", W),
-            ("| bar".into(), yanked("foo", false), true)
-        );
+        assert_eq!(c("|foo bar", W), ("| bar".into(), yanked("foo"), true));
         assert_eq!(
             c("a|bc", Motion::EndOfLine),
-            ("a|".into(), yanked("bc", false), true)
+            ("a|".into(), yanked("bc"), true)
         );
         // `cc` keeps the indent.
         assert_eq!(
             c("x\n  a|b\ny", Motion::CurrentLine),
-            ("x\n  |\ny".into(), yanked("  ab\n", true), true)
+            ("x\n  |\ny".into(), yanked("  ab\n"), true)
         );
         // `cl` on an empty line just types.
         assert_eq!(c("x\n|\ny", Motion::Right), ("x\n|\ny".into(), None, true));
@@ -337,7 +353,7 @@ mod tests {
         let y = |marked, motion| op(marked, Operator::Yank, motion, None);
         assert_eq!(
             y("a\nb|b\nc", Motion::CurrentLine),
-            ("a\nb|b\nc".into(), yanked("bb\n", true), false)
+            ("a\nb|b\nc".into(), yanked("bb\n"), false)
         );
         assert_eq!(
             y(
@@ -346,51 +362,72 @@ mod tests {
                     ignore_punctuation: false
                 }
             ),
-            ("foo |bar".into(), yanked("b", false), false)
+            ("foo |bar".into(), yanked("b"), false)
         );
         assert_eq!(
             y("  a\nb|b", Motion::Up),
-            ("  |a\nbb".into(), yanked("  a\nbb\n", true), false)
+            (" | a\nbb".into(), yanked("  a\nbb\n"), false)
         );
     }
 
     #[test]
     fn p_pastes_characters_after_and_capital_p_before() {
         let (text, caret) = at("a|bc");
-        let p = |content, linewise, before, times| {
-            show(
-                &text,
-                &paste(&text, caret, content, linewise, before, times).unwrap(),
-            )
+        let p = |content, before, times| {
+            show(&text, &paste(&text, caret, content, before, times).unwrap())
         };
-        assert_eq!(p("XY", false, false, 1), "abX|Yc");
-        assert_eq!(p("XY", false, true, 1), "aX|Ybc");
-        assert_eq!(p("-", false, false, 3), "ab--|-c");
+        assert_eq!(p("XY", false, 1), "abX|Yc");
+        assert_eq!(p("XY", true, 1), "aX|Ybc");
+        assert_eq!(p("-", false, 3), "ab--|-c");
         let (text, caret) = at("x\n|\ny");
         assert_eq!(
-            show(&text, &paste(&text, caret, "Z", false, false, 1).unwrap()),
+            show(&text, &paste(&text, caret, "Z", false, 1).unwrap()),
             "x\n|Z\ny"
         );
-        assert!(paste(&text, caret, "", false, false, 1).is_none());
+        assert!(paste(&text, caret, "", false, 1).is_none());
     }
 
     #[test]
     fn p_pastes_lines_below_and_capital_p_above() {
         let p = |marked, before| {
             let (text, caret) = at(marked);
-            show(
-                &text,
-                &paste(&text, caret, "  new\n", true, before, 1).unwrap(),
-            )
+            show(&text, &paste(&text, caret, "  new\n", before, 1).unwrap())
         };
         assert_eq!(p("a|a\nb", false), "aa\n  |new\nb");
         assert_eq!(p("a\nb|b", false), "a\nbb\n  |new");
         assert_eq!(p("a\nb|b", true), "a\n  |new\nbb");
         let (text, caret) = at("|a");
         assert_eq!(
-            show(&text, &paste(&text, caret, "x\n", true, false, 2).unwrap()),
+            show(&text, &paste(&text, caret, "x\n", false, 2).unwrap()),
             "a\n|x\nx"
         );
+    }
+
+    #[test]
+    fn paste_follows_zed_for_lines_and_line_endings() {
+        let p = |marked, content, before| {
+            let (text, caret) = at(marked);
+            show(&text, &paste(&text, caret, content, before, 1).unwrap())
+        };
+        // Several lines of characters: the caret goes to the first one.
+        assert_eq!(p("a|bc", "X\nY", false), "ab|X\nYc");
+        assert_eq!(p("a|bc", "X\nY", true), "a|X\nYbc");
+        // Text from another app that ends in a newline pastes as lines.
+        assert_eq!(p("a|a\nb", "new\r\n", false), "aa\n|new\nb");
+    }
+
+    #[test]
+    fn o_below_a_list_item_starts_the_next_item() {
+        let o = |marked, above| {
+            let (text, caret) = at(marked);
+            show(&text, &insert_line(&text, caret, above))
+        };
+        assert_eq!(o("- a|b\nc", false), "- ab\n- |\nc");
+        assert_eq!(o("1. a|b", false), "1. ab\n2. |");
+        assert_eq!(o("- [x] d|one", false), "- [x] done\n- [ ] |");
+        // An empty item, or above one, opens a plain line.
+        assert_eq!(o("-| ", false), "- \n|");
+        assert_eq!(o("- a|b", true), "|\n- ab");
     }
 
     #[test]

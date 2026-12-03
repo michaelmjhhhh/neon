@@ -131,13 +131,14 @@ impl Motion {
                 let to = (row + n - 1).min(last);
                 return Some((at_goal(text, to, Goal::EndOfLine), Some(Goal::EndOfLine)));
             }
+            // As in Zed, the caret keeps its column.
             Motion::StartOfDocument | Motion::EndOfDocument => {
                 let to = match times {
                     Some(line) => line.saturating_sub(1).min(last),
                     None if self == Motion::EndOfDocument => last,
                     None => 0,
                 };
-                first_non_blank(text, to)
+                at_goal(text, to, Goal::Column(column(text, offset)))
             }
             Motion::NextLineStart | Motion::PreviousLineStart => {
                 let to = if self == Motion::NextLineStart {
@@ -186,6 +187,10 @@ impl Motion {
             // An operator reaches past the line's last character, so `x`
             // deletes it.
             Motion::Right | Motion::WrappingRight => right_to_line_end(text, caret, n),
+            // Past the last word, `dw` takes the rest of the text.
+            Motion::NextWordStart { ignore_punctuation } => {
+                next_word_start_or_end(text, caret, n, ignore_punctuation)
+            }
             _ => self.move_point(text, caret, goal, times)?.0,
         };
         let (start, mut end) = (caret.min(target), caret.max(target));
@@ -223,19 +228,9 @@ pub(crate) fn row(text: &Rope, offset: usize) -> usize {
     text.offset_to_point(offset).row
 }
 
-/// The last line, not counting the empty one after a final newline, as
-/// Vim does not.
+/// The last line. As in Zed, the empty line after a final newline is one.
 pub(crate) fn last_row(text: &Rope) -> usize {
-    let rows = text.lines_len().saturating_sub(1);
-    if rows > 0 && ends_with_newline(text) {
-        rows - 1
-    } else {
-        rows
-    }
-}
-
-pub(crate) fn ends_with_newline(text: &Rope) -> bool {
-    text.len() > 0 && text.char(prev_char(text, text.len())) == '\n'
+    text.lines_len().saturating_sub(1)
 }
 
 /// The offset of the character after the one at `offset`.
@@ -264,6 +259,11 @@ pub(crate) fn clamp(text: &Rope, offset: usize) -> usize {
     } else {
         offset
     }
+}
+
+/// The text's last character, where moves that run off its end stop.
+fn end_of_text(text: &Rope) -> usize {
+    clamp(text, text.len())
 }
 
 /// One past the character at `offset`, for an inclusive motion, without
@@ -295,7 +295,7 @@ pub(crate) fn first_non_blank(text: &Rope, row: usize) -> usize {
 }
 
 /// The caret's column in characters.
-fn column(text: &Rope, offset: usize) -> usize {
+pub(crate) fn column(text: &Rope, offset: usize) -> usize {
     let start = text.line_start_offset(row(text, offset));
     text.slice(start..offset).chars().count()
 }
@@ -417,9 +417,28 @@ pub(crate) fn next_word_start(
     times: usize,
     ignore_punctuation: bool,
 ) -> usize {
+    let start = next_word_start_or_end(text, offset, times, ignore_punctuation);
+    if start == text.len() {
+        end_of_text(text)
+    } else {
+        start
+    }
+}
+
+/// The start of the `times`th next word, or the end of the text when the
+/// words run out first, which an operator takes in whole.
+fn next_word_start_or_end(
+    text: &Rope,
+    offset: usize,
+    times: usize,
+    ignore_punctuation: bool,
+) -> usize {
     let mut offset = offset;
     for _ in 0..times {
         offset = next_word_start_once(text, offset, ignore_punctuation);
+        if offset == text.len() {
+            break;
+        }
     }
     offset
 }
@@ -427,7 +446,7 @@ pub(crate) fn next_word_start(
 fn next_word_start_once(text: &Rope, offset: usize, ignore_punctuation: bool) -> usize {
     let mut chars = text.char_indices_at(offset);
     let Some((_, first)) = chars.next() else {
-        return clamp(text, offset);
+        return text.len();
     };
     let first_class = char_class(first, ignore_punctuation);
     let mut in_word = first_class != CharClass::Blank;
@@ -451,7 +470,7 @@ fn next_word_start_once(text: &Rope, offset: usize, ignore_punctuation: bool) ->
             return ix;
         }
     }
-    clamp(text, text.len())
+    text.len()
 }
 
 /// `e`: the end of the next word. Without `always_advance`, as for `cw`,
@@ -494,7 +513,7 @@ fn next_word_end_once(text: &Rope, offset: usize, ignore_punctuation: bool) -> u
         }
     }
     let Some((mut end, word_class)) = word else {
-        return clamp(text, text.len());
+        return end_of_text(text);
     };
     for (ix, ch) in chars {
         if char_class(ch, ignore_punctuation) != word_class {
@@ -611,7 +630,7 @@ mod tests {
         assert_eq!(moved("文|字\nabc", Motion::Down, None), "文字\na|bc");
         // Nowhere to go.
         assert_eq!(moved("ab\nc|d", Motion::Down, None), "ab\nc|d");
-        assert_eq!(moved("ab\nc|d\n", Motion::Down, None), "ab\nc|d\n");
+        assert_eq!(moved("ab\nc|d\n", Motion::Down, None), "ab\ncd\n|");
     }
 
     #[test]
@@ -659,7 +678,7 @@ mod tests {
     }
 
     #[test]
-    fn gg_and_g_go_to_lines() {
+    fn gg_and_g_go_to_lines_keeping_the_column() {
         assert_eq!(
             moved("|a\n  b\nc", Motion::EndOfDocument, None),
             "a\n  b\n|c"
@@ -670,13 +689,22 @@ mod tests {
         );
         assert_eq!(
             moved("|a\n  b\nc", Motion::StartOfDocument, Some(2)),
-            "a\n  |b\nc"
+            "a\n|  b\nc"
+        );
+        assert_eq!(
+            moved("ab|c\nd\nxyz", Motion::EndOfDocument, None),
+            "abc\nd\nxy|z"
+        );
+        assert_eq!(
+            moved("ab|c\nd\nxyz", Motion::StartOfDocument, Some(2)),
+            "abc\n|d\nxyz"
         );
         assert_eq!(
             moved("|a\n  b\nc", Motion::EndOfDocument, Some(99)),
             "a\n  b\n|c"
         );
-        assert_eq!(moved("|a\nb\n", Motion::EndOfDocument, None), "a\n|b\n");
+        // The empty line after a final newline is the last line, as in Zed.
+        assert_eq!(moved("|a\nb\n", Motion::EndOfDocument, None), "a\nb\n|");
     }
 
     #[test]
@@ -689,6 +717,7 @@ mod tests {
         assert_eq!(moved("|foo\n\nbar", w, None), "foo\n|\nbar");
         assert_eq!(moved("foo\n|\nbar", w, None), "foo\n\n|bar");
         assert_eq!(moved("foo |bar", w, None), "foo ba|r");
+        assert_eq!(moved("foo |bar\n", w, None), "foo bar\n|");
         assert_eq!(moved("|中文 abc", w, None), "中文 |abc");
         assert_eq!(moved("|a b c d", w, Some(3)), "a b c |d");
         assert_eq!(moved("|foo.bar baz", word(true)[0], None), "foo.bar |baz");

@@ -15,10 +15,9 @@ pub(crate) mod normal;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    App, ClipboardEntry, ClipboardItem, FontWeight, IntoElement, KeyBinding, Keystroke,
+    App, ClipboardItem, FontWeight, IntoElement, KeyBinding, KeyContext, Keystroke,
     ParentElement as _, SharedString, Styled as _, div, prelude::FluentBuilder as _, px,
 };
-use serde::{Deserialize, Serialize};
 
 use motion::Goal;
 
@@ -256,14 +255,21 @@ impl Vim {
     }
 
     /// The pane's key context, which decides which bindings are live.
-    pub(crate) fn key_context(&self) -> String {
-        let mut context = String::from("Vim");
+    /// Built on each render, so it is assembled directly rather than
+    /// parsed from text.
+    pub(crate) fn key_context(&self) -> KeyContext {
+        let mut context = KeyContext::default();
+        context.add("Vim");
         match (self.mode, self.operator) {
-            (Mode::Insert, _) => context.push_str(" vim_mode=insert"),
-            (Mode::Normal, None) => context.push_str(" VimControl vim_mode=normal"),
+            (Mode::Insert, _) => context.set("vim_mode", "insert"),
+            (Mode::Normal, None) => {
+                context.add("VimControl");
+                context.set("vim_mode", "normal");
+            }
             (Mode::Normal, Some(operator)) => {
-                context.push_str(" VimControl vim_mode=operator vim_operator=");
-                context.push_str(operator.id());
+                context.add("VimControl");
+                context.set("vim_mode", "operator");
+                context.set("vim_operator", operator.id());
             }
         }
         let counting = match self.operator {
@@ -271,7 +277,7 @@ impl Vim {
             Some(_) => self.post_count.is_some(),
         };
         if counting {
-            context.push_str(" VimCount");
+            context.add("VimCount");
         }
         context
     }
@@ -381,41 +387,22 @@ pub(crate) fn mode_indicator(mode: Mode, pending: SharedString, cx: &App) -> imp
         })
 }
 
-/// What the clipboard entry says about its text, as Zed's
-/// `ClipboardSelection` does: whole lines paste as lines.
-#[derive(Serialize, Deserialize)]
-struct ClipboardMetadata {
-    is_entire_line: bool,
-}
-
 /// Put `text` on the clipboard, as Zed does with `use_system_clipboard`
-/// set to `always`, its default: every yank, delete and change.
-pub(crate) fn write_register(text: String, linewise: bool, cx: &mut App) {
-    cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(
-        text,
-        ClipboardMetadata {
-            is_entire_line: linewise,
-        },
-    ));
+/// set to `always`, its default: every yank, delete and change. Whole
+/// lines end in a newline, which is how `p` knows them, as in Zed.
+pub(crate) fn write_register(text: String, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
 }
 
-/// The clipboard's text, and whether it is whole lines from `yy` or `dd`.
-pub(crate) fn read_register(cx: &App) -> Option<(String, bool)> {
-    let item = cx.read_from_clipboard()?;
-    let text = item.text()?;
-    let linewise = item.entries().iter().any(|entry| match entry {
-        ClipboardEntry::String(string) => string
-            .metadata_json::<ClipboardMetadata>()
-            .is_some_and(|metadata| metadata.is_entire_line),
-        _ => false,
-    });
-    Some((text, linewise))
+/// The clipboard's text, from Vim or any other app.
+pub(crate) fn read_register(cx: &App) -> Option<String> {
+    cx.read_from_clipboard()?.text()
 }
 
 #[cfg(test)]
 pub(crate) mod test {
+    use gpui_kit::KeyBindingContextPredicate;
     use gpui_kit::component::input::Rope;
-    use gpui_kit::{KeyBindingContextPredicate, KeyContext};
 
     use super::*;
 
@@ -432,12 +419,10 @@ pub(crate) mod test {
         text
     }
 
-    fn depth(predicate: &str, context: &str) -> Option<usize> {
+    fn depth(predicate: &str, context: &KeyContext) -> Option<usize> {
         let predicate = KeyBindingContextPredicate::parse(predicate).unwrap();
-        let stack: Vec<KeyContext> = ["Workspace", context, "Input"]
-            .iter()
-            .map(|name| KeyContext::parse(name).unwrap())
-            .collect();
+        let parse = |name| KeyContext::parse(name).unwrap();
+        let stack = [parse("Workspace"), context.clone(), parse("Input")];
         predicate.depth_of(&stack)
     }
 
@@ -468,7 +453,10 @@ pub(crate) mod test {
         assert_eq!(depth(CONTROL, &insert), None);
         assert_eq!(depth(INSERT, &insert), Some(3));
         // The find bar's field is not the editor.
-        assert_eq!(depth(INSERT, "Workspace"), None);
+        assert_eq!(
+            depth(INSERT, &KeyContext::parse("Workspace").unwrap()),
+            None
+        );
     }
 
     #[test]

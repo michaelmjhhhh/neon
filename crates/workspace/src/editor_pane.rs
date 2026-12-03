@@ -64,6 +64,9 @@ pub(crate) struct EditorPane {
     align_caret: Rc<Cell<bool>>,
     /// Vim keys, while they are on in Settings; see [`crate::vim`].
     vim: Option<Vim>,
+    /// The mode indicator's state last sent to the window, so moves that
+    /// leave it alone do not redraw the status bar.
+    shown_status: Option<(Mode, SharedString)>,
     /// Keys typed toward a binding of several, such as the `g` of `gg`, for
     /// the mode indicator.
     pending_keys: String,
@@ -93,26 +96,44 @@ impl EditorPane {
         // Zed's `clip_at_line_ends`: in Normal mode the caret stays on a
         // character, even after a click past the end of a line.
         let editor_changed = cx.observe(&editor, |this, _, cx| this.clip_at_line_end(cx));
+        // Keys typed toward a binding of several, for the mode indicator.
+        // Each tab's pane hears every key in the window; only the one with
+        // the keys shows them.
         let pending_input_changed = cx.observe_pending_input(window, |this, window, cx| {
-            let keys = window
-                .pending_input_keystrokes()
-                .map(vim::keystrokes_text)
-                .unwrap_or_default();
+            if this.vim.is_none() {
+                return;
+            }
+            let keys = if this.has_keys(window, cx) {
+                window
+                    .pending_input_keystrokes()
+                    .map(vim::keystrokes_text)
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
             if this.pending_keys != keys {
                 this.pending_keys = keys;
-                if this.vim.is_some() {
-                    this.vim_changed(cx);
-                }
+                this.vim_changed(cx);
             }
         });
         // Normal mode types on an English keyboard while the editor has the
         // keys, and gives the user's input method back when it does not.
+        // Only the pane with the keys switches, so another tab's pane cannot
+        // undo it.
         let focus = editor.read(cx).focus_handle(cx);
         let focus_changes = [
-            cx.on_focus_in(&focus, window, |this, _, _| this.sync_input_source(true)),
-            cx.on_blur(&focus, window, |this, _, _| this.sync_input_source(false)),
-            cx.observe_window_activation(window, move |this, window, _| {
-                this.sync_input_source(window.is_window_active() && focus.is_focused(window));
+            cx.on_focus_in(&focus, window, |this, window, cx| {
+                this.sync_input_source(window, cx)
+            }),
+            cx.on_blur(&focus, window, |this, _, cx| {
+                // As in Zed, an operator does not wait across a focus change.
+                this.clear_operators(cx);
+                input_source::restore();
+            }),
+            cx.observe_window_activation(window, move |this, window, cx| {
+                if focus.is_focused(window) {
+                    this.sync_input_source(window, cx);
+                }
             }),
         ];
         Self {
@@ -130,6 +151,7 @@ impl EditorPane {
             synced: Rc::default(),
             align_caret: Rc::default(),
             vim: None,
+            shown_status: None,
             pending_keys: String::new(),
             _slash_menu_changed: slash_menu_changed,
             _editor_changed: editor_changed,
@@ -200,9 +222,21 @@ impl EditorPane {
             return;
         }
         self.vim = on.then(Vim::new);
-        let focused = self.editor.read(cx).focus_handle(cx).is_focused(window);
-        self.sync_input_source(focused && window.is_window_active());
+        if self.has_keys(window, cx) {
+            self.sync_input_source(window, cx);
+        }
         self.vim_changed(cx);
+    }
+
+    /// Whether this pane's editor takes the keys: focused, in the window in
+    /// front.
+    fn has_keys(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        window.is_window_active() && self.editor.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    /// Whether the editor is in Vim's Normal mode, where keys do not type.
+    pub(crate) fn in_normal_mode(&self) -> bool {
+        self.is_normal()
     }
 
     /// The Vim mode and the keys typed toward a command, while Vim keys are
@@ -213,20 +247,22 @@ impl EditorPane {
         Some((vim.mode, pending.into()))
     }
 
+    /// Redraw the pane, whose key context and caret follow the Vim state,
+    /// and the status bar, once the mode indicator would change. A plain
+    /// `j` changes neither.
     fn vim_changed(&mut self, cx: &mut Context<Self>) {
-        cx.emit(VimChanged);
-        cx.notify();
+        let status = self.vim_status();
+        if self.shown_status != status {
+            self.shown_status = status;
+            cx.emit(VimChanged);
+            cx.notify();
+        }
     }
 
     /// An English keyboard while Normal mode has the keys, else the input
     /// method the user had.
-    fn sync_input_source(&self, has_keys: bool) {
-        if has_keys
-            && self
-                .vim
-                .as_ref()
-                .is_some_and(|vim| vim.mode == Mode::Normal)
-        {
+    fn sync_input_source(&self, window: &Window, cx: &gpui_kit::App) {
+        if self.is_normal() && self.has_keys(window, cx) {
             input_source::use_ascii();
         } else {
             input_source::restore();
@@ -265,8 +301,9 @@ impl EditorPane {
         vim.set_goal(0, None);
         if vim.mode != mode {
             vim.mode = mode;
-            let focused = self.editor.read(cx).focus_handle(cx).is_focused(window);
-            self.sync_input_source(focused);
+            if self.has_keys(window, cx) {
+                self.sync_input_source(window, cx);
+            }
         }
         self.vim_changed(cx);
     }
@@ -393,11 +430,13 @@ impl EditorPane {
     }
 
     fn apply_outcome(&mut self, outcome: Outcome, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((text, linewise)) = outcome.yank {
-            vim::write_register(text, linewise, cx);
+        if let Some(text) = outcome.yank {
+            vim::write_register(text, cx);
         }
         self.editor.update(cx, |editor, cx| {
-            if let Some((range, text)) = outcome.edit {
+            if let Some((range, text)) = outcome.edit
+                && !(range.is_empty() && text.is_empty())
+            {
                 editor.set_selected_range(range, cx);
                 editor.replace(text, window, cx);
             }
@@ -437,12 +476,9 @@ impl EditorPane {
     fn paste(&mut self, before: bool, window: &mut Window, cx: &mut Context<Self>) {
         let times = self.vim.as_mut().and_then(Vim::take_count).unwrap_or(1);
         let (text, caret) = self.caret(cx);
-        let outcome =
-            vim::read_register(cx)
-                .filter(|_| !self.readonly)
-                .and_then(|(content, linewise)| {
-                    normal::paste(&text, caret, &content, linewise, before, times)
-                });
+        let outcome = vim::read_register(cx)
+            .filter(|_| !self.readonly)
+            .and_then(|content| normal::paste(&text, caret, &content, before, times));
         if let Some(outcome) = outcome {
             self.apply_outcome(outcome, window, cx);
         }
@@ -702,7 +738,7 @@ impl Render for EditorPane {
             .size_full()
             .relative()
             .when_some(self.vim.as_ref().map(Vim::key_context), |this, context| {
-                this.key_context(context.as_str())
+                this.key_context(context)
             })
             // From the editor or the find bar itself.
             .on_action(cx.listener(|this, _: &Search, window, cx| {
@@ -776,9 +812,8 @@ impl Render for EditorPane {
 }
 
 /// Normal mode's caret, as Zed draws it: a solid block with the character
-/// it is on drawn over it in the background color, covering the editor's
-/// thin caret beneath it,
-/// editor's thin caret.
+/// it is on drawn over it in the background color. The block covers the
+/// editor's own thin caret, which GPUI Kit draws in the theme's color.
 struct BlockCaret {
     font: SharedString,
     size: Pixels,
