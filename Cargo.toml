@@ -72,6 +72,12 @@ strip = true
 # release with `clear` also dropping the contexts, its examples left out
 # and its upstream LICENSE added. taffy 0.14.0 has the same bug, so a
 # GPUI Kit that moves to another taffy version needs this patch moved too.
+#
+# gpui-base 0.7.3 draws the editor's line numbers and has no relative mode;
+# 0.12.0 has none either. patches/gpui-base is that release with
+# `set_relative_line_number` added, its tests and benches left out. A
+# GPUI Kit upgrade needs this patch moved to the new gpui-base version.
 [patch.crates-io]
 block = { path = "patches/block" }
+gpui-base = { path = "patches/gpui-base" }
 taffy = { path = "patches/taffy" }
