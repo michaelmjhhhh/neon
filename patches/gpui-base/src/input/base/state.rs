@@ -11318,6 +11318,24 @@ impl InputBaseState<crate::input::EditorMode> {
         cx.notify();
     }
 
+    /// Count relative line numbers from buffer line `origin` instead of the
+    /// cursor's, or from the cursor's again with `None`. A Vim Visual
+    /// selection ends at the selection's end whichever way it was made,
+    /// while Vim's caret, and so its counts, is at the moving end.
+    pub fn set_relative_line_origin(&mut self, origin: Option<usize>, cx: &mut Context<Self>) {
+        if let LayoutMode::CodeEditor {
+            relative_line_origin,
+            ..
+        } = &mut self.mode
+        {
+            if *relative_line_origin == origin {
+                return;
+            }
+            *relative_line_origin = origin;
+        }
+        cx.notify();
+    }
+
     /// Set enable/disable automatic closing brackets and quotes.
     ///
     /// When enabled, typing an opener from [`LanguageConfig::auto_closing_pairs`](crate::input::language_config::LanguageConfig::auto_closing_pairs) inserts the

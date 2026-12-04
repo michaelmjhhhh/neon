@@ -2925,6 +2925,13 @@ impl<M: InputModeKind> Element for TextElement<M> {
 
             // build line numbers
             let relative = state.mode.relative_line_number();
+            // The line relative numbers count from, which keeps its own
+            // number and the bright color.
+            let origin = if relative {
+                state.mode.relative_line_origin().or(current_row)
+            } else {
+                current_row
+            };
             for (line, &buffer_line) in last_layout
                 .lines
                 .iter()
@@ -2933,7 +2940,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 // Relative numbers keep the cursor's line absolute, as Vim's
                 // `number` with `relativenumber` does. A distance is never
                 // more than the line count, so the column needs no widening.
-                let number = match current_row {
+                let number = match origin {
                     Some(row) if relative && row != buffer_line => {
                         state.display_map.unfolded_line_distance(row, buffer_line)
                     }
@@ -2946,7 +2953,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 )
                 .into();
 
-                let runs = if current_row == Some(buffer_line) {
+                let runs = if origin == Some(buffer_line) {
                     &current_line_runs
                 } else {
                     &other_line_runs

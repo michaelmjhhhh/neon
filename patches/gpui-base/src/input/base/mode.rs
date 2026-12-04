@@ -43,6 +43,9 @@ pub(crate) enum LayoutMode {
         line_number: bool,
         /// Number other lines by their distance from the cursor's line.
         relative_line_number: bool,
+        /// The buffer line relative numbers count from instead of the
+        /// cursor's, as a Vim selection's moving end.
+        relative_line_origin: Option<usize>,
         language: Box<EditorLanguage>,
         indent_guides: bool,
         folding: bool,
@@ -84,6 +87,7 @@ impl LayoutMode {
             highlighter_factory: None,
             line_number: true,
             relative_line_number: false,
+            relative_line_origin: None,
             indent_guides: true,
             folding: true,
             diagnostics: DiagnosticSet::new(&Rope::new()),
@@ -284,6 +288,18 @@ impl LayoutMode {
         }
     }
 
+    /// The buffer line relative numbers count from, if not the cursor's.
+    #[inline]
+    pub(super) fn relative_line_origin(&self) -> Option<usize> {
+        match self {
+            LayoutMode::CodeEditor {
+                relative_line_origin,
+                ..
+            } => *relative_line_origin,
+            _ => None,
+        }
+    }
+
     /// Update the syntax highlighter with new text.
     ///
     pub(crate) fn update_highlighter<M: InputModeKind>(
@@ -464,6 +480,7 @@ mod tests {
         let mode = LayoutMode::CodeEditor {
             line_number: false,
             relative_line_number: false,
+            relative_line_origin: None,
             indent_guides: false,
             folding: false,
             rows: 0,
