@@ -34,6 +34,10 @@ Groups, in this order:
 - Relative line numbers (Settings → Editor → Line numbers, or View → Toggle Relative Line Numbers for one window), following Zed: the caret's line keeps its own number and every other line shows how far away it is, so `5j` lands on the line marked 5. A wrapped paragraph or a folded section counts as one line, and in Visual mode the numbers count from the selection's moving end, where the caret is.
 - Vim keys: Absolute line numbers in Insert mode (Settings → Editor → Vim keys) shows relative numbers in Normal and Visual mode and absolute ones while typing, as Zed's `toggle_relative_line_numbers`.
 
+### Changed
+
+- Vim keys: the Normal and Visual mode caret is a softer, rounded block tinted with the caret color, as tall as the Insert mode caret, with the character under it in the normal text color.
+
 ### Performance
 
 - The preview reads a 12,000-line note in 2.7 ms instead of 3.0 ms after each edit, and the word count counts it in 0.18 ms instead of 0.26 ms.
