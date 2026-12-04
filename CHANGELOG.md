@@ -29,6 +29,8 @@ Groups, in this order:
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-04
+
 ### Added
 
 - Relative line numbers (Settings → Editor → Line numbers, or View → Toggle Relative Line Numbers for one window), following Zed: the caret's line keeps its own number and every other line shows how far away it is, so `5j` lands on the line marked 5. A wrapped paragraph or a folded section counts as one line, and in Visual mode the numbers count from the selection's moving end, where the caret is.
