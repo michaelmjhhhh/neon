@@ -1691,8 +1691,8 @@ impl Render for EditorPane {
             align_caret: self.align_caret.clone(),
         });
         let size = typography.editor_size(cx);
-        // As Zed draws it: a block in Normal and Visual mode, on the
-        // selection's moving end, and an underline while an operator waits.
+        // A block in Normal and Visual mode, on the selection's moving end,
+        // and an underline while an operator waits.
         let block_caret = self
             .vim
             .as_ref()
@@ -1702,7 +1702,11 @@ impl Render for EditorPane {
                 font: typography.editor_font(cx),
                 size: window.rem_size() * (size / 16.),
                 color: cx.theme().caret,
-                text_color: cx.theme().background,
+                fill: cx
+                    .theme()
+                    .background
+                    .blend(cx.theme().caret.opacity(BLOCK_CARET_TINT)),
+                text_color: cx.theme().foreground,
                 underline: vim.operator.is_some() || vim.waiting.is_some(),
             });
         let on_paste = self.on_paste.clone();
@@ -1832,15 +1836,23 @@ fn visual_outcome(
     }
 }
 
-/// Normal mode's caret, as Zed draws it: a solid block with the character
-/// it is on drawn over it in the background color. The block covers the
-/// editor's own thin caret, which GPUI Kit draws in the theme's color.
+/// How much of the caret's color tints the block caret's fill.
+const BLOCK_CARET_TINT: f32 = 0.3;
+
+/// Normal mode's caret: a rounded block, tinted with the caret's color, with
+/// the character it is on drawn over it in the text color. It is as tall as
+/// the editor's own thin caret, which GPUI Kit centers in the line at 85% of
+/// its height, so the opaque block covers that caret, and switching modes
+/// keeps the caret's height.
 struct BlockCaret {
     /// The character the block is on, when it is not the editor's caret.
     offset: Option<usize>,
     font: SharedString,
     size: Pixels,
+    /// The underline's color.
     color: gpui_kit::Hsla,
+    /// The block's color, opaque.
+    fill: gpui_kit::Hsla,
     text_color: gpui_kit::Hsla,
     /// A bar under the character instead.
     underline: bool,
@@ -1893,27 +1905,33 @@ impl BlockCaret {
             .filter(|end| end.origin.y == start.origin.y && end.origin.x > start.origin.x)
             .map(|end| end.origin.x - start.origin.x)
             .unwrap_or_else(|| shape(" ".into(), window).width);
-        let height = start.size.height;
+        let line_height = start.size.height;
+        let height = line_height * 0.85;
+        let top = start.origin.y + (line_height - height) / 2.;
+        let radius = gpui_kit::px(3.);
         if self.underline {
             let thickness = gpui_kit::px(2.);
-            let origin = point(start.origin.x, start.origin.y + height - thickness);
-            window.paint_quad(fill(
-                Bounds::new(origin, size(width, thickness)),
-                self.color,
-            ));
+            let origin = point(start.origin.x, top + height - thickness);
+            window.paint_quad(
+                fill(Bounds::new(origin, size(width, thickness)), self.color)
+                    .corner_radii(thickness / 2.),
+            );
             return;
         }
-        window.paint_quad(fill(
-            Bounds::new(start.origin, size(width, height)),
-            self.color,
-        ));
+        window.paint_quad(
+            fill(
+                Bounds::new(point(start.origin.x, top), size(width, height)),
+                self.fill,
+            )
+            .corner_radii(radius),
+        );
         // Past the last character, as in an empty note, there is none.
         let ch = on_character.then(|| text.char(offset));
         if let Some(ch) = ch.filter(|ch| !ch.is_whitespace()) {
             let glyph = shape(ch.to_string().into(), window);
             let _ = glyph.paint(
                 start.origin,
-                height,
+                line_height,
                 gpui_kit::TextAlign::Left,
                 None,
                 window,
