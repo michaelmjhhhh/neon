@@ -48,7 +48,7 @@ fn time(label: &str, runs: u32, mut f: impl FnMut()) {
 fn main() {
     let source = document(400);
     let mut edited = source.clone();
-    edited.insert(source.len() / 2, 'x');
+    edited.insert(source.floor_char_boundary(source.len() / 2), 'x');
 
     let mut args = std::env::args().skip(1);
     if let Some(step) = args.next() {

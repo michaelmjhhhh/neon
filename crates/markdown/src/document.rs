@@ -443,6 +443,10 @@ fn fingerprint_of(value: &impl Hash) -> u64 {
     foldhash::quality::FixedState::default().hash_one(value)
 }
 
+/// The most room reserved for a paragraph's, heading's or cell's text before
+/// reading it. Longer text grows its buffer as it goes.
+const MAX_INLINE_RESERVE: usize = 4096;
+
 /// A heading's level, text and source range, as the parser found it.
 pub(crate) type RawHeading = (u8, Arc<str>, Range<usize>);
 
@@ -660,11 +664,16 @@ impl<'a> BlockParser<'a> {
         table
     }
 
-    /// Inline events through `end`, from `source_len` bytes of source. Their
-    /// text, stripped of markup, fits in that, so it is reserved up front
-    /// rather than copied again each time the text outgrows its buffer.
+    /// Inline events through `end`, from `source_len` bytes of source.
+    ///
+    /// Their text, stripped of markup, is nearly always shorter than its
+    /// source, so room for that much is reserved up front rather than the
+    /// text being copied again each time it outgrows its buffer. Up to
+    /// [`MAX_INLINE_RESERVE`]: a paragraph that is mostly markup, as an image
+    /// with a pasted `data:` URL, would otherwise reserve megabytes it never
+    /// uses.
     fn collect_inline_until(&mut self, end: TagEnd, source_len: usize) -> InlineBuilder {
-        let mut inline = InlineBuilder::with_capacity(source_len);
+        let mut inline = InlineBuilder::with_capacity(source_len.min(MAX_INLINE_RESERVE));
         while let Some((event, range)) = self.events.next() {
             if matches!(&event, Event::End(tag_end) if *tag_end == end) {
                 break;

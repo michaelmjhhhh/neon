@@ -37,7 +37,7 @@ Groups, in this order:
 ### Performance
 
 - The preview reads a 12,000-line note in 2.7 ms instead of 3.0 ms after each edit, and the word count counts it in 0.18 ms instead of 0.26 ms.
-- The preview frees the previous version of a note in the background, which kept the UI thread busy for about 0.2 ms per update in a 12,000-line note.
+- The preview frees the previous version of a long note in the background, after an edit, a theme change or switching notes; in a 12,000-line note this kept the UI thread busy for about 0.2 ms.
 - Fix Lint Issues and fixing on save check that fixes keep a note's structure about 8% faster.
 
 ## [0.24.0] - 2026-12-03
