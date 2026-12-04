@@ -11300,6 +11300,24 @@ impl InputBaseState<crate::input::EditorMode> {
         cx.notify();
     }
 
+    /// Set whether line numbers count from the cursor's line, as Vim's
+    /// `relativenumber` does: the cursor's line keeps its own number and
+    /// every other line shows how many lines away it is. Folded lines are
+    /// not counted, so `5j` lands on the line marked 5.
+    pub fn set_relative_line_number(&mut self, relative: bool, cx: &mut Context<Self>) {
+        if let LayoutMode::CodeEditor {
+            relative_line_number,
+            ..
+        } = &mut self.mode
+        {
+            if *relative_line_number == relative {
+                return;
+            }
+            *relative_line_number = relative;
+        }
+        cx.notify();
+    }
+
     /// Set enable/disable automatic closing brackets and quotes.
     ///
     /// When enabled, typing an opener from [`LanguageConfig::auto_closing_pairs`](crate::input::language_config::LanguageConfig::auto_closing_pairs) inserts the

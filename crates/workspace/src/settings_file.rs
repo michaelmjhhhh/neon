@@ -21,6 +21,9 @@ pub(crate) struct Settings {
     /// Whether new windows show line numbers beside the editor. Off by
     /// default: prose reads better without a gutter, as in Typora.
     pub(crate) line_numbers: bool,
+    /// Whether new windows number lines by their distance from the
+    /// cursor's line, as Vim's `relativenumber`. Off by default.
+    pub(crate) relative_line_numbers: bool,
     /// Whether the editor and the preview keep text to a readable line
     /// length, centered in a wide window. Off by default: text fills the
     /// pane, so a large screen is used.
@@ -43,6 +46,9 @@ pub(crate) struct Settings {
     /// Whether the editor takes Vim keys: Normal, Insert and Visual modes.
     /// Off by default.
     pub(crate) vim_mode: bool,
+    /// Whether relative line numbers turn absolute while Vim's Insert mode
+    /// types, as Zed's `vim.toggle_relative_line_numbers`. Off by default.
+    pub(crate) absolute_line_numbers_in_insert: bool,
 }
 
 impl Default for Settings {
@@ -52,6 +58,7 @@ impl Default for Settings {
             editor: PaneTypography::default(),
             preview: PaneTypography::default(),
             line_numbers: false,
+            relative_line_numbers: false,
             readable_line_length: false,
             default_layout: LayoutMode::default(),
             linting: true,
@@ -59,6 +66,7 @@ impl Default for Settings {
             lint_on_save: false,
             attachments_in_assets: true,
             vim_mode: false,
+            absolute_line_numbers_in_insert: false,
         }
     }
 }
@@ -145,6 +153,12 @@ pub(crate) fn attachments_in_assets(cx: &App) -> bool {
 pub(crate) fn vim_mode(cx: &App) -> bool {
     cx.try_global::<SettingsFile>()
         .is_some_and(|file| file.settings.vim_mode)
+}
+
+/// Whether relative line numbers turn absolute in Vim's Insert mode.
+pub(crate) fn absolute_line_numbers_in_insert(cx: &App) -> bool {
+    cx.try_global::<SettingsFile>()
+        .is_some_and(|file| file.settings.absolute_line_numbers_in_insert)
 }
 
 /// The settings new windows start from.
@@ -243,6 +257,7 @@ mod tests {
             },
             preview: PaneTypography::default(),
             line_numbers: true,
+            relative_line_numbers: true,
             readable_line_length: true,
             default_layout: LayoutMode::Preview,
             linting: false,
@@ -250,6 +265,7 @@ mod tests {
             lint_on_save: true,
             attachments_in_assets: false,
             vim_mode: true,
+            absolute_line_numbers_in_insert: true,
         };
         write(&path, &settings).unwrap();
         assert_eq!(read::<Settings>(&path), settings);
@@ -270,8 +286,10 @@ mod tests {
         assert!(settings.linting);
         assert!(settings.attachments_in_assets);
         assert!(!settings.line_numbers);
+        assert!(!settings.relative_line_numbers);
         assert!(!settings.readable_line_length);
         assert!(!settings.vim_mode);
+        assert!(!settings.absolute_line_numbers_in_insert);
         assert_eq!(settings.default_layout, LayoutMode::Split);
         std::fs::write(&path, r#"{"default_layout": "editor"}"#).unwrap();
         let settings: Settings = read(&path);

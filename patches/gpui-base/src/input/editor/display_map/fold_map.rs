@@ -242,6 +242,30 @@ impl FoldMap {
         &self.folded
     }
 
+    /// The lines after `min(a, b)` up to and including `max(a, b)` that no
+    /// fold hides. Costs the number of folds, not the distance, so a gutter
+    /// can ask for every visible line however far away the cursor is.
+    pub(super) fn unfolded_line_distance(&self, a: usize, b: usize) -> usize {
+        let (low, high) = (a.min(b), a.max(b));
+        // A fold hides the lines between its first and last. Folds may nest
+        // or overlap, so the hidden ranges, sorted by start, are merged as
+        // they're walked; `covered` is where the next one may begin counting.
+        let mut hidden = 0;
+        let mut covered = low + 1;
+        for fold in &self.folded {
+            if fold.start_line >= high {
+                break;
+            }
+            let start = (fold.start_line + 1).max(covered);
+            let end = fold.end_line.min(high + 1);
+            if start < end {
+                hidden += end - start;
+                covered = end;
+            }
+        }
+        high - low - hidden
+    }
+
     /// Clear all folds
     #[inline]
     pub(super) fn clear_folds(&mut self) {
@@ -394,6 +418,46 @@ mod tests {
             }
         }
         (visible, display_rows)
+    }
+
+    #[test]
+    fn unfolded_line_distance_skips_lines_folds_hide() {
+        let line_count = 12;
+        let cases: &[&[(usize, usize)]] = &[
+            &[],
+            &[(2, 6)],
+            &[(2, 3)],
+            &[(0, 11)],
+            &[(1, 4), (6, 9)],
+            &[(1, 9), (3, 5)],
+            &[(1, 5), (3, 8)],
+            &[(4, 6), (4, 10)],
+        ];
+        for &folds in cases {
+            let mut fold_map = FoldMap::new();
+            fold_map.folded = folds
+                .iter()
+                .map(|&(start, end)| FoldRange::new(start, end))
+                .collect();
+            fold_map.folded.sort_by_key(|fold| fold.start_line);
+            let is_hidden = |line: usize| {
+                folds
+                    .iter()
+                    .any(|&(start, end)| start < line && line < end)
+            };
+            for a in 0..line_count {
+                for b in 0..line_count {
+                    let expected = (a.min(b) + 1..=a.max(b))
+                        .filter(|&line| !is_hidden(line))
+                        .count();
+                    assert_eq!(
+                        fold_map.unfolded_line_distance(a, b),
+                        expected,
+                        "{folds:?} from {a} to {b}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

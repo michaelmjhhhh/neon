@@ -2924,14 +2924,24 @@ impl<M: InputModeKind> Element for TextElement<M> {
             }];
 
             // build line numbers
+            let relative = state.mode.relative_line_number();
             for (line, &buffer_line) in last_layout
                 .lines
                 .iter()
                 .zip(last_layout.visible_buffer_lines.iter())
             {
+                // Relative numbers keep the cursor's line absolute, as Vim's
+                // `number` with `relativenumber` does. A distance is never
+                // more than the line count, so the column needs no widening.
+                let number = match current_row {
+                    Some(row) if relative && row != buffer_line => {
+                        state.display_map.unfolded_line_distance(row, buffer_line)
+                    }
+                    _ => buffer_line + 1,
+                };
                 let line_no: SharedString = format!(
                     "{:>width$}",
-                    displayed_line_number(buffer_line + 1),
+                    displayed_line_number(number),
                     width = line_number_len
                 )
                 .into();

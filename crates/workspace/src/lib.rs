@@ -55,8 +55,9 @@ pub use workspace::{
     ExportHtml, ExportPdf, FixLintIssues, FocusLeftPane, FocusRightPane, LayoutMode, NewFile,
     NewFolder, NewTab, NextTab, Open, OpenFolder, OpenRecentFolder, OpenSettings, PreviousTab,
     Quit, RefreshFolder, ResetZoom, Save, SaveAs, ShowEditor, ShowPreview, ShowSplit, SplitLeft,
-    SplitRight, SwitchFolder, ToggleBold, ToggleItalic, ToggleLineNumbers, ToggleSidebar,
-    ToggleTheme, ToggleVimMode, ToggleZen, Workspace, ZoomIn, ZoomOut,
+    SplitRight, SwitchFolder, ToggleBold, ToggleItalic, ToggleLineNumbers,
+    ToggleRelativeLineNumbers, ToggleSidebar, ToggleTheme, ToggleVimMode, ToggleZen, Workspace,
+    ZoomIn, ZoomOut,
 };
 pub use workspace::{
     Push, ShowChanges, ShowFiles, ShowHistory, ShowOutline, ShowSearch, StageAll, UnstageAll,

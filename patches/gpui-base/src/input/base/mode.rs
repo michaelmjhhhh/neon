@@ -41,6 +41,8 @@ pub(crate) enum LayoutMode {
         rows: usize,
         /// Show line number
         line_number: bool,
+        /// Number other lines by their distance from the cursor's line.
+        relative_line_number: bool,
         language: Box<EditorLanguage>,
         indent_guides: bool,
         folding: bool,
@@ -81,6 +83,7 @@ impl LayoutMode {
             highlighter: Rc::new(RefCell::new(None)),
             highlighter_factory: None,
             line_number: true,
+            relative_line_number: false,
             indent_guides: true,
             folding: true,
             diagnostics: DiagnosticSet::new(&Rope::new()),
@@ -269,6 +272,18 @@ impl LayoutMode {
         }
     }
 
+    /// Return true if line numbers count from the cursor's line.
+    #[inline]
+    pub(super) fn relative_line_number(&self) -> bool {
+        match self {
+            LayoutMode::CodeEditor {
+                relative_line_number,
+                ..
+            } => *relative_line_number,
+            _ => false,
+        }
+    }
+
     /// Update the syntax highlighter with new text.
     ///
     pub(crate) fn update_highlighter<M: InputModeKind>(
@@ -448,6 +463,7 @@ mod tests {
 
         let mode = LayoutMode::CodeEditor {
             line_number: false,
+            relative_line_number: false,
             indent_guides: false,
             folding: false,
             rows: 0,

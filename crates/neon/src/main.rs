@@ -20,7 +20,8 @@ use workspace::{
     OpenRecentFolder, OpenSettings, PreviousTab, Quit, RefreshFolder, ResetZoom, Save, SaveAs,
     ShowChanges, ShowEditor, ShowFiles, ShowHistory, ShowOutline, ShowPreview, ShowSearch,
     ShowSplit, SplitLeft, SplitRight, SwitchFolder, ToggleBold, ToggleItalic, ToggleLineNumbers,
-    ToggleSidebar, ToggleTheme, ToggleVimMode, ToggleZen, Workspace, ZoomIn, ZoomOut,
+    ToggleRelativeLineNumbers, ToggleSidebar, ToggleTheme, ToggleVimMode, ToggleZen, Workspace,
+    ZoomIn, ZoomOut,
 };
 
 /// Every open document window, so files opened from Finder can reuse one.
@@ -414,6 +415,7 @@ fn set_menus(can_update: bool, cx: &mut App) {
             MenuItem::action("History", ShowHistory),
             MenuItem::action("Toggle Sidebar", ToggleSidebar),
             MenuItem::action("Toggle Line Numbers", ToggleLineNumbers),
+            MenuItem::action("Toggle Relative Line Numbers", ToggleRelativeLineNumbers),
             MenuItem::action("Toggle Dark Mode", ToggleTheme),
             MenuItem::action("Toggle Zen Mode", ToggleZen),
             MenuItem::action("Toggle Vim Mode", ToggleVimMode),

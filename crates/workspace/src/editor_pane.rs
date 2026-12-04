@@ -244,6 +244,7 @@ impl EditorPane {
             return;
         }
         self.vim = on.then(Vim::new);
+
         self.visual_shown = None;
         if self.has_keys(window, cx) {
             self.sync_input_source(window, cx);
@@ -260,6 +261,13 @@ impl EditorPane {
     /// Whether the editor is in Vim's Normal mode, where keys do not type.
     pub(crate) fn in_normal_mode(&self) -> bool {
         self.is_normal()
+    }
+
+    /// Whether Vim keys are on and in Insert mode, where keys type.
+    pub(crate) fn in_insert_mode(&self) -> bool {
+        self.vim
+            .as_ref()
+            .is_some_and(|vim| vim.mode == Mode::Insert)
     }
 
     /// Where the status bar's line and column are: the caret, or in Visual

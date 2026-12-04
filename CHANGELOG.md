@@ -29,6 +29,11 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Added
+
+- Relative line numbers (Settings → Editor → Line numbers, or View → Toggle Relative Line Numbers for one window), following Zed: the caret's line keeps its own number and every other line shows how far away it is, so `5j` lands on the line marked 5. A wrapped paragraph or a folded section counts as one line.
+- Vim keys: Absolute line numbers in Insert mode (Settings → Editor → Vim keys) shows relative numbers in Normal and Visual mode and absolute ones while typing, as Zed's `toggle_relative_line_numbers`.
+
 ## [0.24.0] - 2026-12-03
 
 ### Added

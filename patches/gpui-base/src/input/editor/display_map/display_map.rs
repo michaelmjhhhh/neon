@@ -164,6 +164,14 @@ impl DisplayMap {
         self.fold_map.folded_ranges()
     }
 
+    /// How many buffer lines a cursor moves past going from line `a` to
+    /// line `b`, counting a folded region as nothing: the lines after
+    /// `min(a, b)` up to and including `max(a, b)` that no fold hides.
+    #[inline]
+    pub fn unfolded_line_distance(&self, a: usize, b: usize) -> usize {
+        self.fold_map.unfolded_line_distance(a, b)
+    }
+
     /// Clear all folds
     pub fn clear_folds(&mut self) {
         self.fold_map.clear_folds();
