@@ -1,7 +1,8 @@
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::hash::{BuildHasher as _, Hash as _, Hasher as _};
 use std::ops::Range;
 
+use foldhash::quality::FixedState;
 use markdown::{BlockKind, MarkdownDocument};
 
 const LIST_CHUNK_THRESHOLD: usize = 64;
@@ -49,7 +50,7 @@ impl PreviewRows {
                     };
                     // Identity follows rendered content and ordered numbering,
                     // not the row's current position in the document.
-                    let mut hasher = DefaultHasher::new();
+                    let mut hasher = FixedState::default().build_hasher();
                     "list-chunk".hash(&mut hasher);
                     list.start()
                         .map(|number| number + start as u64)
@@ -58,15 +59,14 @@ impl PreviewRows {
                     (end == item_count).hash(&mut hasher);
                     let fingerprint = hasher.finish();
                     let occurrence = occurrences.entry(fingerprint).or_default();
-                    let mut hasher = DefaultHasher::new();
-                    (fingerprint, *occurrence).hash(&mut hasher);
+                    let id = FixedState::default().hash_one((fingerprint, *occurrence));
                     *occurrence += 1;
                     rows.push(Row {
                         block_ix,
                         items: Some(start..end),
                         source_range: source_start..source_end,
                         fingerprint,
-                        id: hasher.finish(),
+                        id,
                     });
                 }
             } else {

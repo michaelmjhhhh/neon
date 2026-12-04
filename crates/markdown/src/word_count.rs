@@ -18,22 +18,53 @@ pub struct WordCounter {
 
 impl WordCounter {
     pub fn push(&mut self, text: &str) {
-        for character in text.chars() {
-            if is_counted_per_character(character) {
-                self.words += 1;
-                self.in_run = false;
-            } else if character.is_whitespace() || is_east_asian_punctuation(character) {
-                self.in_run = false;
+        // Most notes are mostly ASCII: classify those bytes directly instead
+        // of decoding each as a `char` and looking it up in Unicode's tables.
+        let bytes = text.as_bytes();
+        let mut ix = 0;
+        while ix < bytes.len() {
+            let byte = bytes[ix];
+            if byte.is_ascii() {
+                ix += 1;
+                // `char::is_whitespace` in ASCII: tab through carriage return,
+                // and space. `u8::is_ascii_whitespace` leaves out the vertical
+                // tab.
+                if matches!(byte, b'\t'..=b'\r' | b' ') {
+                    self.in_run = false;
+                } else {
+                    self.continue_run(byte.is_ascii_alphanumeric());
+                }
             } else {
-                if !self.in_run {
-                    self.in_run = true;
-                    self.run_counted = false;
-                }
-                if !self.run_counted && character.is_alphanumeric() {
-                    self.words += 1;
-                    self.run_counted = true;
-                }
+                // A non-ASCII byte starts a character, as ASCII bytes are
+                // whole characters.
+                let character = text[ix..].chars().next().unwrap_or_default();
+                ix += character.len_utf8();
+                self.push_char(character);
             }
+        }
+    }
+
+    fn push_char(&mut self, character: char) {
+        if is_counted_per_character(character) {
+            self.words += 1;
+            self.in_run = false;
+        } else if character.is_whitespace() || is_east_asian_punctuation(character) {
+            self.in_run = false;
+        } else {
+            self.continue_run(character.is_alphanumeric());
+        }
+    }
+
+    /// Add a character that joins a run of non-space text; the run counts
+    /// once it holds a letter or digit.
+    fn continue_run(&mut self, alphanumeric: bool) {
+        if !self.in_run {
+            self.in_run = true;
+            self.run_counted = false;
+        }
+        if !self.run_counted && alphanumeric {
+            self.words += 1;
+            self.run_counted = true;
         }
     }
 
@@ -114,6 +145,31 @@ mod tests {
     fn east_asian_punctuation_separates_words() {
         assert_eq!(count_words("hello，world。"), 2);
         assert_eq!(count_words("ＡＢＣ　ＤＥＦ"), 2);
+    }
+
+    #[test]
+    fn ascii_shortcut_matches_each_character() {
+        let reference = |text: &str| {
+            let mut counter = WordCounter::default();
+            text.chars()
+                .for_each(|character| counter.push_char(character));
+            counter.words()
+        };
+        // Every ASCII character, alone and between letters and spaces.
+        for byte in 0..=0x7f_u8 {
+            let character = char::from(byte);
+            for text in [
+                character.to_string(),
+                format!("a{character}b"),
+                format!(" {character} x"),
+                format!("中{character}文"),
+            ] {
+                assert_eq!(count_words(&text), reference(&text), "{text:?}");
+            }
+        }
+        let mixed = "# Notes\n\x0bvertical\x0ctab\r\nCafé naïve — 中文English混排，\
+                     日本語のテキスト ＡＢＣ　ＤＥＦ \u{85}next\u{a0}nbsp 3.14 e-mail";
+        assert_eq!(count_words(mixed), reference(mixed));
     }
 
     #[test]

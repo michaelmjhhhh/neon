@@ -716,9 +716,15 @@ impl MarkdownPreview {
                 self.list_state.splice(old_range, new_range.len());
             }
         }
-        self.document = Arc::new(document);
-        self.rows = Arc::new(rows);
-        self.code_highlights = Arc::new(highlights);
+        // Freeing a long document's blocks, one allocation per piece of
+        // text, takes a tenth of a millisecond or more: do it off the UI
+        // thread, as the parse was.
+        let previous = (
+            std::mem::replace(&mut self.document, Arc::new(document)),
+            std::mem::replace(&mut self.rows, Arc::new(rows)),
+            std::mem::replace(&mut self.code_highlights, Arc::new(highlights)),
+        );
+        cx.background_spawn(async move { drop(previous) }).detach();
         // The theme may have changed while the parse ran.
         self.refresh_code_highlights(cx);
         if let Some(scroll) = splice_scroll {

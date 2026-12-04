@@ -1,8 +1,9 @@
 //! One parse of a document, shared by every rule.
 
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{BuildHasher as _, Hash, Hasher};
 use std::ops::Range;
 
+use foldhash::quality::{FixedState, FoldHasher};
 use pulldown_cmark::{
     Alignment, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
 };
@@ -209,7 +210,7 @@ impl<'a> Context<'a> {
             comments: Vec::new(),
             ends_in_verbatim: false,
             hashing,
-            hasher: DefaultHasher::new(),
+            hasher: FixedState::default().build_hasher(),
             depth: 0,
             verbatim: 0,
             opaque_links: 0,
@@ -354,7 +355,7 @@ struct Builder<'a> {
     ends_in_verbatim: bool,
     /// Whether to hash the structure; only fixes need it.
     hashing: bool,
-    hasher: DefaultHasher,
+    hasher: FoldHasher<'static>,
     /// How many tags are open.
     depth: usize,
     /// Open code blocks, front matter and HTML blocks, whose text is kept

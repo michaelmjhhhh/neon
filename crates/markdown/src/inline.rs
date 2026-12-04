@@ -143,6 +143,13 @@ pub(crate) struct InlineBuilder {
 }
 
 impl InlineBuilder {
+    pub(crate) fn with_capacity(text: usize) -> Self {
+        Self {
+            text: String::with_capacity(text),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn push_text(&mut self, text: &str) {
         self.push_styled(text, self.style);
     }
