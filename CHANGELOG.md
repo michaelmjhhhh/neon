@@ -34,6 +34,12 @@ Groups, in this order:
 - Relative line numbers (Settings → Editor → Line numbers, or View → Toggle Relative Line Numbers for one window), following Zed: the caret's line keeps its own number and every other line shows how far away it is, so `5j` lands on the line marked 5. A wrapped paragraph or a folded section counts as one line, and in Visual mode the numbers count from the selection's moving end, where the caret is.
 - Vim keys: Absolute line numbers in Insert mode (Settings → Editor → Vim keys) shows relative numbers in Normal and Visual mode and absolute ones while typing, as Zed's `toggle_relative_line_numbers`.
 
+### Performance
+
+- The preview reads a 12,000-line note in 2.7 ms instead of 3.0 ms after each edit, and the word count counts it in 0.18 ms instead of 0.26 ms.
+- The preview frees the previous version of a long note in the background, after an edit, a theme change or switching notes; in a 12,000-line note this kept the UI thread busy for about 0.2 ms.
+- Fix Lint Issues and fixing on save check that fixes keep a note's structure about 8% faster.
+
 ## [0.24.0] - 2026-12-03
 
 ### Added

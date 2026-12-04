@@ -84,6 +84,10 @@ pub struct SourceAnchor {
 /// do not compete with the editor's frames for every keystroke. Zed's
 /// Markdown preview waits 200 ms.
 const PARSE_INTERVAL: Duration = Duration::from_millis(200);
+/// Blocks past which a replaced document is freed on a background thread.
+/// Freeing one allocation per piece of text takes about 0.2 ms for 3,000
+/// blocks; below this, freeing costs less than handing it off.
+const FREE_OFF_UI_THREAD_BLOCKS: usize = 500;
 
 /// Emitted after a parse result has been applied.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -242,11 +246,15 @@ impl MarkdownPreview {
                 ));
             }
             self.pending_source = None;
-            self.document = Arc::default();
-            self.rows = Arc::default();
+            let blocks = self.document.blocks().len();
+            let previous = (
+                std::mem::take(&mut self.document),
+                std::mem::take(&mut self.rows),
+                std::mem::take(&mut self.code_highlights),
+                std::mem::take(&mut self.highlighters),
+            );
+            free_off_ui_thread(previous, blocks, cx);
             self.parsed_source = Rope::new();
-            self.code_highlights = Arc::default();
-            self.highlighters = Arc::default();
             self.cancel_highlight();
             self.list_state.reset(0);
             self.reset_image_cache(cx);
@@ -414,8 +422,12 @@ impl MarkdownPreview {
         self.suspended_scroll = None;
         self.pending_reveal_offset = None;
         self.source_anchor = None;
-        self.document = Arc::default();
-        self.rows = Arc::default();
+        let blocks = self.document.blocks().len();
+        let previous = (
+            std::mem::take(&mut self.document),
+            std::mem::take(&mut self.rows),
+        );
+        free_off_ui_thread(previous, blocks, cx);
         self.chunk_lists = false;
         self.list_state.reset(0);
         self.reset_image_cache(cx);
@@ -716,9 +728,13 @@ impl MarkdownPreview {
                 self.list_state.splice(old_range, new_range.len());
             }
         }
-        self.document = Arc::new(document);
-        self.rows = Arc::new(rows);
-        self.code_highlights = Arc::new(highlights);
+        let blocks = self.document.blocks().len();
+        let previous = (
+            std::mem::replace(&mut self.document, Arc::new(document)),
+            std::mem::replace(&mut self.rows, Arc::new(rows)),
+            std::mem::replace(&mut self.code_highlights, Arc::new(highlights)),
+        );
+        free_off_ui_thread(previous, blocks, cx);
         // The theme may have changed while the parse ran.
         self.refresh_code_highlights(cx);
         if let Some(scroll) = splice_scroll {
@@ -781,7 +797,9 @@ impl MarkdownPreview {
                 if Arc::ptr_eq(&this.document, &document)
                     && let Some(highlights) = highlights
                 {
-                    this.code_highlights = Arc::new(highlights);
+                    let previous =
+                        std::mem::replace(&mut this.code_highlights, Arc::new(highlights));
+                    free_off_ui_thread(previous, this.document.blocks().len(), cx);
                     cx.notify();
                 }
                 this.refresh_code_highlights(cx);
@@ -1114,6 +1132,14 @@ impl ScrollbarHandle for PreviewScrollHandle {
 
     fn end_drag(&self) {
         ScrollbarHandle::end_drag(&self.list_state);
+    }
+}
+
+/// Drop `previous`, what a document of `blocks` blocks held, on a background
+/// thread when it is long enough for freeing it to hold up the UI thread.
+fn free_off_ui_thread<T: Send + 'static>(previous: T, blocks: usize, cx: &App) {
+    if blocks > FREE_OFF_UI_THREAD_BLOCKS {
+        cx.background_spawn(async move { drop(previous) }).detach();
     }
 }
 

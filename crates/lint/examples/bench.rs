@@ -1,5 +1,8 @@
 //! Times linting and fixing a long generated note:
 //! `cargo run --release -p lint --example bench`.
+//!
+//! `-- <name> <seconds>` repeats one step for that long instead, to sample
+//! it with a profiler.
 
 use std::time::{Duration, Instant};
 
@@ -33,14 +36,30 @@ fn time(label: &str, runs: u32, mut f: impl FnMut()) {
 
 fn main() {
     let source = document(500);
+    let defaults = Config::default();
+    let everything = Config::from_toml(
+        "[rules]\nmultiple-spaces = true\nunordered-list-marker = true\nordered-list-numbering = true\nemphasis-style = true\nstrong-style = true\ncjk-spacing = true\nproper-ellipsis = true\ntable-alignment = true\nfence-language = true\nheading-punctuation = true\n",
+    );
+
+    let mut args = std::env::args().skip(1);
+    if let Some(step) = args.next() {
+        let seconds: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(10);
+        let until = Instant::now() + Duration::from_secs(seconds);
+        while Instant::now() < until {
+            match step.as_str() {
+                "lint" => drop(lint(&source, &everything)),
+                "fix" => drop(fix(&source, &everything, FixMode::All)),
+                "save" => drop(fix(&source, &defaults, FixMode::OnSave)),
+                _ => panic!("unknown step {step}"),
+            }
+        }
+        return;
+    }
+
     println!(
         "{} lines, {} KB",
         source.lines().count(),
         source.len() / 1024
-    );
-    let defaults = Config::default();
-    let everything = Config::from_toml(
-        "[rules]\nmultiple-spaces = true\nunordered-list-marker = true\nordered-list-numbering = true\nemphasis-style = true\nstrong-style = true\ncjk-spacing = true\nproper-ellipsis = true\ntable-alignment = true\nfence-language = true\nheading-punctuation = true\n",
     );
     let clean = fix(&source, &defaults, FixMode::All).unwrap().text;
     println!(

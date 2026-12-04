@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{BuildHasher as _, Hash, Hasher};
 use std::iter::Peekable;
 use std::ops::Range;
 use std::sync::Arc;
@@ -438,11 +438,14 @@ fn fingerprint(kind: &BlockKind) -> u64 {
     fingerprint_of(kind)
 }
 
+/// A fixed seed, so a block hashes the same in every parse.
 fn fingerprint_of(value: &impl Hash) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    value.hash(&mut hasher);
-    hasher.finish()
+    foldhash::quality::FixedState::default().hash_one(value)
 }
+
+/// The most room reserved for a paragraph's, heading's or cell's text before
+/// reading it. Longer text grows its buffer as it goes.
+const MAX_INLINE_RESERVE: usize = 4096;
 
 /// A heading's level, text and source range, as the parser found it.
 pub(crate) type RawHeading = (u8, Arc<str>, Range<usize>);
@@ -456,7 +459,9 @@ pub(crate) fn scan_headings(source: &str, cancelled: impl Fn() -> bool) -> Optio
             if cancelled() {
                 return None;
             }
-            let text = parser.collect_inline_until(TagEnd::Heading(level)).finish();
+            let text = parser
+                .collect_inline_until(TagEnd::Heading(level), range.len())
+                .finish();
             parser
                 .headings
                 .push((heading_level(level), text.text().clone(), range));
@@ -505,13 +510,15 @@ impl<'a> BlockParser<'a> {
     fn block_from_tag(&mut self, tag: Tag<'a>, range: Range<usize>) -> Option<BlockKind> {
         match tag {
             Tag::Paragraph => {
-                let inline = self.collect_inline_until(TagEnd::Paragraph);
+                let inline = self.collect_inline_until(TagEnd::Paragraph, range.len());
                 Some(paragraph_or_image(inline))
             }
             Tag::Heading { level, .. } => {
                 let heading = Heading {
                     level: heading_level(level),
-                    text: self.collect_inline_until(TagEnd::Heading(level)).finish(),
+                    text: self
+                        .collect_inline_until(TagEnd::Heading(level), range.len())
+                        .finish(),
                 };
                 self.headings
                     .push((heading.level, heading.text.text().clone(), range));
@@ -635,13 +642,15 @@ impl<'a> BlockParser<'a> {
             rows: Vec::new(),
         };
         let mut in_head = false;
-        while let Some((event, _)) = self.events.next() {
+        while let Some((event, range)) = self.events.next() {
             match event {
                 Event::Start(Tag::TableHead) => in_head = true,
                 Event::End(TagEnd::TableHead) => in_head = false,
                 Event::Start(Tag::TableRow) => table.rows.push(Vec::new()),
                 Event::Start(Tag::TableCell) => {
-                    let cell = self.collect_inline_until(TagEnd::TableCell).finish();
+                    let cell = self
+                        .collect_inline_until(TagEnd::TableCell, range.len())
+                        .finish();
                     if in_head {
                         table.header.push(cell);
                     } else if let Some(row) = table.rows.last_mut() {
@@ -655,8 +664,16 @@ impl<'a> BlockParser<'a> {
         table
     }
 
-    fn collect_inline_until(&mut self, end: TagEnd) -> InlineBuilder {
-        let mut inline = InlineBuilder::default();
+    /// Inline events through `end`, from `source_len` bytes of source.
+    ///
+    /// Their text, stripped of markup, is nearly always shorter than its
+    /// source, so room for that much is reserved up front rather than the
+    /// text being copied again each time it outgrows its buffer. Up to
+    /// [`MAX_INLINE_RESERVE`]: a paragraph that is mostly markup, as an image
+    /// with a pasted `data:` URL, would otherwise reserve megabytes it never
+    /// uses.
+    fn collect_inline_until(&mut self, end: TagEnd, source_len: usize) -> InlineBuilder {
+        let mut inline = InlineBuilder::with_capacity(source_len.min(MAX_INLINE_RESERVE));
         while let Some((event, range)) = self.events.next() {
             if matches!(&event, Event::End(tag_end) if *tag_end == end) {
                 break;

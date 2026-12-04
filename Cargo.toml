@@ -43,6 +43,9 @@ export = { path = "crates/export" }
 lint = { path = "crates/lint" }
 pulldown-cmark = { version = "0.13", default-features = false }
 anyhow = "1"
+# Content fingerprints: as strong as SipHash on the full 64 bits, several
+# times faster. Already linked through hashbrown.
+foldhash = "0.2"
 
 [profile.dev]
 # GPUI is slow unoptimized; optimize dependencies even in dev builds so

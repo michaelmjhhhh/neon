@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+foldhash.workspace = true
 gpui-kit.workspace = true
 markdown.workspace = true
 tree-sitter.workspace = true

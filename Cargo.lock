@@ -3900,6 +3900,7 @@ checksum = "7e57c38c1e860fd37c604281cdfb1dd2216977fd76a50f85ba2f388ef3219616"
 name = "lint"
 version = "0.24.0"
 dependencies = [
+ "foldhash 0.2.0",
  "pulldown-cmark",
  "regex",
  "serde",
@@ -4063,6 +4064,7 @@ dependencies = [
 name = "markdown"
 version = "0.24.0"
 dependencies = [
+ "foldhash 0.2.0",
  "pulldown-cmark",
 ]
 
@@ -4080,6 +4082,7 @@ dependencies = [
 name = "markdown_preview"
 version = "0.24.0"
 dependencies = [
+ "foldhash 0.2.0",
  "gpui-kit",
  "image",
  "markdown 0.24.0",
