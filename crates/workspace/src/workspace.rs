@@ -51,7 +51,7 @@ use crate::inline_format::{self, Style};
 use crate::list_continuation;
 use crate::present_now::{self, NativeView};
 use crate::scroll_metrics::ScrollMetrics;
-use crate::settings::{LineNumbersChanged, SettingsView};
+use crate::settings::{LineNumbersChanged, RelativeLineNumbersChanged, SettingsView};
 use crate::slash_commands::SlashMenu;
 use crate::theme::{self, Appearance};
 use crate::word_count::WordCount;
@@ -116,6 +116,7 @@ gpui_kit::actions!(
         CloseSettings,
         ToggleSidebar,
         ToggleLineNumbers,
+        ToggleRelativeLineNumbers,
         ToggleBold,
         ToggleItalic,
         FixLintIssues,
@@ -339,6 +340,10 @@ pub struct Workspace {
     /// Starts from the saved setting; the shortcut changes it for this
     /// window only.
     line_numbers: bool,
+    /// Whether line numbers count from the cursor's line. Starts from the
+    /// saved setting; View → Toggle Relative Line Numbers changes it for
+    /// this window only.
+    relative_line_numbers: bool,
     /// Whether text keeps to a readable line length or fills the pane.
     readable_line_length: bool,
     /// The saved lint settings, to notice them change.
@@ -394,6 +399,7 @@ impl Workspace {
         let slash_menu = cx.new(|_| SlashMenu::default());
         let saved = crate::settings_file::saved(cx);
         let (line_numbers, layout) = (saved.line_numbers, saved.default_layout);
+        let relative_line_numbers = saved.relative_line_numbers;
         let readable_line_length = saved.readable_line_length;
         let typography = cx.new(|cx| Typography::new(window, cx));
         let tab = DocumentTab::new(
@@ -405,6 +411,10 @@ impl Workspace {
             window,
             cx,
         );
+        // A new pane starts outside Insert mode, so the setting holds as is.
+        tab.editor.update(cx, |editor, cx| {
+            editor.set_relative_line_number(relative_line_numbers, cx)
+        });
         let scroll_metrics = cx.new(|cx| {
             let mut metrics =
                 ScrollMetrics::new(tab.editor.clone(), tab.preview.clone(), window, cx);
@@ -475,6 +485,11 @@ impl Workspace {
                 let LineNumbersChanged(visible) = *event;
                 this.set_line_numbers(visible, window, cx);
             }),
+            cx.subscribe(&settings, |this, _, event, cx| {
+                let RelativeLineNumbersChanged(relative) = *event;
+                this.relative_line_numbers = relative;
+                this.sync_relative_line_numbers(cx);
+            }),
             // The sidebar offers recent folders while none is open.
             crate::recent_folders::observe_in(cx, |this, cx| {
                 if this.folder.is_none() {
@@ -508,6 +523,8 @@ impl Workspace {
                     tab.editor_pane
                         .update(cx, |pane, cx| pane.set_vim(vim, window, cx));
                 }
+                // So may Insert mode's absolute numbers have been.
+                this.sync_relative_line_numbers(cx);
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
@@ -574,6 +591,7 @@ impl Workspace {
                 cx.new(|_| ResizableState::default()),
             ],
             line_numbers,
+            relative_line_numbers,
             readable_line_length,
             lint: crate::settings_file::lint_settings(cx),
             gutter_digits: Cell::new(0),
@@ -2406,6 +2424,36 @@ impl Workspace {
         cx.notify();
     }
 
+    fn toggle_relative_line_numbers(
+        &mut self,
+        _: &ToggleRelativeLineNumbers,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.relative_line_numbers = !self.relative_line_numbers;
+        self.sync_relative_line_numbers(cx);
+    }
+
+    /// Bring every tab's line numbers in line with the window's relative
+    /// setting and each pane's Vim mode.
+    fn sync_relative_line_numbers(&self, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            self.sync_tab_relative_line_numbers(tab, cx);
+        }
+    }
+
+    /// Relative numbers help aim counted motions such as `5j`, which Insert
+    /// mode doesn't take, so with that option on, Insert mode shows the
+    /// absolute numbers instead, as Zed's `vim.toggle_relative_line_numbers`.
+    fn sync_tab_relative_line_numbers(&self, tab: &DocumentTab, cx: &mut Context<Self>) {
+        let absolute = crate::settings_file::absolute_line_numbers_in_insert(cx)
+            && tab.editor_pane.read(cx).in_insert_mode();
+        let relative = self.relative_line_numbers && !absolute;
+        tab.editor.update(cx, |editor, cx| {
+            editor.set_relative_line_number(relative, cx)
+        });
+    }
+
     fn set_readable_line_length(&mut self, readable: bool, cx: &mut Context<Self>) {
         self.readable_line_length = readable;
         for tab in &self.tabs {
@@ -4108,6 +4156,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::commit))
             .on_action(cx.listener(Self::push))
             .on_action(cx.listener(Self::toggle_line_numbers))
+            .on_action(cx.listener(Self::toggle_relative_line_numbers))
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::reset_zoom))

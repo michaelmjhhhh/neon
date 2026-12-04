@@ -28,7 +28,7 @@ Neon is built on [GPUI](https://github.com/zed-industries/zed/tree/main/crates/g
 
 **Writing**
 
-- **Markdown highlighting** in the editor, with line numbers you can hide.
+- **Markdown highlighting** in the editor, with line numbers you can hide or count from the cursor, as Vim's `relativenumber`.
 - **Lists that continue themselves.** Enter starts the next bullet, number or task; Tab and Shift+Tab indent and outdent the item.
 - **Slash commands.** Type `/` on an empty line to insert a list, task list, code block, link, image or table. Add a size or language: `/table 4x5`, `/bullet 5`, `/code rust`.
 - **Paste or drop images.** A pasted screenshot, or a file pasted or dropped from Finder, is saved in an `assets` folder beside the note and linked at the cursor.

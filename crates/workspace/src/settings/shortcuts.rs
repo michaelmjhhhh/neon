@@ -19,8 +19,8 @@ use crate::workspace::{
     OpenSettings, PasteEntry, PreviousTab, Push, Quit, RenameEntry, ResetZoom, RevealEntry, Save,
     SaveAs, SelectNextMatch, SelectPreviousMatch, ShowChanges, ShowEditor, ShowFiles, ShowOutline,
     ShowPreview, ShowSearch, ShowSplit, SplitLeft, SplitRight, SwitchFolder, ToggleBold,
-    ToggleItalic, ToggleLineNumbers, ToggleSidebar, ToggleVimMode, ToggleZen, TrashEntry,
-    ViewEntry, ZoomIn, ZoomOut,
+    ToggleItalic, ToggleLineNumbers, ToggleRelativeLineNumbers, ToggleSidebar, ToggleVimMode,
+    ToggleZen, TrashEntry, ViewEntry, ZoomIn, ZoomOut,
 };
 
 pub(super) struct Group {
@@ -104,6 +104,10 @@ fn rows(cx: &App) -> [(&'static str, Option<&'static str>, Vec<Row>); 10] {
                 ("Split", a(&[&ShowSplit])),
                 ("Preview", a(&[&ShowPreview])),
                 ("Toggle line numbers", a(&[&ToggleLineNumbers])),
+                (
+                    "Toggle relative line numbers",
+                    a(&[&ToggleRelativeLineNumbers]),
+                ),
                 ("Toggle Zen mode", a(&[&ToggleZen])),
                 ("Exit Zen mode", a(&[&ExitZen])),
                 ("Toggle Vim mode", a(&[&ToggleVimMode])),

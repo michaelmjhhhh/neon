@@ -262,6 +262,13 @@ impl EditorPane {
         self.is_normal()
     }
 
+    /// Whether Vim keys are on and in Insert mode, where keys type.
+    pub(crate) fn in_insert_mode(&self) -> bool {
+        self.vim
+            .as_ref()
+            .is_some_and(|vim| vim.mode == Mode::Insert)
+    }
+
     /// Where the status bar's line and column are: the caret, or in Visual
     /// mode, the selection's moving end, where the block caret is, rather
     /// than the editor's caret past the selection.
@@ -281,12 +288,30 @@ impl EditorPane {
     /// and the status bar, once the mode indicator would change. A plain
     /// `j` changes neither.
     fn vim_changed(&mut self, cx: &mut Context<Self>) {
+        self.sync_line_origin(cx);
         let status = self.vim_status();
         if self.shown_status != status {
             self.shown_status = status;
             cx.emit(VimChanged);
             cx.notify();
         }
+    }
+
+    /// Relative line numbers count from the block caret. In Visual mode
+    /// that is the selection's moving end, while the editor's cursor sits
+    /// at the selection's end: after `Vkkk` from line 20, `5k` moves from
+    /// line 17, not 20.
+    fn sync_line_origin(&self, cx: &mut Context<Self>) {
+        let origin = self
+            .vim
+            .as_ref()
+            .filter(|vim| vim.mode.is_visual())
+            .map(|vim| vim.head);
+        self.editor.update(cx, |editor, cx| {
+            let text = editor.text();
+            let origin = origin.map(|head| motion::row(text, head.min(text.len())));
+            editor.set_relative_line_origin(origin, cx)
+        });
     }
 
     /// An English keyboard while Normal mode has the keys, else the input
@@ -1117,6 +1142,7 @@ impl EditorPane {
         self.visual_shown = Some(range.clone());
         self.editor
             .update(cx, |editor, cx| editor.set_selected_range(range, cx));
+        self.sync_line_origin(cx);
         // The editor keeps the selection's end in view, and GPUI Kit sets
         // no selection that ends at its start; bring a head above the
         // anchor into view here.

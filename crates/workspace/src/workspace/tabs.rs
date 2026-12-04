@@ -123,8 +123,14 @@ impl DocumentTab {
             cx.on_blur(&editor_focus, window, |this, _, cx| {
                 this.close_slash_menu(cx)
             }),
-            // The status bar shows the Vim mode.
-            cx.subscribe(&editor_pane, |_, _, _: &VimChanged, cx| cx.notify()),
+            // The status bar shows the Vim mode, and Insert mode may show
+            // absolute line numbers.
+            cx.subscribe(&editor_pane, move |this, _, _: &VimChanged, cx| {
+                if let Some(tab) = this.tabs.iter().find(|tab| tab.id == id) {
+                    this.sync_tab_relative_line_numbers(tab, cx);
+                }
+                cx.notify();
+            }),
         ];
         Self {
             id,
@@ -196,6 +202,7 @@ impl Workspace {
             window,
             cx,
         );
+        self.sync_tab_relative_line_numbers(&tab, cx);
         self.tabs.push(tab);
         self.tabs.len() - 1
     }

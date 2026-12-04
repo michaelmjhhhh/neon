@@ -71,17 +71,23 @@ impl Section {
 /// The saved line-numbers setting changed; the window applies it at once.
 pub(crate) struct LineNumbersChanged(pub(crate) bool);
 
+/// The saved relative-line-numbers setting changed; the window applies it
+/// at once.
+pub(crate) struct RelativeLineNumbersChanged(pub(crate) bool);
+
 pub(crate) struct SettingsView {
     section: Section,
     typography: Entity<Typography>,
     /// The saved setting, not a window's temporary toggle.
     line_numbers: bool,
+    relative_line_numbers: bool,
     readable_line_length: bool,
     linting: bool,
     lint_issues: bool,
     lint_on_save: bool,
     attachments_in_assets: bool,
     vim_mode: bool,
+    absolute_line_numbers_in_insert: bool,
     /// The layout new windows open in.
     default_layout: LayoutMode,
     /// The app Finder opens Markdown files in; `None` when Neon can't be it.
@@ -96,6 +102,7 @@ pub(crate) struct SettingsView {
 }
 
 impl EventEmitter<LineNumbersChanged> for SettingsView {}
+impl EventEmitter<RelativeLineNumbersChanged> for SettingsView {}
 
 impl SettingsView {
     pub(crate) fn new(
@@ -125,12 +132,14 @@ impl SettingsView {
             section: Section::Appearance,
             typography,
             line_numbers: saved.line_numbers,
+            relative_line_numbers: saved.relative_line_numbers,
             readable_line_length: saved.readable_line_length,
             linting: saved.linting,
             lint_issues: saved.lint_issues,
             lint_on_save: saved.lint_on_save,
             attachments_in_assets: saved.attachments_in_assets,
             vim_mode: saved.vim_mode,
+            absolute_line_numbers_in_insert: saved.absolute_line_numbers_in_insert,
             default_layout: saved.default_layout,
             // Read when Settings opens: asking macOS on every new window
             // would slow it down for a row that may never be seen.
@@ -149,12 +158,14 @@ impl SettingsView {
         if open {
             let saved = settings_file::saved(cx);
             self.line_numbers = saved.line_numbers;
+            self.relative_line_numbers = saved.relative_line_numbers;
             self.readable_line_length = saved.readable_line_length;
             self.linting = saved.linting;
             self.lint_issues = saved.lint_issues;
             self.lint_on_save = saved.lint_on_save;
             self.attachments_in_assets = saved.attachments_in_assets;
             self.vim_mode = saved.vim_mode;
+            self.absolute_line_numbers_in_insert = saved.absolute_line_numbers_in_insert;
             self.default_layout = saved.default_layout;
             // The user may have picked another app in Finder since.
             self.markdown_handler = default_app::current();
@@ -397,19 +408,40 @@ impl SettingsView {
         };
         let line_numbers = section(
             "Line numbers",
-            Some("⇧⌘L shows or hides them in the current window until it closes."),
-            None,
-            switch_row(
-                "Show line numbers",
-                Switch::new("line-numbers")
-                    .checked(self.line_numbers)
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        this.line_numbers = *checked;
-                        settings_file::update(cx, |settings| settings.line_numbers = *checked);
-                        cx.emit(LineNumbersChanged(*checked));
-                        cx.notify();
-                    })),
+            Some(
+                "⇧⌘L shows or hides them in the current window until it closes. \
+                 Relative numbers count lines from the cursor's line, as Vim's \
+                 relativenumber does, so 5j moves to the line marked 5.",
             ),
+            None,
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(switch_row(
+                    "Show line numbers",
+                    Switch::new("line-numbers")
+                        .checked(self.line_numbers)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.line_numbers = *checked;
+                            settings_file::update(cx, |settings| settings.line_numbers = *checked);
+                            cx.emit(LineNumbersChanged(*checked));
+                            cx.notify();
+                        })),
+                ))
+                .child(switch_row(
+                    "Relative line numbers",
+                    Switch::new("relative-line-numbers")
+                        .checked(self.relative_line_numbers)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.relative_line_numbers = *checked;
+                            settings_file::update(cx, |settings| {
+                                settings.relative_line_numbers = *checked
+                            });
+                            cx.emit(RelativeLineNumbersChanged(*checked));
+                            cx.notify();
+                        })),
+                )),
         );
         let line_length = section(
             "Line length",
@@ -437,17 +469,37 @@ impl SettingsView {
                  status bar shows the mode. ⌃⌘V turns Vim keys on or off.",
             ),
             None,
-            switch_row(
-                "Use Vim keys in the editor",
-                Switch::new("vim-mode")
-                    .checked(self.vim_mode)
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        this.vim_mode = *checked;
-                        // Every window follows the saved setting.
-                        settings_file::update(cx, |settings| settings.vim_mode = *checked);
-                        cx.notify();
-                    })),
-            ),
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(switch_row(
+                    "Use Vim keys in the editor",
+                    Switch::new("vim-mode")
+                        .checked(self.vim_mode)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.vim_mode = *checked;
+                            // Every window follows the saved setting.
+                            settings_file::update(cx, |settings| settings.vim_mode = *checked);
+                            cx.notify();
+                        })),
+                ))
+                // Off, there is no Insert mode for the option to follow.
+                .when(self.vim_mode, |this| {
+                    this.child(switch_row(
+                        "Absolute line numbers in Insert mode",
+                        Switch::new("absolute-line-numbers-in-insert")
+                            .checked(self.absolute_line_numbers_in_insert)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.absolute_line_numbers_in_insert = *checked;
+                                // Every window follows the saved setting.
+                                settings_file::update(cx, |settings| {
+                                    settings.absolute_line_numbers_in_insert = *checked
+                                });
+                                cx.notify();
+                            })),
+                    ))
+                }),
         );
         let attachments = section(
             "Attachments",
