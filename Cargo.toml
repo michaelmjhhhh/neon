@@ -78,7 +78,8 @@ strip = true
 #
 # gpui-base 0.7.3 draws the editor's line numbers and has no relative mode;
 # 0.12.0 has none either. patches/gpui-base is that release with
-# `set_relative_line_number` added, its tests and benches left out. A
+# `set_relative_line_number` and `set_caret_hidden` (for the Vim block
+# caret) added, its tests and benches left out. A
 # GPUI Kit upgrade needs this patch moved to the new gpui-base version.
 [patch.crates-io]
 block = { path = "patches/block" }

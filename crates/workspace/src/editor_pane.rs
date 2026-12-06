@@ -289,6 +289,7 @@ impl EditorPane {
     /// `j` changes neither.
     fn vim_changed(&mut self, cx: &mut Context<Self>) {
         self.sync_line_origin(cx);
+        self.sync_caret(cx);
         let status = self.vim_status();
         if self.shown_status != status {
             self.shown_status = status;
@@ -312,6 +313,18 @@ impl EditorPane {
             let origin = origin.map(|head| motion::row(text, head.min(text.len())));
             editor.set_relative_line_origin(origin, cx)
         });
+    }
+
+    /// The editor's thin caret only in Insert mode or without Vim keys. The
+    /// block caret drawn in its place has rounded corners, which would show
+    /// the thin caret's ends at its left edge.
+    fn sync_caret(&self, cx: &mut Context<Self>) {
+        let hidden = self
+            .vim
+            .as_ref()
+            .is_some_and(|vim| vim.mode != Mode::Insert);
+        self.editor
+            .update(cx, |editor, cx| editor.set_caret_hidden(hidden, cx));
     }
 
     /// An English keyboard while Normal mode has the keys, else the input
@@ -1842,8 +1855,8 @@ const BLOCK_CARET_TINT: f32 = 0.3;
 /// Normal mode's caret: a rounded block, tinted with the caret's color, with
 /// the character it is on drawn over it in the text color. It is as tall as
 /// the editor's own thin caret, which GPUI Kit centers in the line at 85% of
-/// its height, so the opaque block covers that caret, and switching modes
-/// keeps the caret's height.
+/// its height, so switching modes keeps the caret's height. The thin caret
+/// is hidden meanwhile; see [`EditorPane::sync_caret`].
 struct BlockCaret {
     /// The character the block is on, when it is not the editor's caret.
     offset: Option<usize>,

@@ -439,6 +439,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) scroll_beyond_last_line: Option<usize>,
     pub(super) cursor_surrounding_lines: Option<usize>,
     pub(super) blink_cursor: Entity<BlinkCursor>,
+    /// Paint no caret, for an application that draws its own.
+    caret_hidden: bool,
     pub(super) loading: bool,
     /// The cursors and selections.
     ///
@@ -814,6 +816,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             scroll_beyond_last_line: None,
             cursor_surrounding_lines: None,
             blink_cursor,
+            caret_hidden: false,
             undo_manager,
             inline_tokens: None,
             pending_token: None,
@@ -3544,6 +3547,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     pub(crate) fn show_cursor(&self, window: &Window, cx: &App) -> bool {
         (self.focus_handle.is_focused(window) || M::is_context_menu_open(self, cx))
             && !self.disabled
+            && !self.caret_hidden
             && self.blink_cursor.read(cx).visible()
             && window.is_window_active()
     }
@@ -11315,6 +11319,16 @@ impl InputBaseState<crate::input::EditorMode> {
             }
             *relative_line_number = relative;
         }
+        cx.notify();
+    }
+
+    /// Paint no caret, as for a Vim block caret the application draws over
+    /// the text itself: the thin caret would show past its rounded corners.
+    pub fn set_caret_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        if self.caret_hidden == hidden {
+            return;
+        }
+        self.caret_hidden = hidden;
         cx.notify();
     }
 
