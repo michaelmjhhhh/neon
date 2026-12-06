@@ -29,6 +29,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Fixed
+
+- Vim keys: the editor's thin Insert mode caret no longer shows through the corners of the Normal and Visual mode block caret.
+
 ## [0.25.0] - 2026-12-04
 
 ### Added
