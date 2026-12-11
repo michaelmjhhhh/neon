@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use markdown::{BlockSplice, MarkdownDocument, Outline, PARSER_OPTIONS, count_words, events};
+use markdown::{MarkdownDocument, Outline, PARSER_OPTIONS, count_words, events};
 
 /// About 12,000 lines of mixed prose, lists, code, tables, callouts,
 /// footnotes and Chinese text.
@@ -47,8 +47,6 @@ fn time(label: &str, runs: u32, mut f: impl FnMut()) {
 
 fn main() {
     let source = document(400);
-    let mut edited = source.clone();
-    edited.insert(source.floor_char_boundary(source.len() / 2), 'x');
 
     let mut args = std::env::args().skip(1);
     if let Some(step) = args.next() {
@@ -98,9 +96,4 @@ fn main() {
         "free a document",
         frees[frees.len() / 2].as_secs_f64() * 1000.
     );
-    let old = MarkdownDocument::parse(&source);
-    let new = MarkdownDocument::parse(&edited);
-    time("splice after one edit", 2000, || {
-        std::hint::black_box(BlockSplice::between(old.blocks(), new.blocks()));
-    });
 }

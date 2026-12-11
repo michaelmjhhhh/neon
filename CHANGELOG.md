@@ -42,6 +42,10 @@ Groups, in this order:
 
 - HTML and PDF export: a footnote reference written in another case than its note, such as `[^Note]` for `[^note]:`, now shares the note's number and links to it.
 
+### Performance
+
+- The preview no longer counts every word of the document each time it parses an edit; the status bar's count was already kept separately.
+
 ## [0.25.1] - 2026-12-07
 
 ### Fixed

@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 pub use config::{CONFIG_FILE_NAME, Config, Level, Resolver};
 pub use fix::{FixMode, FixOutcome, fix, minimal_edit};
-pub use rules::{RuleInfo, rules};
+pub use rules::rules;
 
 /// Replace `range` of the source with `text`.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -30,7 +30,6 @@ pub const PARSER_OPTIONS: Options = Options::ENABLE_TABLES
 pub struct MarkdownDocument {
     blocks: Vec<Block>,
     outline: Outline,
-    stats: DocumentStats,
 }
 
 impl MarkdownDocument {
@@ -103,19 +102,11 @@ impl MarkdownDocument {
                 }
             })
             .collect();
-        Some(Self {
-            blocks,
-            outline,
-            stats: DocumentStats::measure(source),
-        })
+        Some(Self { blocks, outline })
     }
 
     pub fn blocks(&self) -> &[Block] {
         &self.blocks
-    }
-
-    pub fn stats(&self) -> DocumentStats {
-        self.stats
     }
 
     /// Every heading, at any depth, with its anchor.
@@ -133,30 +124,6 @@ impl MarkdownDocument {
             .blocks
             .partition_point(|block| block.source_range.start <= offset);
         Some(following.saturating_sub(1))
-    }
-}
-
-/// Counts over the source text.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DocumentStats {
-    words: usize,
-    lines: usize,
-}
-
-impl DocumentStats {
-    fn measure(source: &str) -> Self {
-        Self {
-            words: crate::count_words(source),
-            lines: source.lines().count().max(1),
-        }
-    }
-
-    pub fn words(&self) -> usize {
-        self.words
-    }
-
-    pub fn lines(&self) -> usize {
-        self.lines
     }
 }
 
@@ -464,10 +431,6 @@ impl Table {
 
     pub fn rows(&self) -> &[Vec<InlineText>] {
         &self.rows
-    }
-
-    pub fn column_count(&self) -> usize {
-        self.alignments.len()
     }
 }
 
@@ -1249,7 +1212,7 @@ mod tests {
         let BlockKind::Table(table) = &kinds[0] else {
             panic!("expected a table");
         };
-        assert_eq!(table.column_count(), 2);
+        assert_eq!(table.alignments().len(), 2);
         assert_eq!(table.alignments()[1], ColumnAlignment::Right);
         assert_eq!(&**table.header()[0].text(), "a");
         assert_eq!(table.rows().len(), 2);
@@ -1435,11 +1398,5 @@ mod tests {
         );
         assert_eq!(document.block_ix_for_offset(source.len()), Some(2));
         assert_eq!(MarkdownDocument::parse("").block_ix_for_offset(0), None);
-    }
-
-    #[test]
-    fn counts_words_and_lines() {
-        let stats = MarkdownDocument::parse("one two\nthree\n").stats();
-        assert_eq!((stats.words(), stats.lines()), (3, 2));
     }
 }
