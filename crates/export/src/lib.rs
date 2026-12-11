@@ -35,14 +35,6 @@ impl ExportFormat {
             Self::Docx => "docx",
         }
     }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Html => "HTML",
-            Self::Pdf => "PDF",
-            Self::Docx => "Word",
-        }
-    }
 }
 
 /// The typography and page an export is set in.
