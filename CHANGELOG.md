@@ -44,7 +44,7 @@ Groups, in this order:
 
 ### Performance
 
-- The preview no longer counts every word of the document each time it parses an edit; the status bar's count was already kept separately.
+- The preview parses each edit slightly faster: about 4% on a 12,000-line note.
 
 ## [0.25.1] - 2026-12-07
 

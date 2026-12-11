@@ -1,8 +1,9 @@
 //! Markdown parsing for the preview, independent of any UI framework.
 //!
 //! A document is a flat list of top-level [`Block`]s. Each block carries a
-//! content fingerprint and a stable [`BlockId`], so after an edit the
-//! renderer reuses every block whose id it has already laid out. Text is
+//! content fingerprint, so the renderer can compare two parses of an edited
+//! document and lay out again only the blocks that changed, and a
+//! [`BlockId`] that stays the same when blocks before it move. Text is
 //! stored as `Arc<str>` so the renderer can share it without copying.
 
 mod document;
