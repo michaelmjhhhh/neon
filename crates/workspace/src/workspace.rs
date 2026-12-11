@@ -2605,7 +2605,8 @@ impl Workspace {
                                 .items_center()
                                 .gap_0p5()
                                 .h_6()
-                                .px_1p5()
+                                // The name starts where rows' icons do.
+                                .px_1()
                                 .rounded(theme.radius)
                                 .cursor_pointer()
                                 .hover(move |style| style.bg(hover_bg))
@@ -2634,11 +2635,21 @@ impl Workspace {
                                 ),
                         )
                         .when(total > 0 && !reading, |this| {
+                            let label = SharedString::from(format!(
+                                "{} Markdown {}",
+                                format_count(total),
+                                if total == 1 { "file" } else { "files" }
+                            ));
                             this.child(
                                 div()
+                                    .id("folder-file-count")
                                     .flex_none()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
+                                    .aria_label(label.clone())
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(label.clone()).build(window, cx)
+                                    })
                                     .child(format_count(total)),
                             )
                         }),
@@ -4044,6 +4055,9 @@ impl Render for Workspace {
         )
         .clamp(0., 1.);
         let content = if self.settings_open {
+            let width = self.sidebar_width(window, cx);
+            self.settings
+                .update(cx, |settings, cx| settings.set_sidebar_width(width, cx));
             self.settings.clone().into_any_element()
         } else if self.zen.is_some() {
             self.render_zen(window, cx).into_any_element()

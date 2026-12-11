@@ -718,7 +718,7 @@ impl Workspace {
         let summary: SharedString = if let Some(problem) = &search.problem {
             problem.clone()
         } else if empty_query {
-            "Find text in every Markdown file here.".into()
+            "Search every Markdown file in this folder.".into()
         } else if search.match_count == 0 {
             if searching {
                 "Searching…".into()

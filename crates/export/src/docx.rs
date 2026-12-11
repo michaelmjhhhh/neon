@@ -130,8 +130,10 @@ struct Writer<'a> {
     /// A list just ended; the next block keeps its distance from it.
     after_list: bool,
     footnote: bool,
-    /// The label a footnote's first paragraph opens with.
+    /// The number a footnote's first paragraph opens with.
     footnote_label: Option<String>,
+    /// Numbers notes as the preview and the HTML export do.
+    footnote_numbers: markdown::FootnoteNumbers,
     table: Option<TableState>,
     numberings: Vec<(w::AbstractNumbering, w::Numbering)>,
 }
@@ -199,6 +201,7 @@ impl<'a> Writer<'a> {
             after_list: false,
             footnote: false,
             footnote_label: None,
+            footnote_numbers: markdown::FootnoteNumbers::default(),
             table: None,
             numberings: Vec::new(),
         }
@@ -230,7 +233,8 @@ impl<'a> Writer<'a> {
                 self.push_run(w::Run::new().add_break(w::BreakType::TextWrapping));
             }
             Event::FootnoteReference(label) => {
-                let mut run = self.run(&format!("[{label}]")).color(LINK_COLOR);
+                let number = self.footnote_number(&label);
+                let mut run = self.run(&number.to_string());
                 run.run_property = run.run_property.vert_align(w::VertAlignType::SuperScript);
                 self.push_run(run);
             }
@@ -295,7 +299,8 @@ impl<'a> Writer<'a> {
             Tag::FootnoteDefinition(label) => {
                 self.finish_paragraph();
                 self.footnote = true;
-                self.footnote_label = Some(format!("[{label}] "));
+                let number = self.footnote_number(&label);
+                self.footnote_label = Some(format!("{number}. "));
             }
             Tag::Table(alignments) => {
                 self.finish_paragraph();
@@ -465,6 +470,10 @@ impl<'a> Writer<'a> {
     }
 
     /// A run of text in the current inline styles.
+    fn footnote_number(&mut self, label: &str) -> usize {
+        self.footnote_numbers.number(label)
+    }
+
     fn run(&self, text: &str) -> w::Run {
         let text: String = text.chars().filter(|c| is_xml_char(*c)).collect();
         let mut run = w::Run::new().add_text(text);
@@ -567,7 +576,7 @@ impl<'a> Writer<'a> {
             );
         }
         if let Some(label) = self.footnote_label.take() {
-            paragraph = paragraph.add_run(self.run(&label).color(LINK_COLOR));
+            paragraph = paragraph.add_run(self.run(&label));
         }
         // Word keeps one set of spacing per paragraph; build it whole so a
         // callout title after a list keeps its distance from the list.
@@ -1234,16 +1243,26 @@ mod tests {
     }
 
     #[test]
-    fn keeps_a_footnote_label_with_its_text() {
+    fn numbers_footnotes_in_the_order_they_first_appear() {
         let document = part(
-            &export("Note[^a].\n\n[^a]: The note.", &ExportStyle::default()),
+            &export(
+                "One[^b], two[^a], one again[^b].\n\n[^a]: Note a.\n[^b]: Note b.",
+                &ExportStyle::default(),
+            ),
             "word/document.xml",
         );
-        let definition = document
-            .split("<w:p ")
-            .find(|paragraph| paragraph.contains("The note."))
-            .unwrap();
-        assert!(definition.contains("[a] "));
+        let paragraph = |text: &str| {
+            document
+                .split("<w:p ")
+                .find(|paragraph| paragraph.contains(text))
+                .unwrap()
+                .to_owned()
+        };
+        // The number stays with the note's text, and `b`, referenced first,
+        // is note 1 though it is defined second.
+        assert!(paragraph("Note b.").contains("1. "));
+        assert!(paragraph("Note a.").contains("2. "));
+        assert!(!document.contains("[a]") && !document.contains("[b]"));
     }
 
     #[test]

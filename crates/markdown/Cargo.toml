@@ -8,3 +8,4 @@ publish.workspace = true
 [dependencies]
 foldhash.workspace = true
 pulldown-cmark.workspace = true
+unicase.workspace = true

@@ -46,6 +46,9 @@ anyhow = "1"
 # Content fingerprints: as strong as SipHash on the full 64 bits, several
 # times faster. Already linked through hashbrown.
 foldhash = "0.2"
+# Footnote labels match as pulldown-cmark matches them. Already linked
+# through pulldown-cmark.
+unicase = "2.10"
 
 [profile.dev]
 # GPUI is slow unoptimized; optimize dependencies even in dev builds so

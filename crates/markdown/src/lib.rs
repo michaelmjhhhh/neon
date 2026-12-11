@@ -8,6 +8,7 @@
 
 mod document;
 mod events;
+mod footnotes;
 mod inline;
 mod outline;
 mod splice;
@@ -15,10 +16,11 @@ mod word_count;
 
 pub use document::{
     Block, BlockId, BlockKind, Callout, CalloutTone, CodeBlock, ColumnAlignment, DocumentStats,
-    Heading, Image, ListItem, MarkdownDocument, MarkdownList, PARSER_OPTIONS, Property, Table,
-    callout_header,
+    Footnote, Heading, Image, ListItem, MarkdownDocument, MarkdownList, PARSER_OPTIONS, Property,
+    Table, callout_header,
 };
 pub use events::{MarkdownEvent, events};
+pub use footnotes::FootnoteNumbers;
 pub use inline::{InlineLink, InlineRun, InlineStyle, InlineText};
 pub use outline::{
     Outline, OutlineHeading, TocEntry, indent_levels, is_toc_marker, percent_decoded, slugify,

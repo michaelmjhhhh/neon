@@ -9,6 +9,7 @@ use pulldown_cmark::{
     Parser, Tag, TagEnd,
 };
 
+use crate::footnotes::FootnoteNumbers;
 use crate::inline::{InlineBuilder, InlineStyle, InlineText, literal_prefix};
 use crate::outline::{Outline, TocEntry, is_toc_marker};
 
@@ -65,7 +66,13 @@ impl MarkdownDocument {
                 kinds.push((BlockKind::TableOfContents(Arc::default()), range));
                 continue;
             }
-            if let Some(kind) = parser.block_from_event(event, range.clone()) {
+            if let Some(mut kind) = parser.block_from_event(event, range.clone()) {
+                // Notes that follow one another read as one group.
+                if let (BlockKind::Footnote(note), Some((BlockKind::Footnote(_), _))) =
+                    (&mut kind, kinds.last())
+                {
+                    note.starts_notes = false;
+                }
                 kinds.push((kind, range));
             }
         }
@@ -205,16 +212,46 @@ pub enum BlockKind {
     Callout(Callout),
     List(MarkdownList),
     Table(Table),
-    Footnote {
-        label: Arc<str>,
-        children: Vec<BlockKind>,
-    },
+    Footnote(Footnote),
     Html(Arc<str>),
     Rule,
     /// YAML front matter, read as the document's properties.
     FrontMatter(Vec<Property>),
     /// A paragraph of just `[TOC]`, shown as the document's headings.
     TableOfContents(Arc<[TocEntry]>),
+}
+
+/// A footnote's text, from a `[^label]: text` definition.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Footnote {
+    label: Arc<str>,
+    number: usize,
+    starts_notes: bool,
+    children: Vec<BlockKind>,
+}
+
+impl Footnote {
+    /// The label as written, `craft` in `[^craft]`.
+    pub fn label(&self) -> &Arc<str> {
+        &self.label
+    }
+
+    /// The note's number, counted in the order notes first appear, by
+    /// reference or definition, as in the HTML export. Its references show
+    /// the same number.
+    pub fn number(&self) -> usize {
+        self.number
+    }
+
+    /// Whether this note is the first of a run of notes, so a renderer can
+    /// set the run off from the text above it.
+    pub fn starts_notes(&self) -> bool {
+        self.starts_notes
+    }
+
+    pub fn children(&self) -> &[BlockKind] {
+        &self.children
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -464,7 +501,7 @@ pub(crate) fn scan_headings(source: &str, cancelled: impl Fn() -> bool) -> Optio
                 .finish();
             parser
                 .headings
-                .push((heading_level(level), text.text().clone(), range));
+                .push((heading_level(level), outline_text(&text), range));
         }
     }
     (!cancelled()).then_some(parser.headings)
@@ -478,6 +515,7 @@ struct BlockParser<'a> {
     pending_task: Option<bool>,
     /// Each heading built so far, at any depth, for the outline.
     headings: Vec<RawHeading>,
+    footnote_numbers: FootnoteNumbers,
 }
 
 impl<'a> BlockParser<'a> {
@@ -489,7 +527,12 @@ impl<'a> BlockParser<'a> {
                 .peekable(),
             pending_task: None,
             headings: Vec::new(),
+            footnote_numbers: FootnoteNumbers::default(),
         }
+    }
+
+    fn footnote_number(&mut self, label: &str) -> usize {
+        self.footnote_numbers.number(label)
     }
 
     /// Build the block that `event`, at `range` of the source, opens,
@@ -521,7 +564,7 @@ impl<'a> BlockParser<'a> {
                         .finish(),
                 };
                 self.headings
-                    .push((heading.level, heading.text.text().clone(), range));
+                    .push((heading.level, outline_text(&heading.text), range));
                 Some(BlockKind::Heading(heading))
             }
             Tag::CodeBlock(kind) => {
@@ -567,10 +610,15 @@ impl<'a> BlockParser<'a> {
                 items: self.collect_list_items(TagEnd::List(start.is_some())),
             })),
             Tag::Table(alignments) => Some(BlockKind::Table(self.collect_table(alignments))),
-            Tag::FootnoteDefinition(label) => Some(BlockKind::Footnote {
-                label: label.as_ref().into(),
-                children: self.collect_blocks_until(TagEnd::FootnoteDefinition),
-            }),
+            Tag::FootnoteDefinition(label) => {
+                let number = self.footnote_number(&label);
+                Some(BlockKind::Footnote(Footnote {
+                    label: label.as_ref().into(),
+                    number,
+                    starts_notes: true,
+                    children: self.collect_blocks_until(TagEnd::FootnoteDefinition),
+                }))
+            }
             other => {
                 // A tag this renderer has no block for: skip its contents.
                 self.skip_until(other.to_end());
@@ -722,9 +770,10 @@ impl<'a> BlockParser<'a> {
             Event::Code(code) | Event::InlineMath(code) => inline.push_code(&code),
             Event::InlineHtml(html) => inline.push_code(&html),
             Event::FootnoteReference(label) => {
-                inline.push_style(InlineStyle::LINK);
-                inline.push_text(&format!("[{label}]"));
-                inline.pop_style(InlineStyle::LINK);
+                let number = self.footnote_number(&label);
+                inline.push_style(InlineStyle::FOOTNOTE);
+                inline.push_text(&superscript(number));
+                inline.pop_style(InlineStyle::FOOTNOTE);
             }
             // A single newline breaks the line, as in Obsidian and Typora,
             // rather than joining the lines as CommonMark does.
@@ -986,6 +1035,42 @@ fn heading_level(level: HeadingLevel) -> u8 {
     }
 }
 
+/// A heading's text as the outline names it and its anchor is made from:
+/// without note references. A note's number depends on the notes above the
+/// heading, and the outline is read from the headings alone, so it would
+/// count differently; a link to the heading must not break when a note is
+/// added above it either.
+fn outline_text(text: &InlineText) -> Arc<str> {
+    let mut notes = text
+        .runs()
+        .iter()
+        .filter(|run| run.style().contains(InlineStyle::FOOTNOTE))
+        .map(|run| run.range())
+        .peekable();
+    if notes.peek().is_none() {
+        return text.text().clone();
+    }
+    let source = text.text();
+    let mut outline = String::with_capacity(source.len());
+    let mut at = 0;
+    for note in notes {
+        outline.push_str(&source[at..note.start]);
+        at = note.end;
+    }
+    outline.push_str(&source[at..]);
+    outline.into()
+}
+
+/// `number` in superscript digits, as a note reference reads in print.
+fn superscript(number: usize) -> String {
+    const DIGITS: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
+    number
+        .to_string()
+        .chars()
+        .map(|digit| DIGITS[digit.to_digit(10).unwrap_or(0) as usize])
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1002,6 +1087,89 @@ mod tests {
         match kind {
             BlockKind::Paragraph(text) => text,
             other => panic!("expected a paragraph, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn numbers_footnotes_in_the_order_they_first_appear() {
+        // `early` is defined before any reference, so it is note 1; `b` is
+        // referenced twice and keeps one number.
+        let mut source = String::from("[^early]: First.\n\nText[^b] and[^a] and[^b] and[^early].");
+        for ix in 0..9 {
+            source.push_str(&format!(" n[^n{ix}]"));
+        }
+        // References to notes with no definition stay text, so define all.
+        source.push_str("\n\n[^a]: A.\n[^b]: B.\n\nBetween.\n\n");
+        for ix in 0..9 {
+            source.push_str(&format!("[^n{ix}]: N{ix}.\n"));
+        }
+        let kinds = kinds(&source);
+
+        let text = paragraph(&kinds[1]);
+        assert!(text.text().starts_with("Text² and³ and² and¹."));
+        assert!(text.text().ends_with(" n¹²"));
+        let note_runs = text
+            .runs()
+            .iter()
+            .filter(|run| run.style().contains(InlineStyle::FOOTNOTE))
+            .count();
+        assert_eq!(note_runs, 13);
+
+        let notes: Vec<_> = kinds
+            .iter()
+            .filter_map(|kind| match kind {
+                BlockKind::Footnote(note) => Some(note),
+                _ => None,
+            })
+            .collect();
+        let numbers: Vec<_> = notes
+            .iter()
+            .map(|note| (note.label().as_ref(), note.number(), note.starts_notes()))
+            .take(5)
+            .collect();
+        // Each run of notes starts after other text: `early`, then `a` and
+        // `b` together, then `n0` to `n8` after "Between."
+        assert_eq!(
+            numbers,
+            [
+                ("early", 1, true),
+                ("a", 3, true),
+                ("b", 2, false),
+                ("n0", 4, true),
+                ("n1", 5, false),
+            ]
+        );
+        assert_eq!(notes.last().map(|note| note.number()), Some(12));
+    }
+
+    #[test]
+    fn a_reference_shares_its_number_with_a_note_spelled_in_another_case() {
+        let kinds = kinds("A[^Note] b[^ü].\n\n[^note]: Lower.\n[^Ü]: Upper.\n");
+        assert_eq!(paragraph(&kinds[0]).text().as_ref(), "A¹ b².");
+        let numbers: Vec<_> = kinds[1..]
+            .iter()
+            .map(|kind| match kind {
+                BlockKind::Footnote(note) => note.number(),
+                other => panic!("expected a note, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(numbers, [1, 2]);
+    }
+
+    #[test]
+    fn note_references_stay_out_of_heading_anchors() {
+        // The heading's note is number 2 in the document but would be 1 to
+        // an outline read from the headings alone.
+        let source = "Text[^a].\n\n## Intro[^b] and ==more==[^a]\n\n[^a]: A.\n[^b]: B.\n";
+        let document = MarkdownDocument::parse(source);
+        let BlockKind::Heading(heading) = document.blocks()[1].kind() else {
+            panic!("expected a heading");
+        };
+        assert_eq!(heading.text().text().as_ref(), "Intro² and more¹");
+        for outline in [document.outline(), &Outline::parse(source)] {
+            let heading = &outline.headings()[0];
+            assert_eq!(heading.text().as_ref(), "Intro and more");
+            assert_eq!(heading.anchor().as_ref(), "intro-and-more");
         }
     }
 

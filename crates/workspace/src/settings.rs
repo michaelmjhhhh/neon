@@ -76,6 +76,9 @@ pub(crate) struct LineNumbersChanged(pub(crate) bool);
 pub(crate) struct RelativeLineNumbersChanged(pub(crate) bool);
 
 pub(crate) struct SettingsView {
+    /// The workspace sidebar's width, so the sheet's edge stays put as
+    /// Settings opens. Unset, the sidebar's default.
+    sidebar_width: Option<gpui_kit::Pixels>,
     section: Section,
     typography: Entity<Typography>,
     /// The saved setting, not a window's temporary toggle.
@@ -129,6 +132,7 @@ impl SettingsView {
         ];
         let saved = settings_file::saved(cx);
         Self {
+            sidebar_width: None,
             section: Section::Appearance,
             typography,
             line_numbers: saved.line_numbers,
@@ -149,6 +153,13 @@ impl SettingsView {
             shortcuts: shortcuts::all(cx),
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
+        }
+    }
+
+    pub(crate) fn set_sidebar_width(&mut self, width: gpui_kit::Pixels, cx: &mut Context<Self>) {
+        if self.sidebar_width != Some(width) {
+            self.sidebar_width = Some(width);
+            cx.notify();
         }
     }
 
@@ -186,7 +197,9 @@ impl SettingsView {
             .flex()
             .flex_col()
             .flex_none()
-            .w(rems(SIDEBAR_WIDTH_REMS))
+            .w(self
+                .sidebar_width
+                .unwrap_or_else(|| window.rem_size() * SIDEBAR_WIDTH_REMS))
             .h_full()
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
@@ -223,7 +236,8 @@ impl SettingsView {
                             .small()
                             .w_full()
                             .h_7()
-                            .px_1p5()
+                            // Icons start under the "Settings" title.
+                            .px_1()
                             .selected(selected)
                             .accessibility_label(section.title())
                             .child(

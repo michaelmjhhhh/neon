@@ -24,6 +24,7 @@ pub fn render_html(source: &ExportSource, style: &ExportStyle) -> String {
     let events = Events {
         inner: markdown::events(source.markdown).into_iter(),
         source,
+        footnotes: markdown::FootnoteNumbers::default(),
     };
     pulldown_cmark::html::push_html(&mut body, events);
 
@@ -44,6 +45,11 @@ pub fn render_html(source: &ExportSource, style: &ExportStyle) -> String {
 struct Events<'a, 'b> {
     inner: std::vec::IntoIter<MarkdownEvent<'a>>,
     source: &'b ExportSource<'b>,
+    /// pulldown-cmark matches `[^Note]` to `[^note]:` but numbers and links
+    /// them by the label as written, so the two would get different numbers
+    /// and the reference's `#Note` would miss the note's `id="note"`. Every
+    /// spelling is written as the first one.
+    footnotes: markdown::FootnoteNumbers,
 }
 
 impl<'a> Iterator for Events<'a, '_> {
@@ -88,6 +94,12 @@ impl<'a> Iterator for Events<'a, '_> {
             } else {
                 "<span class=\"task\">\u{2610}</span> "
             })),
+            Event::FootnoteReference(label) => {
+                Event::FootnoteReference(self.footnotes.first_spelling(&label).to_string().into())
+            }
+            Event::Start(Tag::FootnoteDefinition(label)) => Event::Start(Tag::FootnoteDefinition(
+                self.footnotes.first_spelling(&label).to_string().into(),
+            )),
             Event::Start(Tag::Image {
                 dest_url, title, ..
             }) => {
@@ -398,6 +410,20 @@ mod tests {
         assert!(html.contains("<h1 id=\"intro\">Intro</h1>"));
         assert!(html.contains("<h3 id=\"deep\">Deep</h3>"));
         assert!(html.contains("<h1 id=\"intro-1\">Intro</h1>"));
+    }
+
+    #[test]
+    fn links_a_reference_to_its_note_whatever_the_case() {
+        let html = export(
+            "One[^Note], two[^b], again[^NOTE].\n\n[^b]: B.\n[^note]: N.\n",
+            &ExportStyle::default(),
+        );
+        // Every spelling is written as the first, so all three references
+        // link to the note's id and share its number.
+        assert_eq!(html.matches("href=\"#Note\">1</a>").count(), 2);
+        assert!(html.contains("href=\"#b\">2</a>"));
+        assert!(html.contains("id=\"Note\"><sup class=\"footnote-definition-label\">1</sup>"));
+        assert!(!html.contains("id=\"note\""));
     }
 
     #[test]

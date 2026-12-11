@@ -145,8 +145,12 @@ impl CodeHighlights {
         while let Some(kind) = pending.pop() {
             let code = match kind {
                 BlockKind::Code(code) => code,
-                BlockKind::Quote(children) | BlockKind::Footnote { children, .. } => {
+                BlockKind::Quote(children) => {
                     pending.extend(children);
+                    continue;
+                }
+                BlockKind::Footnote(note) => {
+                    pending.extend(note.children());
                     continue;
                 }
                 BlockKind::Callout(callout) => {

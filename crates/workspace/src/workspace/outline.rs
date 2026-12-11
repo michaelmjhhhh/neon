@@ -337,7 +337,9 @@ impl Render for OutlineView {
                         .h_7()
                         .px_0()
                         .py_0()
-                        .pl(rem * 0.5)
+                        // Text starts on the sidebar's leading line, where
+                        // the Files tree's icons and the headers start.
+                        .pl(rem * 0.25)
                         .pr(rem * 0.5)
                         .rounded(radius)
                         .text_sm()

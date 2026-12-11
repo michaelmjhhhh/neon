@@ -3,8 +3,10 @@ use std::time::Duration;
 use std::time::Instant;
 
 use gpui_kit::component::input::{EditorState, RopeExt as _};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Task, Window, div, px,
+    Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
 };
 use markdown_preview::MarkdownPreview;
 
@@ -141,8 +143,14 @@ impl Render for ScrollMetrics {
             .fps
             .map_or_else(|| "— FPS".to_string(), |fps| format!("{fps} FPS"));
         // The number keeps a slot as wide as "100%", so the word count
-        // beside it stays put while it changes.
+        // beside it stays put while it changes. A bare percentage could be
+        // the zoom, so the tooltip says what it counts.
+        let percent = self.viewed_percent;
         let progress = div()
+            .id("viewed-percent")
+            .tooltip(move |window, cx| {
+                Tooltip::new(format!("Scrolled through {percent}% of the note")).build(window, cx)
+            })
             .min_w_8()
             .flex()
             .justify_end()
