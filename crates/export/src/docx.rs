@@ -132,9 +132,8 @@ struct Writer<'a> {
     footnote: bool,
     /// The number a footnote's first paragraph opens with.
     footnote_label: Option<String>,
-    /// Each footnote label's number, in the order labels first appear, as
-    /// the preview and the HTML export number them.
-    footnote_numbers: HashMap<String, usize>,
+    /// Numbers notes as the preview and the HTML export do.
+    footnote_numbers: markdown::FootnoteNumbers,
     table: Option<TableState>,
     numberings: Vec<(w::AbstractNumbering, w::Numbering)>,
 }
@@ -202,7 +201,7 @@ impl<'a> Writer<'a> {
             after_list: false,
             footnote: false,
             footnote_label: None,
-            footnote_numbers: HashMap::new(),
+            footnote_numbers: markdown::FootnoteNumbers::default(),
             table: None,
             numberings: Vec::new(),
         }
@@ -471,14 +470,8 @@ impl<'a> Writer<'a> {
     }
 
     /// A run of text in the current inline styles.
-    /// The number of the footnote `label`, given the next one if the label
-    /// is new.
     fn footnote_number(&mut self, label: &str) -> usize {
-        let next = self.footnote_numbers.len() + 1;
-        *self
-            .footnote_numbers
-            .entry(label.to_owned())
-            .or_insert(next)
+        self.footnote_numbers.number(label)
     }
 
     fn run(&self, text: &str) -> w::Run {

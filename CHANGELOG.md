@@ -36,6 +36,11 @@ Groups, in this order:
 - The sidebar's folder name, Outline headings and Settings sections start on the same line as the other sidebar views, and Settings keeps the sidebar's width, so the page no longer shifts as it opens.
 - The status bar's percentage and the number beside the folder's name say what they count when you point at them.
 - Folder search, before you type, names what it searches: every Markdown file in this folder.
+- A heading's anchor and its name in the Outline leave out its footnote references, so `## Intro[^1]` links as `#intro` and the link holds when notes are added above it.
+
+### Fixed
+
+- HTML and PDF export: a footnote reference written in another case than its note, such as `[^Note]` for `[^note]:`, now shares the note's number and links to it.
 
 ## [0.25.1] - 2026-12-07
 

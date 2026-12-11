@@ -8,6 +8,7 @@
 
 mod document;
 mod events;
+mod footnotes;
 mod inline;
 mod outline;
 mod splice;
@@ -19,6 +20,7 @@ pub use document::{
     Table, callout_header,
 };
 pub use events::{MarkdownEvent, events};
+pub use footnotes::FootnoteNumbers;
 pub use inline::{InlineLink, InlineRun, InlineStyle, InlineText};
 pub use outline::{
     Outline, OutlineHeading, TocEntry, indent_levels, is_toc_marker, percent_decoded, slugify,
