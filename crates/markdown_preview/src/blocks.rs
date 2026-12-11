@@ -12,15 +12,15 @@ use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::{
-    AnyElement, App, Bounds, ElementId, Entity, FontStyle, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement as _, InteractiveText, IntoElement, LineLayout, ObjectFit,
-    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, StrikethroughStyle,
-    Styled as _, StyledImage as _, StyledText, TextAlign, TextLayout, UnderlineStyle, WeakEntity,
-    WrapBoundary, WrappedLineLayout, canvas, div, fill, img, point, prelude::FluentBuilder as _,
-    px, relative, rems, size,
+    AnyElement, App, Bounds, ElementId, Entity, FontFeatures, FontStyle, FontWeight,
+    HighlightStyle, Hsla, InteractiveElement as _, InteractiveText, IntoElement, LineLayout,
+    ObjectFit, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
+    StrikethroughStyle, Styled as _, StyledImage as _, StyledText, TextAlign, TextLayout,
+    UnderlineStyle, WeakEntity, WrapBoundary, WrappedLineLayout, canvas, div, fill, img, point,
+    prelude::FluentBuilder as _, px, relative, rems, size,
 };
 use markdown::{
-    Block, BlockKind, Callout, CalloutTone, CodeBlock, ColumnAlignment, Heading, Image,
+    Block, BlockKind, Callout, CalloutTone, CodeBlock, ColumnAlignment, Footnote, Heading, Image,
     InlineStyle, InlineText, MarkdownList, Property, Table, TocEntry,
 };
 
@@ -35,6 +35,9 @@ const MAX_READING_WIDTH_REMS: f32 = 38.;
 /// Leading for running text. A little more than the UI's, so paragraphs set
 /// in a serif stay open and easy to track from line to line.
 const BODY_LINE_HEIGHT: f32 = 1.7;
+/// Notes are set smaller than the text, and closer: a 1.7 leading at
+/// their size leaves each wrapped line floating apart from the next.
+const NOTE_LINE_HEIGHT: f32 = 1.5;
 
 /// The narrowest a table column gets before the table scrolls sideways.
 const TABLE_CELL_MIN_REMS: f32 = 6.;
@@ -49,6 +52,9 @@ pub(crate) struct BlockLayout {
     /// The monospace family for code inside text; see
     /// [`inline_code_family`].
     pub(crate) inline_code_family: SharedString,
+    /// The family note references are set in; see
+    /// [`note_reference_family`].
+    pub(crate) note_reference_family: SharedString,
     pub(crate) font_scale: f32,
     /// Leading and trailing insets in place of the centered reading column.
     pub(crate) column_insets: Option<(Pixels, Pixels)>,
@@ -72,6 +78,7 @@ pub(crate) fn render_block(
     let BlockLayout {
         font_family,
         inline_code_family,
+        note_reference_family,
         font_scale,
         column_insets,
         readable_line_length,
@@ -82,6 +89,7 @@ pub(crate) fn render_block(
     let mut renderer = BlockRenderer::new(base_dir, image_cache, code_highlights, preview, cx);
     renderer.font_scale = font_scale;
     renderer.palette.inline_code_font_family = inline_code_family.clone();
+    renderer.palette.note_reference_font_family = note_reference_family.clone();
     let (content, continues_list) = match (block.kind(), list_items) {
         (BlockKind::List(list), Some(items)) => {
             let continues = items.end < list.items().len();
@@ -95,6 +103,8 @@ pub(crate) fn render_block(
         BlockKind::Heading(heading) => Some(heading.level()),
         _ => None,
     };
+    // Notes sit closer to one another than paragraphs do, as one group.
+    let is_note = matches!(block.kind(), BlockKind::Footnote(_));
 
     // Each immutable row owns its child identity namespace. Chunked lists use
     // content-derived row ids, so an unchanged chunk keeps its element state.
@@ -121,7 +131,7 @@ pub(crate) fn render_block(
                         this.pb_1()
                     } else if heading_level == Some(1) {
                         this.pb_3()
-                    } else if heading_level.is_some() {
+                    } else if heading_level.is_some() || is_note {
                         this.pb_2()
                     } else {
                         this.pb_4()
@@ -160,6 +170,7 @@ struct Palette {
     radius_lg: Pixels,
     mono_font_family: SharedString,
     inline_code_font_family: SharedString,
+    note_reference_font_family: SharedString,
 }
 
 struct BlockRenderer<'a> {
@@ -172,6 +183,8 @@ struct BlockRenderer<'a> {
     /// immutable, so the same content always yields the same ids.
     next_id: usize,
     font_scale: f32,
+    /// The leading of running text, tighter inside a note.
+    line_height: f32,
 }
 
 impl<'a> BlockRenderer<'a> {
@@ -213,9 +226,11 @@ impl<'a> BlockRenderer<'a> {
                 radius_lg: theme.radius_lg,
                 mono_font_family: theme.mono_font_family.clone(),
                 inline_code_font_family: theme.mono_font_family.clone(),
+                note_reference_font_family: theme.font_family.clone(),
             },
             next_id: 0,
             font_scale: 1.,
+            line_height: BODY_LINE_HEIGHT,
         }
     }
 
@@ -235,7 +250,7 @@ impl<'a> BlockRenderer<'a> {
             BlockKind::FrontMatter(properties) => self.render_properties(properties),
             BlockKind::List(list) => self.render_list(list),
             BlockKind::Table(table) => self.render_table(table),
-            BlockKind::Footnote { label, children } => self.render_footnote(label, children),
+            BlockKind::Footnote(note) => self.render_footnote(note),
             BlockKind::Html(html) => self.render_html(html),
             BlockKind::TableOfContents(entries) => self.render_contents(entries),
             BlockKind::Rule => div()
@@ -327,7 +342,7 @@ impl<'a> BlockRenderer<'a> {
 
     fn render_paragraph(&mut self, text: &InlineText) -> AnyElement {
         div()
-            .line_height(relative(BODY_LINE_HEIGHT))
+            .line_height(relative(self.line_height))
             .child(self.render_inline(text))
             .into_any_element()
     }
@@ -338,14 +353,18 @@ impl<'a> BlockRenderer<'a> {
             .runs()
             .iter()
             .map(|run| (run.range(), highlight_style(run.style(), palette)));
-        let code_fonts = text
-            .runs()
-            .iter()
-            .filter(|run| run.style().contains(InlineStyle::CODE))
-            .map(|run| (run.range(), palette.inline_code_font_family.clone()));
+        let family_overrides = text.runs().iter().filter_map(|run| {
+            if run.style().contains(InlineStyle::CODE) {
+                Some((run.range(), palette.inline_code_font_family.clone()))
+            } else if run.style().contains(InlineStyle::FOOTNOTE) {
+                Some((run.range(), palette.note_reference_font_family.clone()))
+            } else {
+                None
+            }
+        });
         let styled = StyledText::new(SharedString::from(text.text().clone()))
             .with_highlights(highlights)
-            .with_font_family_overrides(code_fonts);
+            .with_font_family_overrides(family_overrides);
         let backgrounds = run_backgrounds(text, palette);
         let layout = styled.layout().clone();
         let radius = palette.radius * 0.75;
@@ -525,7 +544,7 @@ impl<'a> BlockRenderer<'a> {
             .py_3()
             .rounded(palette.radius_lg)
             .bg(color.opacity(0.1))
-            .line_height(relative(BODY_LINE_HEIGHT))
+            .line_height(relative(self.line_height))
             .child(
                 div()
                     .flex()
@@ -606,7 +625,7 @@ impl<'a> BlockRenderer<'a> {
                 let marker = match (item.task(), list.start()) {
                     (Some(checked), _) => div()
                         // Centered on the first line of the item's text.
-                        .mt(rems((BODY_LINE_HEIGHT * self.font_scale - 1.) / 2.))
+                        .mt(rems((self.line_height * self.font_scale - 1.) / 2.))
                         .child(self.render_task_marker(checked))
                         .into_any_element(),
                     (None, Some(start)) => div()
@@ -628,7 +647,7 @@ impl<'a> BlockRenderer<'a> {
                     .flex_row()
                     .items_start()
                     .gap_2()
-                    .line_height(relative(BODY_LINE_HEIGHT))
+                    .line_height(relative(self.line_height))
                     .when(done, |this| this.text_color(self.palette.muted_foreground))
                     // A fixed lane keeps item text aligned whatever the marker.
                     .child(div().flex_none().w_6().flex().justify_end().child(marker))
@@ -732,20 +751,44 @@ impl<'a> BlockRenderer<'a> {
             .into_any_element()
     }
 
-    fn render_footnote(&mut self, label: &Arc<str>, children: &[BlockKind]) -> AnyElement {
-        let children = self.render_children(children);
-        div()
+    /// A note, set smaller than the text, its number in a lane of its own
+    /// so the notes' text aligns. The first of a run of notes opens with a
+    /// short rule that sets the notes off from the text, as in a book.
+    fn render_footnote(&mut self, note: &Footnote) -> AnyElement {
+        let body_line_height = std::mem::replace(&mut self.line_height, NOTE_LINE_HEIGHT);
+        let children = self.render_children(note.children());
+        self.line_height = body_line_height;
+        let palette = &self.palette;
+        let number = div()
+            .flex()
+            .flex_none()
+            .justify_end()
+            // Wide enough for "99." in the notes' size.
+            .min_w(rems(1.5 * self.font_scale))
+            .line_height(relative(NOTE_LINE_HEIGHT))
+            .text_color(palette.muted_foreground)
+            .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+            .child(SharedString::from(format!("{}.", note.number())));
+        let row = div()
             .flex()
             .flex_row()
             .gap_2()
+            .child(number)
+            .child(div().flex_1().min_w_0().child(children));
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
             .text_size(rems(0.875 * self.font_scale))
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(self.palette.link)
-                    .child(SharedString::from(format!("[{label}]"))),
-            )
-            .child(div().flex_1().min_w_0().child(children))
+            .when(note.starts_notes(), |this| {
+                this.pt_2().child(
+                    div()
+                        .w(rems(4. * self.font_scale))
+                        .border_t_1()
+                        .border_color(palette.border),
+                )
+            })
+            .child(row)
             .into_any_element()
     }
 
@@ -800,7 +843,7 @@ impl<'a> BlockRenderer<'a> {
             .flex()
             .flex_col()
             .gap_1()
-            .line_height(relative(BODY_LINE_HEIGHT))
+            .line_height(relative(self.line_height))
             .child(label)
             .child(div().flex().flex_col().children(rows))
             .into_any_element()
@@ -861,6 +904,49 @@ fn capitalized(word: &str) -> String {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
     }
+}
+
+/// The families inline runs are set in when they differ from the text's.
+#[derive(Clone)]
+pub(crate) struct InlineFamilies {
+    pub(crate) code: SharedString,
+    pub(crate) note: SharedString,
+}
+
+/// Families with every superscript digit, for text families that lack some.
+/// Georgia comes with macOS and sits well beside a book face.
+const NOTE_REFERENCE_ALTERNATES: [&str; 1] = ["Georgia"];
+
+/// The family note references, such as `¹²`, are set in: the text's own
+/// when it has every superscript digit, so references read as part of the
+/// text. Charter has ¹²³ but not ⁴ to ⁹; setting each digit in whatever
+/// face has it would mix faces between notes 3 and 4, so a family with all
+/// ten sets them all.
+pub(crate) fn note_reference_family(text_family: &SharedString, cx: &App) -> SharedString {
+    const DIGITS: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
+    let text_system = cx.text_system();
+    let has_digits = |family: &SharedString, installed: bool| {
+        let font_id = text_system.resolve_font(&gpui_kit::font(family.clone()));
+        // An unknown family resolves to a fallback rather than failing.
+        if installed
+            && text_system
+                .get_font_for_id(font_id)
+                .is_none_or(|font| font.family != *family)
+        {
+            return false;
+        }
+        DIGITS
+            .iter()
+            .all(|&digit| text_system.advance(font_id, px(16.), digit).is_ok())
+    };
+    if has_digits(text_family, false) {
+        return text_family.clone();
+    }
+    NOTE_REFERENCE_ALTERNATES
+        .iter()
+        .map(|family| SharedString::from(*family))
+        .find(|family| has_digits(family, true))
+        .unwrap_or_else(|| text_family.clone())
 }
 
 /// Monospace families code inside text may use in place of the theme's.

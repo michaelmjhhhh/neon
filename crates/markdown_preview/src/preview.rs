@@ -21,7 +21,9 @@ use gpui_kit::{
 use markdown::MarkdownDocument;
 
 use crate::KEY_CONTEXT;
-use crate::blocks::{BlockLayout, inline_code_family, render_block};
+use crate::blocks::{
+    BlockLayout, InlineFamilies, inline_code_family, note_reference_family, render_block,
+};
 use crate::code_highlight::{CodeHighlights, Highlighters};
 use crate::image_cache::PreviewImageCache;
 use crate::rows::PreviewRows;
@@ -125,12 +127,12 @@ pub struct MarkdownPreview {
     suspended_scroll: Option<(usize, Pixels)>,
     pending_reveal_offset: Option<usize>,
     font_family: Option<gpui_kit::SharedString>,
-    /// The family code inside text is set in, for the text and monospace
-    /// families it was chosen for.
-    inline_code_family: Option<(
+    /// The families code inside text and note references are set in, for
+    /// the text and monospace families they were chosen for.
+    inline_families: Option<(
         gpui_kit::SharedString,
         gpui_kit::SharedString,
-        gpui_kit::SharedString,
+        InlineFamilies,
     )>,
     font_scale: f32,
     /// Leading and trailing insets that replace the centered reading column.
@@ -200,7 +202,7 @@ impl MarkdownPreview {
             suspended_scroll: None,
             pending_reveal_offset: None,
             font_family: None,
-            inline_code_family: None,
+            inline_families: None,
             font_scale: 1.,
             column_insets: None,
             readable_line_length: false,
@@ -930,19 +932,23 @@ impl Render for MarkdownPreview {
             .clone()
             .unwrap_or_else(|| cx.theme().font_family.clone());
         let mono_family = cx.theme().mono_font_family.clone();
-        let inline_code_family = match &self.inline_code_family {
+        let inline_families = match &self.inline_families {
             Some((text, mono, chosen)) if *text == font_family && *mono == mono_family => {
                 chosen.clone()
             }
             _ => {
-                let chosen = inline_code_family(&font_family, &mono_family, cx);
-                self.inline_code_family = Some((font_family.clone(), mono_family, chosen.clone()));
+                let chosen = InlineFamilies {
+                    code: inline_code_family(&font_family, &mono_family, cx),
+                    note: note_reference_family(&font_family, cx),
+                };
+                self.inline_families = Some((font_family.clone(), mono_family, chosen.clone()));
                 chosen
             }
         };
         let layout = BlockLayout {
             font_family,
-            inline_code_family,
+            inline_code_family: inline_families.code,
+            note_reference_family: inline_families.note,
             font_scale: self.font_scale,
             column_insets: self.column_insets,
             readable_line_length: self.readable_line_length,

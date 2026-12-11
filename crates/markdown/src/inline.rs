@@ -14,6 +14,8 @@ impl InlineStyle {
     pub const LINK: Self = Self(1 << 4);
     /// `==marked==` text, as in Obsidian and Typora.
     pub const HIGHLIGHT: Self = Self(1 << 5);
+    /// A footnote reference, its number in superscript digits.
+    pub const FOOTNOTE: Self = Self(1 << 6);
 
     pub fn is_plain(self) -> bool {
         self.0 == 0
