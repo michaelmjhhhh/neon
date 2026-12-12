@@ -10,16 +10,25 @@ pub(super) fn trailing_spaces(cx: &Context<'_>, _: &Options, sink: &mut Sink<'_,
         return;
     }
     let source = cx.source;
+    let bytes = source.as_bytes();
     let mut breaks = cx.hard_breaks.iter().peekable();
+    let mut prot_ix = 0usize;
+    let protected = &cx.protected;
     for line in 0..cx.lines.count() {
         let content = cx.lines.content(source, line);
-        let text = &source[content.clone()];
-        let kept = text.trim_end_matches([' ', '\t']).len();
-        if kept == text.len() {
+        if content.is_empty() || !matches!(bytes[content.end - 1], b' ' | b'\t') {
             continue;
         }
+        let text = &source[content.clone()];
+        let kept = text.trim_end_matches([' ', '\t']).len();
         let spaces = content.start + kept..content.end;
-        if cx.is_protected(&spaces) {
+        while prot_ix < protected.len() && protected[prot_ix].end <= spaces.start {
+            prot_ix += 1;
+        }
+        if protected
+            .get(prot_ix)
+            .is_some_and(|p| p.start < spaces.end)
+        {
             continue;
         }
         while breaks.next_if(|hard| hard.start < spaces.start).is_some() {}
@@ -74,9 +83,28 @@ pub(super) fn consecutive_blank_lines(
         _ => 1,
     };
     let source = cx.source;
+    let bytes = source.as_bytes();
     let count = cx.lines.count();
-    let blank =
-        |line: usize| cx.lines.is_blank(source, line) && !cx.is_protected(&cx.lines.full(line));
+    let protected = &cx.protected;
+    let mut prot_ix = 0usize;
+    let mut blank = |line: usize| {
+        let content = cx.lines.content(source, line);
+        if !content.is_empty()
+            && (!matches!(bytes[content.start], b' ' | b'\t')
+                || !bytes[content.clone()]
+                    .iter()
+                    .all(|&b| b == b' ' || b == b'\t'))
+        {
+            return false;
+        }
+        let full = cx.lines.full(line);
+        while prot_ix < protected.len() && protected[prot_ix].end <= full.start {
+            prot_ix += 1;
+        }
+        !protected
+            .get(prot_ix)
+            .is_some_and(|p| p.start < full.end)
+    };
     let mut line = 0;
     while line < count {
         if !blank(line) {

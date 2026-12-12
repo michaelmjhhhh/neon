@@ -45,6 +45,7 @@ Groups, in this order:
 ### Performance
 
 - The preview parses each edit slightly faster: about 4% on a 12,000-line note.
+- Fix Lint Issues runs about 2x faster across all rules on a 12,000-line note (about 12.9 ms instead of 27.2 ms).
 
 ## [0.25.1] - 2026-12-07
 

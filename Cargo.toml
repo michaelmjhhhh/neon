@@ -49,6 +49,8 @@ foldhash = "0.2"
 # Footnote labels match as pulldown-cmark matches them. Already linked
 # through pulldown-cmark.
 unicase = "2.10"
+# SIMD byte and substring search. Already linked through regex.
+memchr = "2"
 
 [profile.dev]
 # GPUI is slow unoptimized; optimize dependencies even in dev builds so

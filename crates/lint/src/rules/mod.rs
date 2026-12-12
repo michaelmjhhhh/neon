@@ -104,6 +104,9 @@ impl Sink<'_, '_> {
 /// insertions at one place; `None` if two overlap, which no rule should
 /// make.
 fn normalize(mut edits: Vec<Edit>) -> Option<Vec<Edit>> {
+    if edits.len() <= 1 {
+        return Some(edits);
+    }
     edits.sort_by_key(|edit| (edit.range.start, edit.range.end));
     let mut joined: Vec<Edit> = Vec::with_capacity(edits.len());
     for edit in edits {

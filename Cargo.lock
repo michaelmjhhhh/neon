@@ -3901,7 +3901,9 @@ name = "lint"
 version = "0.25.1"
 dependencies = [
  "foldhash 0.2.0",
+ "memchr",
  "pulldown-cmark",
+ "rayon",
  "regex",
  "serde",
  "tempfile",

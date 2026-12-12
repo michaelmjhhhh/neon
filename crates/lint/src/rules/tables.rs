@@ -73,10 +73,23 @@ fn align(cx: &Context<'_>, table: &Table) -> Option<Vec<Edit>> {
         return None;
     }
 
+    let cell_widths: Vec<Vec<usize>> = rows
+        .iter()
+        .map(|(_, cells)| {
+            cells
+                .iter()
+                .map(|cell| {
+                    let s = &source[cell.clone()];
+                    if s.is_ascii() { s.len() } else { s.width() }
+                })
+                .collect()
+        })
+        .collect();
     let widths: Vec<usize> = (0..columns)
         .map(|column| {
-            rows.iter()
-                .map(|(_, cells)| source[cells[column].clone()].width())
+            cell_widths
+                .iter()
+                .map(|row| row[column])
                 .max()
                 .unwrap_or(0)
                 .max(3)
@@ -84,13 +97,13 @@ fn align(cx: &Context<'_>, table: &Table) -> Option<Vec<Edit>> {
         .collect();
 
     let mut edits = Vec::new();
-    for (line, cells) in &rows {
+    for ((line, cells), row_widths) in rows.iter().zip(&cell_widths) {
         let content = lines.content(source, *line);
         let row_start = edits.len();
         let mut gap_start = content.start;
         let mut gap = String::from("| ");
         for (column, cell) in cells.iter().enumerate() {
-            let padding = widths[column] - source[cell.clone()].width();
+            let padding = widths[column] - row_widths[column];
             let (left, right) = match table.alignments[column] {
                 Alignment::Right => (padding, 0),
                 Alignment::Center => (padding / 2, padding - padding / 2),
@@ -161,7 +174,7 @@ fn trim(source: &str, cell: &Range<usize>) -> Range<usize> {
 }
 
 fn only(text: &str, allowed: &[char]) -> bool {
-    text.chars().all(|ch| allowed.contains(&ch))
+    text.bytes().all(|b| allowed.iter().any(|&c| c as u32 == b as u32))
 }
 
 #[cfg(test)]
