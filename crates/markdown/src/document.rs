@@ -159,10 +159,9 @@ impl MarkdownDocument {
     /// Try to update this document incrementally given only the changed byte
     /// ranges and closures that fetch slices from the old and new sources.
     ///
-    /// Returns `None` when a non-local construct (link reference definitions,
-    /// footnotes, unclosed fences, TOC changes, etc.) requires a full parse.
-    /// When `Some` is returned, the resulting document is guaranteed to match
-    /// `MarkdownDocument::parse` on the full new source.
+    /// Returns `None` to fall back to a full parse for constructs that cross
+    /// the edited window (reference definitions, footnotes, metadata
+    /// delimiters, TOC changes, or unclosed containers).
     pub fn try_update_incremental(
         &self,
         edit_old: Range<usize>,
@@ -254,20 +253,19 @@ impl MarkdownDocument {
         }
 
         let old_window = slice_old(win_start..old_win_end);
-        if memchr::memmem::find(old_window.as_bytes(), b"[^").is_some() {
+        if memchr::memmem::find(old_window.as_bytes(), b"[^").is_some()
+            || has_metadata_delimiter(&old_window)
+        {
             return None;
         }
         let new_window = slice_new(win_start..new_win_end);
-        if memchr::memmem::find(new_window.as_bytes(), b"[^").is_some() {
+        if memchr::memmem::find(new_window.as_bytes(), b"[^").is_some()
+            || has_metadata_delimiter(&new_window)
+        {
             return None;
         }
 
-        let options = if win_start == 0 {
-            PARSER_OPTIONS
-        } else {
-            PARSER_OPTIONS - Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
-        };
-        let mut parser = BlockParser::new(&new_window, options);
+        let mut parser = BlockParser::new(&new_window, PARSER_OPTIONS);
         let mut window_kinds: Vec<(BlockKind, Range<usize>, bool)> = Vec::new();
         while let Some((event, range)) = parser.events.next() {
             if matches!(event, Event::Start(Tag::Paragraph))
@@ -486,6 +484,17 @@ fn has_blank_line_after_first_newline(text: &str) -> bool {
         line_start = line_end + 1;
     }
     false
+}
+
+/// Whether `text` has a line that could open or close a YAML metadata block:
+/// `---`, possibly after container markers, or `...`. pulldown-cmark opens one
+/// at any block start and closes it at the next such line, however far away, so
+/// a window holding one cannot be parsed alone.
+fn has_metadata_delimiter(text: &str) -> bool {
+    text.split('\n').any(|line| {
+        // Openers may follow quote or list markers; closers start the line.
+        line.trim_end().ends_with("---") || line.starts_with("...")
+    })
 }
 
 fn shift_range(range: &Range<usize>, delta: isize) -> Range<usize> {
@@ -1855,6 +1864,27 @@ mod tests {
                 "block {ix} source_range mismatch for {label}"
             );
             assert_eq!(a.kind(), e.kind(), "block {ix} kind mismatch for {label}");
+            if let (BlockKind::List(actual_list), BlockKind::List(expected_list)) =
+                (a.kind(), e.kind())
+            {
+                assert_eq!(
+                    actual_list.items().len(),
+                    expected_list.items().len(),
+                    "block {ix} list item count mismatch for {label}"
+                );
+                for (item_ix, (ai, ei)) in actual_list
+                    .items()
+                    .iter()
+                    .zip(expected_list.items())
+                    .enumerate()
+                {
+                    assert_eq!(
+                        ai.source_range_in(a.source_range().start),
+                        ei.source_range_in(e.source_range().start),
+                        "block {ix} item {item_ix} source_range mismatch for {label}"
+                    );
+                }
+            }
         }
     }
 
@@ -1902,7 +1932,8 @@ same
 Ending paragraph.
 ";
         let doc = MarkdownDocument::parse(base);
-        let edits: &[(&str, fn(&str) -> String)] = &[
+        type EditCase = (&'static str, fn(&str) -> String);
+        let edits: &[EditCase] = &[
             ("type in paragraph", |s| s.replace("Paragraph in A.", "Paragraph in A, edited!")),
             ("add highlight", |s| s.replace("Paragraph in A.", "Paragraph ==in A==.")),
             ("split paragraph", |s| s.replace("Paragraph in A.", "First.\n\nSecond.")),
@@ -1972,5 +2003,127 @@ Ending paragraph.
         let doc = MarkdownDocument::parse(base);
         let updated = doc.update(base, &edited);
         assert_same_document(&updated, &MarkdownDocument::parse(&edited), "crlf utf8");
+    }
+
+    #[test]
+    fn incremental_update_falls_back_on_metadata_delimiters() {
+        let cases = [
+            (
+                "closing metadata delimiter added far below",
+                "---\ntitle: x\ntags: a\n\n# Heading\n\nbody\n\nmore\n",
+                "---\ntitle: x\ntags: a\n\n# Heading\n\nbody\n\n---\n\nmore\n",
+            ),
+            (
+                "mid-document metadata block opened and closed",
+                "t\n\n---\n",
+                "t\n\n---\nt\n---",
+            ),
+            (
+                "metadata opener after list marker",
+                "* ---\np\n\nbody\n",
+                "* ---\np\n\n---\n",
+            ),
+            (
+                "metadata opener after quote marker",
+                "> ---\np\n\nbody\n",
+                "> ---\np\n\n...\n",
+            ),
+        ];
+        for (label, old, new) in cases {
+            let doc = MarkdownDocument::parse(old);
+            let updated = doc.update(old, new);
+            let full = MarkdownDocument::parse(new);
+            assert_same_document(&updated, &full, label);
+            let reverted = updated.update(new, old);
+            assert_same_document(&reverted, &doc, &format!("revert {label}"));
+        }
+    }
+
+    #[test]
+    fn incremental_update_matches_full_parse_under_random_edits() {
+        struct Rng(u64);
+        impl Rng {
+            fn next(&mut self) -> u64 {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                self.0
+            }
+            fn below(&mut self, n: usize) -> usize {
+                (self.next() % n.max(1) as u64) as usize
+            }
+        }
+
+        fn boundary(s: &str, mut ix: usize) -> usize {
+            ix = ix.min(s.len());
+            while !s.is_char_boundary(ix) {
+                ix -= 1;
+            }
+            ix
+        }
+
+        const FRAGS: &[&str] = &[
+            "\n", "\n\n", "\n\n", "word ", "Hello world", "```", "```rust\n", "~~~", "<!--",
+            "-->", "- ", "* ", "1. ", "2) ", "> ", "    ", "  ", "\t", "[foo]: /url\n", "[foo]",
+            "# ", "## Head", "---", "===", "|a|b|\n|-|-|\n|1|2|", "[TOC]", "==hi==", "[^1]",
+            "[^1]: note\n", "<div>", "</div>", "<pre>", "</pre>", "***", "\r\n", "é", "日本",
+            "  \n", "$$", "$x$", "> [!note] T\n", "[[wiki]]", "![img](a.png)", "`code`", "\\",
+            "*", "_", "<", "[x] ", "[ ] ", "Setext\n---\n", "para\n", "\n- a\n- b\n", "\n> q\n",
+            "\n    indented\n", "<https://x.y>", "<script>", "</script>", "<style>", "</style>",
+            "<?", "?>", "<![CDATA[", "]]>", "<!X", "\\\n", "````", "~~~~", "> > ", "\n> ",
+            "* * *", "...", "<details>\n", "</details>", "    - ", "\n\n[TOC]\n\n", "\n# Dup\n",
+            "\n## Dup\n", "|x|\n|-|\n", "Term\n===\n", "\u{a0}", "+++",
+        ];
+
+        const BASES: &[&str] = &[
+            "---\ntitle: Notes\n---\n\n# Title\n\nIntro paragraph.\n\n## Section A\n\n- one\n- two\n  - nested\n\nText here.\n\n```rust\nfn main() {}\n```\n\n> quote\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n## Section B\n\nMore text.\n\nLast.\n",
+            "# A\n\np1\n\np2\n\np3\n\n# A\n\np1\n\np2\n\n---\n\nend\n",
+            "para one\n\npara two\n\n<div>\n\nhtml\n\n</div>\n\npara three\n\n1. a\n2. b\n\n> [!tip] Hi\n> body\n\nfin\n",
+            "x\n\ny\n\nz\n\nx\n\ny\n\nz\n\n",
+            "[TOC]\n\n# A\n\npara\n\n# A\n\n## B\n\ntext\n\nmore\n\nend\n",
+            "> quote\n> more\n\n- item\n\n  para in item\n\n- item2\n\n<!-- c\n\nstill -->\n\nafter\n\n<pre>\n\nx\n\n</pre>\n\ntail\n",
+        ];
+
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        for (base_ix, base) in BASES.iter().enumerate() {
+            let mut text = (*base).to_string();
+            let mut doc = MarkdownDocument::parse(&text);
+            for iter in 0..400 {
+                let mut next = text.clone();
+                let n_edits = 1 + rng.below(2);
+                for _ in 0..n_edits {
+                    match rng.below(4) {
+                        0 | 1 => {
+                            let at = boundary(&next, rng.below(next.len() + 1));
+                            next.insert_str(at, FRAGS[rng.below(FRAGS.len())]);
+                        }
+                        2 => {
+                            if !next.is_empty() {
+                                let a = boundary(&next, rng.below(next.len()));
+                                let b = boundary(&next, a + rng.below(12));
+                                next.replace_range(a..b, "");
+                            }
+                        }
+                        _ => {
+                            let a = boundary(&next, rng.below(next.len() + 1));
+                            let b = boundary(&next, a + rng.below(4));
+                            next.replace_range(a..b, FRAGS[rng.below(FRAGS.len())]);
+                        }
+                    }
+                }
+                if next.len() > 3000 || rng.below(200) == 0 {
+                    next = (*base).to_string();
+                }
+                let Ok(full) = std::panic::catch_unwind(|| MarkdownDocument::parse(&next)) else {
+                    text = (*base).to_string();
+                    doc = MarkdownDocument::parse(&text);
+                    continue;
+                };
+                let updated = doc.update(&text, &next);
+                assert_same_document(&updated, &full, &format!("base {base_ix} iter {iter}"));
+                doc = updated;
+                text = next;
+            }
+        }
     }
 }
