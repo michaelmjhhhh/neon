@@ -46,6 +46,10 @@ Groups, in this order:
 
 - The preview parses each edit slightly faster: about 4% on a 12,000-line note.
 - Fix Lint Issues runs about 2x faster across all rules on a 12,000-line note (about 12.9 ms instead of 27.2 ms).
+- Typing in large notes with many code blocks no longer stalls syntax highlighting on the UI thread; background reparses now update the syntax tree incrementally and keep the editor responsive.
+- The status bar word count updates incrementally from only the edited lines instead of recounting the whole note on every edit.
+- The Outline sidebar and in-document heading jumps reuse the active preview's parsed headings instead of parsing the note a second time.
+- Folder search and folder scanning do less work per file, skip copying unsaved buffers on the UI thread while typing, and use SIMD matching for case-sensitive plain-text queries.
 
 ## [0.25.1] - 2026-12-07
 

@@ -393,6 +393,11 @@ impl MarkdownPreview {
         (viewed / total).clamp(0., 1.)
     }
 
+    /// Whether the preview is currently on screen and parsing source changes.
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
     /// Whether source is still waiting to be parsed.
     pub fn is_parsing(&self) -> bool {
         self.parse_task.is_some() || self.pending_source.is_some()

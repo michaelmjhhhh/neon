@@ -27,19 +27,61 @@ struct ListGuide {
     rows: RangeInclusive<usize>,
 }
 
+/// Leading space/tab count of `line`, or `None` if the line is all whitespace.
+/// Scans rope chunks in place without allocating a `String`.
+fn line_indent_and_first_byte(text: &Rope, row: usize) -> Option<(usize, u8)> {
+    let slice = text.slice_line(row);
+    let mut indent = 0usize;
+    let mut found_non_indent = false;
+    let mut first_byte = 0u8;
+    for chunk in slice.chunks() {
+        let bytes = chunk.as_bytes();
+        let mut ix = 0;
+        if !found_non_indent {
+            while ix < bytes.len() && matches!(bytes[ix], b' ' | b'\t') {
+                indent += 1;
+                ix += 1;
+            }
+            if ix < bytes.len() {
+                found_non_indent = true;
+                first_byte = bytes[ix];
+                // Fast-path ASCII non-whitespace byte: definitely non-blank.
+                if first_byte < 0x80 && !first_byte.is_ascii_whitespace() {
+                    return Some((indent, first_byte));
+                }
+            }
+        }
+        if found_non_indent && chunk[ix..].chars().any(|c| !c.is_whitespace()) {
+            return Some((indent, first_byte));
+        }
+    }
+    None
+}
+
+fn is_blank_row(text: &Rope, row: usize) -> bool {
+    line_indent_and_first_byte(text, row).is_none()
+}
+
+/// Read `row` into `buf` (reusing its allocation) and parse its list marker.
+fn row_marker(text: &Rope, row: usize, first_byte: u8, buf: &mut String) -> Option<Range<usize>> {
+    // Only `-`, `*`, `+`, or an ASCII digit can open a Markdown list marker.
+    if !matches!(first_byte, b'-' | b'*' | b'+' | b'0'..=b'9') {
+        return None;
+    }
+    buf.clear();
+    for chunk in text.slice_line(row).chunks() {
+        buf.push_str(chunk);
+    }
+    list_continuation::marker(buf)
+}
+
 /// The guides of the list items whose nested lines meet `rows`.
 fn guides(text: &Rope, rows: Range<usize>) -> Vec<ListGuide> {
-    let line = |row: usize| text.slice_line(row).to_string();
-    // Only spaces and tabs indent, as in the list parser, so a nested row's
-    // indent always ends on a character boundary.
-    let indent = |line: &str| {
-        (!line.trim().is_empty()).then(|| line.len() - line.trim_start_matches([' ', '\t']).len())
-    };
     // Start at a line nothing is nested under, so every open item is known.
     let mut start = rows.start;
     while start > 0
         && rows.start - start < MAX_CONTEXT_ROWS
-        && indent(&line(start)).is_none_or(|indent| indent > 0)
+        && line_indent_and_first_byte(text, start).is_none_or(|(indent, _)| indent > 0)
     {
         start -= 1;
     }
@@ -65,9 +107,9 @@ fn guides(text: &Rope, rows: Range<usize>) -> Vec<ListGuide> {
             });
         }
     };
+    let mut scratch = String::new();
     for row in start..end {
-        let line = line(row);
-        let Some(indent) = indent(&line) else {
+        let Some((indent, first_byte)) = line_indent_and_first_byte(text, row) else {
             continue;
         };
         while open.last().is_some_and(|item| item.indent >= indent) {
@@ -82,7 +124,7 @@ fn guides(text: &Rope, rows: Range<usize>) -> Vec<ListGuide> {
         open.push(Open {
             row,
             indent,
-            marker: list_continuation::marker(&line),
+            marker: row_marker(text, row, first_byte, &mut scratch),
             last_nested: None,
         });
     }
@@ -125,7 +167,6 @@ pub(crate) fn paint(
     };
     let tops = row_tops(editor, &text, visible.clone(), line_height, window, cx);
     let row_top = |row: usize| tops[row - visible.start];
-    let is_blank = |row: usize| text.slice_line(row).to_string().trim().is_empty();
 
     let typography = typography.read(cx);
     let font = gpui_kit::font(typography.editor_font(cx));
@@ -134,21 +175,32 @@ pub(crate) fn paint(
     // Clear of the item's marker above and the next item below.
     let gap = line_height * 0.2;
 
-    let mut lines = Vec::new();
+    // Cache shaped widths within this frame (most guides share `-` or `1.`).
+    let mut marker_widths: Vec<(String, Pixels)> = Vec::new();
+    let mut lines = Vec::with_capacity(guides.len());
     for guide in guides {
         let first = (*guide.rows.start()).max(visible.start);
         let last = (*guide.rows.end()).min(visible.end - 1);
-        let shown: Vec<(usize, Pixels)> = (first..=last)
-            .filter_map(|row| Some((row, row_top(row)?)))
-            .collect();
-        let (Some(&(_, top)), Some(&(bottom_row, _))) = (shown.first(), shown.last()) else {
+        let mut top: Option<Pixels> = None;
+        let mut bottom_row: Option<usize> = None;
+        let mut measured_row: Option<usize> = None;
+        for row in first..=last {
+            if let Some(y) = row_top(row) {
+                if top.is_none() {
+                    top = Some(y);
+                }
+                bottom_row = Some(row);
+                if measured_row.is_none() && !is_blank_row(&text, row) {
+                    measured_row = Some(row);
+                }
+            }
+        }
+        let (Some(top), Some(bottom_row), Some(measured_row)) = (top, bottom_row, measured_row)
+        else {
             continue;
         };
         // A nested row starts with at least the item's indent, so the
         // marker's left edge lines up with the same offset in that row.
-        let Some(&(measured_row, _)) = shown.iter().find(|(row, _)| !is_blank(*row)) else {
-            continue;
-        };
         let left = origin(
             text.line_start_offset(measured_row) + guide.marker.start,
             window,
@@ -158,23 +210,34 @@ pub(crate) fn paint(
         let (Some(left), Some(bottom)) = (left, bottom) else {
             continue;
         };
-        let marker = text.slice_line(guide.item_row).to_string()[guide.marker.clone()].to_string();
-        let marker_width = window
-            .text_system()
-            .shape_line(
-                SharedString::from(marker.clone()),
-                font_size,
-                &[TextRun {
-                    len: marker.len(),
-                    font: font.clone(),
-                    color: gpui_kit::black(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                }],
-                None,
-            )
-            .width;
+        let item_start = text.line_start_offset(guide.item_row);
+        let marker = text
+            .slice(item_start + guide.marker.start..item_start + guide.marker.end)
+            .to_string();
+        let marker_width = if let Some(&(_, width)) =
+            marker_widths.iter().find(|(m, _)| *m == marker)
+        {
+            width
+        } else {
+            let width = window
+                .text_system()
+                .shape_line(
+                    SharedString::from(marker.clone()),
+                    font_size,
+                    &[TextRun {
+                        len: marker.len(),
+                        font: font.clone(),
+                        color: gpui_kit::black(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    }],
+                    None,
+                )
+                .width;
+            marker_widths.push((marker, width));
+            width
+        };
 
         let mut y_top = top;
         if *guide.rows.start() >= visible.start {
@@ -267,7 +330,7 @@ fn row_tops(
             tops.push(None);
             continue;
         };
-        let hidden = if !text.slice_line(row).to_string().trim().is_empty() {
+        let hidden = if !is_blank_row(text, row) {
             at(text.line_end_offset(row), window, cx).is_some_and(|end| near(start, end))
         } else if row == cursor_row {
             false

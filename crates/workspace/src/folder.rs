@@ -1,5 +1,7 @@
 use gpui_kit::SharedString;
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -81,19 +83,30 @@ pub(super) fn scan_folder(path: &Path) -> std::io::Result<Vec<FolderEntry>> {
     scan_dir(path).map(|(entries, _)| entries)
 }
 
+/// ASCII case-insensitive comparison of two file names without allocating.
+/// Matches `OsStr::to_ascii_lowercase` ordering byte-for-byte.
+fn cmp_name_ascii_ci(a: Option<&OsStr>, b: Option<&OsStr>) -> Ordering {
+    let a = a.unwrap_or_default().as_encoded_bytes();
+    let b = b.unwrap_or_default().as_encoded_bytes();
+    a.iter()
+        .map(u8::to_ascii_lowercase)
+        .cmp(b.iter().map(u8::to_ascii_lowercase))
+}
+
 /// The directory's listed entries, and whether it has any visible entry.
 fn scan_dir(path: &Path) -> std::io::Result<(Vec<FolderEntry>, bool)> {
     let mut entries = Vec::new();
     let mut has_visible = false;
     for entry in std::fs::read_dir(path)? {
         let entry = entry?;
-        if entry.file_name().to_string_lossy().starts_with('.') {
+        let name = entry.file_name();
+        if name.as_encoded_bytes().starts_with(b".") {
             continue;
         }
         has_visible = true;
         let kind = entry.file_type()?;
-        let path = entry.path();
         if kind.is_dir() {
+            let path = entry.path();
             let (children, has_visible) = scan_dir(&path)?;
             entries.push(FolderEntry {
                 path,
@@ -101,9 +114,9 @@ fn scan_dir(path: &Path) -> std::io::Result<(Vec<FolderEntry>, bool)> {
                 children,
                 has_visible,
             });
-        } else if kind.is_file() && file_kind(&path).is_some() {
+        } else if kind.is_file() && file_kind(Path::new(&name)).is_some() {
             entries.push(FolderEntry {
-                path,
+                path: entry.path(),
                 is_dir: false,
                 children: Vec::new(),
                 has_visible: false,
@@ -111,13 +124,9 @@ fn scan_dir(path: &Path) -> std::io::Result<(Vec<FolderEntry>, bool)> {
         }
     }
     entries.sort_by(|a, b| {
-        b.is_dir.cmp(&a.is_dir).then_with(|| {
-            a.path
-                .file_name()
-                .unwrap_or_default()
-                .to_ascii_lowercase()
-                .cmp(&b.path.file_name().unwrap_or_default().to_ascii_lowercase())
-        })
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| cmp_name_ascii_ci(a.path.file_name(), b.path.file_name()))
     });
     Ok((entries, has_visible))
 }
@@ -125,17 +134,32 @@ fn scan_dir(path: &Path) -> std::io::Result<(Vec<FolderEntry>, bool)> {
 /// Every Markdown file the sidebar lists for `folder`, in its order:
 /// folders before files, each by name.
 pub(super) fn markdown_files(folder: &Path) -> io::Result<Vec<PathBuf>> {
-    fn walk(entries: Vec<FolderEntry>, files: &mut Vec<PathBuf>) {
-        for entry in entries {
-            if entry.is_dir {
-                walk(entry.children, files);
-            } else if is_markdown(&entry.path) {
-                files.push(entry.path);
+    fn walk(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
+        let mut dirs = Vec::new();
+        let mut notes = Vec::new();
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name.as_encoded_bytes().starts_with(b".") {
+                continue;
+            }
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                dirs.push(entry.path());
+            } else if kind.is_file() && is_markdown(Path::new(&name)) {
+                notes.push(entry.path());
             }
         }
+        dirs.sort_by(|a, b| cmp_name_ascii_ci(a.file_name(), b.file_name()));
+        notes.sort_by(|a, b| cmp_name_ascii_ci(a.file_name(), b.file_name()));
+        for sub in dirs {
+            walk(&sub, files)?;
+        }
+        files.extend(notes);
+        Ok(())
     }
     let mut files = Vec::new();
-    walk(scan_folder(folder)?, &mut files);
+    walk(folder, &mut files)?;
     Ok(files)
 }
 

@@ -1,16 +1,18 @@
 //! Syntax highlighting that keeps parsing off the keystroke path.
 //!
 //! gpui-component's default highlighter tries a synchronous tree-sitter parse
-//! of up to 2 ms on every edit, even while a background parse is already
-//! pending; in a long document each keystroke pays the whole budget for a
-//! parse that then gives up. This follows Zed's `Buffer::reparse` instead:
+//! (and synchronous injection layer reparses across every code fence) on every
+//! edit; in a long document each keystroke stalls the main thread. This
+//! follows Zed's `Buffer::reparse` instead, with double-buffered highlighters:
 //!
-//! - With no parse pending, try an incremental parse within [`SYNC_BUDGET`].
-//! - If that runs out, or a parse is already pending, only shift the existing
-//!   tree by the edit (cheap, and highlights stay in place) and let a
-//!   background parse catch up.
-//! - When the background parse finishes, replay the edits made meanwhile onto
-//!   its tree, swap it in, and parse again if there were any.
+//! - Small documents (up to [`SYNC_MAX_BYTES`]) with no parse pending try a
+//!   synchronous incremental parse within [`SYNC_BUDGET`].
+//! - Larger documents, or any edit while a parse is pending, only shift the
+//!   existing tree and injection layers by the edit (microseconds, keeping
+//!   highlights aligned) and run an incremental reparse on a background thread.
+//! - Two [`SyntaxHighlighter`] instances alternate between foreground and
+//!   background so the background parser reuses compiled queries, syntax trees,
+//!   and unchanged injection layers instead of parsing from scratch.
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -24,8 +26,23 @@ use gpui_kit::base::input::{
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::{AppContext as _, Context, HighlightStyle, SharedString, Task, Window};
 
-/// Zed's synchronous parse budget.
+/// Zed's synchronous parse budget for small documents.
 const SYNC_BUDGET: Duration = Duration::from_millis(1);
+
+/// Documents larger than this always parse off the UI thread so injection
+/// reparses across code fences never stall keystrokes.
+const SYNC_MAX_BYTES: usize = 8 * 1024;
+
+/// A zero-width edit that lets `SyntaxHighlighter::edit_tree` replace its
+/// stored text marker without discarding its tree or injection layers.
+const NOOP_EDIT: tree_sitter::InputEdit = tree_sitter::InputEdit {
+    start_byte: 0,
+    old_end_byte: 0,
+    new_end_byte: 0,
+    start_position: tree_sitter::Point { row: 0, column: 0 },
+    old_end_position: tree_sitter::Point { row: 0, column: 0 },
+    new_end_position: tree_sitter::Point { row: 0, column: 0 },
+};
 
 /// The editor only ever holds Markdown.
 const LANGUAGE: &str = "markdown";
@@ -45,11 +62,19 @@ struct DeferredHighlighter {
 
 struct State {
     highlighter: SyntaxHighlighter,
+    /// Second highlighter swapped with `highlighter` after each background
+    /// parse so queries, trees, and unchanged injection layers are reused.
+    bg_highlighter: Option<SyntaxHighlighter>,
+    /// Edits not yet applied to `bg_highlighter`'s tree (`None` means a full
+    /// replacement happened and `bg_highlighter` must reparse from scratch).
+    bg_edits: Option<Vec<tree_sitter::InputEdit>>,
     /// The background parse in flight.
     reparse: Option<Task<()>>,
     /// Ordered edits since the background parse took its text. Tree edits only
     /// need their coordinates; the foreground highlighter owns the latest text.
     edits_since_reparse: Vec<tree_sitter::InputEdit>,
+    /// Whether an edit without coordinates arrived during a background parse.
+    full_reset_since_reparse: bool,
 }
 
 impl DeferredHighlighter {
@@ -58,8 +83,11 @@ impl DeferredHighlighter {
             language: language.to_string().into(),
             state: Rc::new(RefCell::new(State {
                 highlighter: SyntaxHighlighter::new(language),
+                bg_highlighter: None,
+                bg_edits: Some(Vec::new()),
                 reparse: None,
                 edits_since_reparse: Vec::new(),
+                full_reset_since_reparse: false,
             })),
         }
     }
@@ -73,9 +101,36 @@ impl DeferredHighlighter {
     ) {
         let language = self.language.clone();
         let text = text.clone();
+        let (bg_highlighter, bg_edits) = {
+            let mut state_ref = self.state.borrow_mut();
+            state_ref.edits_since_reparse.clear();
+            state_ref.full_reset_since_reparse = false;
+            (
+                state_ref.bg_highlighter.take(),
+                state_ref.bg_edits.replace(Vec::new()),
+            )
+        };
         let parse = cx.background_spawn(async move {
-            let mut highlighter = SyntaxHighlighter::new(&language);
-            highlighter.update(None, &text, None);
+            let mut highlighter =
+                bg_highlighter.unwrap_or_else(|| SyntaxHighlighter::new(&language));
+            let incremental = highlighter.tree().is_some() && text.len() > 0;
+            match (incremental, bg_edits) {
+                (true, Some(edits)) => {
+                    for edit in &edits {
+                        highlighter.edit_tree(Some(*edit), &text);
+                    }
+                    // `SyntaxHighlighter::update` skips parsing when its stored
+                    // text equals `text`; detach the text pointer via a no-op
+                    // edit while preserving the edited tree and injection layers.
+                    if highlighter.text().eq(&text) {
+                        highlighter.edit_tree(Some(NOOP_EDIT), &Rope::new());
+                    }
+                    highlighter.update(Some(NOOP_EDIT), &text, None);
+                }
+                _ => {
+                    highlighter.update(None, &text, None);
+                }
+            }
             let folds = if folding {
                 highlighter
                     .tree()
@@ -91,7 +146,6 @@ impl DeferredHighlighter {
         let state = Rc::downgrade(&self.state);
         let language = self.language.clone();
         let mut state_ref = self.state.borrow_mut();
-        state_ref.edits_since_reparse.clear();
         state_ref.reparse = Some(cx.spawn_in(window, async move |editor, cx| {
             let (mut parsed, folds) = parse.await;
             let Some(state) = state.upgrade() else {
@@ -101,14 +155,24 @@ impl DeferredHighlighter {
                 let mut state = state.borrow_mut();
                 let text = state.highlighter.text().clone();
                 let edits = std::mem::take(&mut state.edits_since_reparse);
-                // edit_tree shifts tree coordinates without reading the text,
-                // so intermediate Rope snapshots need not be retained.
-                for edit in &edits {
-                    parsed.edit_tree(Some(*edit), &text);
+                let reset = std::mem::take(&mut state.full_reset_since_reparse);
+                if !reset {
+                    // edit_tree shifts tree coordinates without reading the text,
+                    // so intermediate Rope snapshots need not be retained.
+                    for edit in &edits {
+                        parsed.edit_tree(Some(*edit), &text);
+                    }
+                } else {
+                    parsed.edit_tree(None, &text);
                 }
-                state.highlighter = parsed;
+                // The old foreground highlighter already received every edit via
+                // `edit_tree`, so its tree is aligned with `text` for the next
+                // background parse.
+                let previous = std::mem::replace(&mut state.highlighter, parsed);
+                state.bg_highlighter = Some(previous);
+                state.bg_edits = if reset { None } else { Some(Vec::new()) };
                 state.reparse = None;
-                edits.is_empty()
+                edits.is_empty() && !reset
             };
             let this = Self { language, state };
             editor
@@ -152,9 +216,31 @@ impl InputHighlighter for DeferredHighlighter {
                         false
                     }
                     // An unknown change can't be replayed: parse it afresh.
-                    None => true,
+                    None => {
+                        state.full_reset_since_reparse = true;
+                        true
+                    }
                 }
+            } else if text.len() > SYNC_MAX_BYTES {
+                state.highlighter.edit_tree(edit, text);
+                match edit {
+                    Some(edit) => {
+                        if let Some(bg_edits) = &mut state.bg_edits {
+                            bg_edits.push(edit);
+                        }
+                    }
+                    None => state.bg_edits = None,
+                }
+                true
             } else {
+                match edit {
+                    Some(edit) => {
+                        if let Some(bg_edits) = &mut state.bg_edits {
+                            bg_edits.push(edit);
+                        }
+                    }
+                    None => state.bg_edits = None,
+                }
                 !state.highlighter.update(edit, text, Some(SYNC_BUDGET))
             }
         };

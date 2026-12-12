@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::folder::{
@@ -386,6 +386,13 @@ pub struct Workspace {
     /// When a frame was last presented ahead of the display refresh.
     last_eager_present: Option<Instant>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Cached tabular-numerals font feature (`tnum`), reused across frames.
+pub(super) fn tabular_nums() -> FontFeatures {
+    static TNUM: OnceLock<FontFeatures> = OnceLock::new();
+    TNUM.get_or_init(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+        .clone()
 }
 
 /// How many digits the editor's line-number gutter holds for a document of
@@ -803,12 +810,12 @@ impl Workspace {
         let source = self.tab().editor.read(cx).text().clone();
         self.word_count
             .update(cx, |count, cx| count.set_source(source.clone(), cx));
-        self.update_outline(true, cx);
-        self.count_selection(cx);
         let base_dir = document.path().and_then(Path::parent).map(Arc::from);
         self.tab()
             .preview
             .update(cx, |preview, cx| preview.load_source(source, base_dir, cx));
+        self.update_outline(true, cx);
+        self.count_selection(cx);
         let tab = self.tab_mut();
         tab.document = document;
         tab.noticed_change = None;
@@ -3986,7 +3993,7 @@ impl Workspace {
             .px_4()
             .gap_4()
             // Equal-width digits, so counts do not shift as they change.
-            .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+            .font_features(tabular_nums())
             .left(
                 div()
                     .flex()

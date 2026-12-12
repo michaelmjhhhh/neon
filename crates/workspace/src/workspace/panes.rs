@@ -339,6 +339,10 @@ impl Workspace {
             tab.editor_pane
                 .update(cx, |pane, cx| pane.set_sync_preview(on && split, cx));
         }
+        if !shown {
+            self.outline
+                .update(cx, |outline, cx| outline.resume_if_pending(cx));
+        }
     }
 
     /// Where a dragged file can land while a drag is under way: it tints

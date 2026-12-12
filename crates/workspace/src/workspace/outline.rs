@@ -50,6 +50,9 @@ pub(super) struct OutlineView {
     /// Read the pending source without waiting for typing to pause, as for
     /// a document just shown.
     urgent: bool,
+    /// The active preview is already parsing this source and will supply its
+    /// outline when done, so this view skips a duplicate `Outline::parse`.
+    wait_for_preview: bool,
     /// The wait and read in flight, and how to stop the read.
     task: Option<Task<()>>,
     cancel: Option<Arc<AtomicBool>>,
@@ -73,6 +76,7 @@ impl OutlineView {
             depths: Arc::default(),
             pending: None,
             urgent: false,
+            wait_for_preview: false,
             task: None,
             cancel: None,
             shown: false,
@@ -88,9 +92,18 @@ impl OutlineView {
     /// Follow the shown document's text. `new_document` is for a document
     /// just shown, whose headings replace the list at once rather than once
     /// typing pauses; until they are read the list is empty, so no row
-    /// points into the document shown before.
-    pub(super) fn set_source(&mut self, source: Rope, new_document: bool, cx: &mut Context<Self>) {
+    /// points into the document shown before. When `wait_for_preview` is set,
+    /// the active preview is already parsing this source and will deliver its
+    /// outline via [`Self::apply_from_preview`].
+    pub(super) fn set_source(
+        &mut self,
+        source: Rope,
+        new_document: bool,
+        wait_for_preview: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.pending = Some(source);
+        self.wait_for_preview = wait_for_preview;
         if new_document {
             self.cancel_read();
             self.urgent = true;
@@ -102,8 +115,42 @@ impl OutlineView {
                 self.depths = Arc::default();
                 cx.notify();
             }
+        } else if wait_for_preview {
+            self.cancel_read();
         }
-        if self.shown && self.task.is_none() {
+        if !wait_for_preview && self.shown && self.task.is_none() {
+            self.start_read(cx);
+        }
+    }
+
+    /// Receive an outline already parsed by the active preview.
+    pub(super) fn apply_from_preview(
+        &mut self,
+        outline: Outline,
+        new_document: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_read();
+        self.pending = None;
+        self.wait_for_preview = false;
+        self.urgent = false;
+        if new_document {
+            self.read = false;
+            self.position = None;
+            self.active = None;
+        }
+        self.apply(outline, cx);
+    }
+
+    /// Resume standalone parsing if the preview was turned off before it
+    /// delivered the pending source's outline.
+    pub(super) fn resume_if_pending(&mut self, cx: &mut Context<Self>) {
+        if !self.wait_for_preview {
+            return;
+        }
+        self.wait_for_preview = false;
+        if self.shown && self.pending.is_some() && self.task.is_none() {
+            self.urgent = true;
             self.start_read(cx);
         }
     }
@@ -123,7 +170,7 @@ impl OutlineView {
             self.follow_task = None;
             return;
         }
-        if self.pending.is_some() {
+        if self.pending.is_some() && !self.wait_for_preview {
             // Shown again after edits: no reason to wait for a pause.
             self.cancel_read();
             self.urgent = true;
@@ -427,9 +474,24 @@ impl Workspace {
     /// Give the Outline view the active document's text. `new_document`
     /// for a document just shown in place of another.
     pub(super) fn update_outline(&mut self, new_document: bool, cx: &mut Context<Self>) {
+        let preview = self.tab().preview.read(cx);
+        if preview.is_active() {
+            if !preview.is_parsing() {
+                let outline = preview.document().outline().clone();
+                self.outline.update(cx, |view, cx| {
+                    view.apply_from_preview(outline, new_document, cx);
+                });
+                return;
+            }
+            let source = self.tab().editor.read(cx).text().clone();
+            self.outline.update(cx, |outline, cx| {
+                outline.set_source(source, new_document, true, cx)
+            });
+            return;
+        }
         let source = self.tab().editor.read(cx).text().clone();
         self.outline.update(cx, |outline, cx| {
-            outline.set_source(source, new_document, cx)
+            outline.set_source(source, new_document, false, cx)
         });
     }
 
@@ -480,13 +542,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = self.tab().editor.read(cx).text().to_string();
-        let outline = Outline::parse(&text);
-        match outline.find(fragment) {
-            Some(ix) => {
-                let start = outline.headings()[ix].source_range().start;
-                self.go_to_source_offset(start, window, cx);
+        let start = {
+            let preview = self.tab().preview.read(cx);
+            if preview.is_active() && !preview.is_parsing() {
+                let outline = preview.document().outline();
+                outline
+                    .find(fragment)
+                    .map(|ix| outline.headings()[ix].source_range().start)
+            } else {
+                let text = self.tab().editor.read(cx).text().to_string();
+                let outline = Outline::parse(&text);
+                outline
+                    .find(fragment)
+                    .map(|ix| outline.headings()[ix].source_range().start)
             }
+        };
+        match start {
+            Some(start) => self.go_to_source_offset(start, window, cx),
             None => {
                 let heading = markdown::percent_decoded(fragment);
                 let message = match self.tab().document.path() {
