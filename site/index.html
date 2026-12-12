@@ -51,7 +51,6 @@
 :root {
   --bg: #FFFFFF;
   --bg-tint: #FFF5EF;
-  --tour-hover: rgba(0, 0, 0, .03);
   --ink: #18191D;
   --ink-soft: #5B5E68;
   --ink-faint: #6B6E78;
@@ -96,7 +95,6 @@
   :root:not([data-theme="light"]) {
     --bg: #111215;
     --bg-tint: #16171B;
-    --tour-hover: rgba(255, 255, 255, .03);
     --ink: #ECECEE;
     --ink-soft: #A0A3AC;
     --ink-faint: #8A8D97;
@@ -126,7 +124,6 @@
 :root[data-theme="dark"] {
   --bg: #111215;
   --bg-tint: #16171B;
-  --tour-hover: rgba(255, 255, 255, .03);
   --ink: #ECECEE;
   --ink-soft: #A0A3AC;
   --ink-faint: #8A8D97;
@@ -183,35 +180,100 @@ kbd {
   letter-spacing: -.02em;
 }
 
-/* Buttons */
-.btn {
+/* Texture buttons, after cult-ui's TextureButton: a 1px gradient rim (the outer element's
+   background, shown through its padding) around a gradient face (the inner span). */
+.tbtn {
+  display: inline-flex;
+  padding: 1px;
+  border: 1px solid rgba(0, 0, 0, .3);
+  border-radius: 12px;
+  background-origin: border-box;
+  text-decoration: none;
+  cursor: pointer;
+  font: inherit;
+  transition: transform .15s ease;
+}
+.tbtn > span {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: .55em;
+  width: 100%;
+  padding: .85em 1.3em;
+  border-radius: 10px;
   font: 600 1rem/1 var(--sans);
+  transition: background-color .3s ease, filter .3s ease;
+}
+.tbtn svg { width: 1.05em; height: 1.05em; flex: none; }
+.tbtn:active { transform: translateY(1px); }
+.tbtn-accent { background-image: linear-gradient(#FFC2A6, #C2410C); }
+.tbtn-accent > span {
   color: #16171B;
-  background: var(--accent);
-  text-decoration: none;
-  padding: .9em 1.35em;
-  border-radius: 8px;
-  transition: background-color .15s ease, transform .15s ease;
+  background-image: linear-gradient(#FF8A5B, #FE581E);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .3);
 }
-.btn:hover { background: #FF6A33; }
-.btn:active { transform: translateY(1px); }
-.btn svg { width: 1.05em; height: 1.05em; }
-.btn-ghost {
-  display: inline-flex;
-  align-items: center;
-  gap: .5em;
-  font: 500 1rem/1 var(--sans);
+.tbtn-accent:hover > span { filter: brightness(1.06); }
+.tbtn-accent:active > span { background-image: linear-gradient(#F0612A, #F0612A); filter: none; }
+.tbtn-dark { border-color: #000; background-image: linear-gradient(rgba(255, 255, 255, .24), rgba(255, 255, 255, .05)); }
+.tbtn-dark > span {
+  font-weight: 500;
   color: var(--band-ink);
-  text-decoration: none;
-  padding: .9em 1.2em;
-  border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, .18);
+  background-image: linear-gradient(#2F3137, #1D1E22);
 }
-.btn-ghost:hover { border-color: rgba(255, 255, 255, .4); }
-.btn-ghost svg { width: 1.1em; height: 1.1em; }
+.tbtn-dark:hover > span { background-image: linear-gradient(#383A41, #24252A); }
+.tbtn-dark:active > span { background-image: linear-gradient(#1D1E22, #1D1E22); }
+.tbtn-sm { border-radius: 7px; }
+.tbtn-sm > span { padding: .45em .8em; border-radius: 5px; font-size: .8125rem; }
+
+/* Direction-aware tabs, after cult-ui's DirectionAwareTabs: a recessed pill track with a
+   bubble that springs to the selected tab. Panels slide in from the side you moved toward. */
+.dtabs {
+  position: relative;
+  display: inline-flex;
+  gap: 4px;
+  max-width: 100%;
+  padding: 3px;
+  border-radius: 999px;
+  background: #3A3B41;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, .5), inset 0 -1px 0 rgba(255, 255, 255, .05);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.dtabs::-webkit-scrollbar { display: none; }
+.dtabs button {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  padding: .6rem 1.05rem;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: rgba(229, 229, 229, .75);
+  font: 500 .9375rem/1 var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .2s ease;
+}
+.dtabs button:hover { color: rgba(255, 255, 255, .92); }
+.dtabs button[aria-selected="true"] { color: #fff; }
+.dtabs button:focus-visible { outline-offset: -2px; border-radius: 999px; }
+.dtabs .bubble {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  width: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, .1);
+  background: #55575F;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), 0 1px 3px rgba(0, 0, 0, .35);
+  pointer-events: none;
+}
+.dtabs .bubble.ready { transition: transform .4s cubic-bezier(.3, 1.3, .5, 1), width .4s cubic-bezier(.3, 1.3, .5, 1); }
+.dtabs-sm { padding: 2px; background: rgba(255, 255, 255, .07); box-shadow: inset 0 1px 2px rgba(0, 0, 0, .5); }
+.dtabs-sm button { padding: .38rem .8rem; font: 500 .75rem/1 var(--mono); }
+.dtabs-sm .bubble { top: 2px; bottom: 2px; background: rgba(255, 255, 255, .13); }
 
 /* Hero band */
 .hero {
@@ -398,26 +460,18 @@ kbd {
 
 /* Feature tour */
 .tour { background: var(--bg-tint); padding-block: 6rem; margin-top: 5rem; }
-.tour-grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 3rem; align-items: start; margin-top: 3.5rem; }
+.tour .head { margin-inline: auto; text-align: center; }
+.tour-stage { max-width: 60rem; margin: 3rem auto 0; }
+.tour-nav { display: flex; justify-content: center; }
+/* Every caption sits in the same grid cell, so the block keeps the tallest caption's height
+   and the text below never jumps when the selection changes. */
+.tour-captions { display: grid; margin: 1.5rem auto 2rem; max-width: 38rem; text-align: center; color: var(--ink-soft); overflow: hidden; }
+.tour-captions p { grid-area: 1 / 1; visibility: hidden; }
+.tour-captions p.on, .tour-captions p.leaving { visibility: visible; }
+.tour-captions code { font-size: .85em; }
 .tour .window { --win-h: 25rem; box-shadow: 0 0 0 1px var(--line), 0 20px 50px -24px rgba(60, 30, 10, .35); }
-.tour-list { display: flex; flex-direction: column; gap: .25rem; }
-.tour-list button {
-  display: block;
-  width: 100%;
-  text-align: left;
-  font: inherit;
-  color: var(--ink-soft);
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 10px;
-  padding: 1rem 1.2rem;
-  cursor: pointer;
-  transition: background-color .15s ease, border-color .15s ease;
-}
-.tour-list button b { display: block; font-weight: 600; color: var(--ink); font-size: 1.0625rem; margin-bottom: .2rem; }
-.tour-list button:hover { background: var(--tour-hover); }
-.tour-list button[aria-selected="true"] { background: var(--win); border-color: var(--line); color: var(--ink-soft); }
-.tour-list code { font-size: .85em; }
+.tour .body { position: relative; overflow: hidden; }
+.tour .ghost { position: absolute; inset: 0; pointer-events: none; background: var(--win); }
 
 /* Speed */
 .speed { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 2rem 4rem; align-items: center; }
@@ -472,20 +526,31 @@ kbd {
 .steps li { counter-increment: step; display: grid; grid-template-columns: 1.5rem minmax(0, 1fr); align-items: baseline; font-size: 1.0625rem; }
 .steps li::before { content: counter(step) "."; color: var(--ink-faint); font-variant-numeric: tabular-nums; }
 .install .more { margin-top: 1.75rem; color: var(--ink-soft); }
-.cmds { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; min-width: 0; }
-.cmds p { font-size: .9375rem; color: var(--ink-soft); margin-bottom: .55rem; }
-.term { display: flex; align-items: flex-start; background: var(--term); color: var(--term-ink); border-radius: 10px; box-shadow: 0 0 0 1px var(--line); }
-.term pre { flex: 1; min-width: 0; margin: 0; padding: 1.1rem 1.2rem; overflow-x: auto; font-size: .8125rem; line-height: 1.75; }
-.term .p { color: var(--accent); user-select: none; }
-.copy { flex: none; margin: .7rem .7rem 0 0; font: 500 .8125rem/1 var(--sans); color: var(--term-ink); background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .14); border-radius: 6px; padding: .45em .75em; cursor: pointer; }
-.copy:hover { background: rgba(255, 255, 255, .12); }
+/* Terminal, after cult-ui's TerminalAnimation: types each command, then prints its output
+   line by line. It rises into place and starts typing when it scrolls into view. */
+.cmds { min-width: 0; }
+.tterm { border-radius: 12px; overflow: hidden; background: var(--term); color: var(--term-ink); box-shadow: 0 0 0 1px var(--line), 0 24px 60px -28px rgba(0, 0, 0, .55); }
+.tterm.rise { transition: transform 1s cubic-bezier(.16, 1, .3, 1), opacity .6s ease; }
+.tterm.pre { transform: translateY(4rem); opacity: 0; }
+.tterm-bar { display: flex; align-items: center; gap: .9rem; padding: .55rem .6rem .55rem 1rem; border-bottom: 1px solid rgba(255, 255, 255, .08); }
+.tterm-bar .copy { margin-left: auto; }
+.tterm-screen { margin: 0; padding: 1.25rem 1.3rem 1.5rem; min-height: 18.5rem; overflow-x: auto; font-size: .8125rem; line-height: 1.75; white-space: pre; }
+.tterm-screen .p { color: var(--accent); user-select: none; }
+.tterm-screen .o { color: #A3A5AD; }
+.tterm-screen .g { color: #4ADE80; font-weight: 700; }
+.tterm-screen .ok { color: #4ADE80; }
+.caret { display: inline-block; width: .55em; height: 1.15em; margin-left: 1px; vertical-align: -.2em; background: var(--term-ink); animation: caret 1s steps(1) infinite; }
+@keyframes caret { 50% { opacity: 0; } }
+.tterm-notes { display: grid; margin-top: 1rem; font-size: .9375rem; color: var(--ink-soft); }
+.tterm-notes p { grid-area: 1 / 1; visibility: hidden; }
+.tterm-notes p.on { visibility: visible; }
 
 /* Closing */
 .closing { text-align: center; }
 .app-icon { display: block; width: 128px; height: 128px; margin: 0 auto 1.5rem; }
 .closing h2 { font-size: clamp(2rem, 1.4rem + 2vw, 3rem); line-height: 1.08; }
 .closing p { margin: 1rem auto 0; max-width: 32rem; color: var(--ink-soft); font-size: 1.125rem; }
-.closing .btn { margin-top: 2rem; }
+.closing .tbtn { margin-top: 2rem; }
 
 .foot { border-top: 1px solid var(--line); padding-block: 2.25rem; font-size: .9375rem; color: var(--ink-soft); }
 .foot .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 1rem 2rem; }
@@ -503,13 +568,7 @@ kbd {
   .grid > div:nth-child(2n) { border-right: 0; }
   .grid > div:nth-last-child(-n + 4) { border-bottom: 1px solid var(--line); }
   .grid > div:nth-last-child(-n + 2) { border-bottom: 0; }
-  .tour-grid, .speed, .install { grid-template-columns: minmax(0, 1fr); gap: 2.5rem; }
-  .tour-list { flex-direction: row; order: -1; gap: .5rem; overflow-x: auto; margin-inline: calc(-1 * max(16px, 4vw)); padding: 2px max(16px, 4vw); scrollbar-width: none; }
-  .tour-list::-webkit-scrollbar { display: none; }
-  .tour-list button { flex: none; width: auto; border-color: var(--line-strong); border-radius: 999px; padding: .5rem 1rem; }
-  .tour-list button span { display: none; }
-  .tour-list button b { margin: 0; font-size: .9375rem; white-space: nowrap; }
-  .tour-list button[aria-selected="true"] { border-color: var(--ink); }
+  .speed, .install { grid-template-columns: minmax(0, 1fr); gap: 2.5rem; }
 }
 @media (max-width: 52rem) {
   .hero .body { grid-template-columns: minmax(0, 1fr); }
@@ -531,10 +590,15 @@ kbd {
   .grid > div, .grid > div:nth-child(n) { border-right: 0; border-bottom: 1px solid var(--line); }
   .grid > div:last-child { border-bottom: 0; }
   .facts { grid-template-columns: minmax(0, 1fr); }
+  .tour-nav { justify-content: flex-start; margin-inline: calc(-1 * max(16px, 4vw)); padding-inline: max(16px, 4vw); }
+  .tour-nav .dtabs { border-radius: 999px; }
+  .tour-captions { text-align: left; margin-inline: 0; }
+  .tterm-screen { min-height: 15rem; font-size: .75rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
-  .follow, .btn, .tour-list button { transition: none; }
+  .follow, .tbtn, .tbtn > span, .dtabs button, .dtabs .bubble.ready { transition: none; }
+  .caret { animation: none; }
 }
 </style>
 </head>
@@ -564,14 +628,14 @@ kbd {
     <h1 class="display">The Markdown editor that keeps up with you</h1>
     <p class="sub">Neon is a fast, native Markdown editor for macOS. Write on the left, read on the right, or go full screen with nothing but the text.</p>
     <div class="actions">
-      <a class="btn" href="https://github.com/michaelmjhhhh/neon/releases/latest">
+      <a class="tbtn tbtn-accent" href="https://github.com/michaelmjhhhh/neon/releases/latest"><span>
         <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M7 1h2v8.6l3-3 1.4 1.4L8 13.4 2.6 8 4 6.6l3 3zM2 14h12v2H2z"/></svg>
         Download for macOS
-      </a>
-      <a class="btn-ghost" href="https://github.com/michaelmjhhhh/neon">
+      </span></a>
+      <a class="tbtn tbtn-dark" href="https://github.com/michaelmjhhhh/neon"><span>
         <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.34c-2.23.48-2.7-1.07-2.7-1.07-.36-.92-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.72 1.22 1.87.87 2.33.66.07-.52.28-.87.5-1.07-1.78-.2-3.65-.89-3.65-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.03 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0z"/></svg>
         View source
-      </a>
+      </span></a>
     </div>
     <p class="meta">Free and open source. Version 0.21.0 for macOS 11 or later, Apple Silicon and Intel.</p>
   </section>
@@ -655,7 +719,21 @@ Press ⌘1, ⌘2 or ⌘3 for Editor, Split or Preview.</textarea>
         <h2 class="display">Write in plain text, read it as a page</h2>
         <p>Neon highlights your Markdown as you type and keeps a typeset preview beside it. Pick a feature to load an example, then edit it.</p>
       </div>
-      <div class="tour-grid">
+      <div class="tour-stage">
+        <div class="tour-nav">
+          <div class="dtabs" role="tablist" aria-label="Features">
+            <button type="button" role="tab" id="tab-slash" aria-controls="tour-window" aria-selected="true" tabindex="0" data-sample="slash">Slash commands</button>
+            <button type="button" role="tab" id="tab-lists" aria-controls="tour-window" aria-selected="false" tabindex="-1" data-sample="lists">Smart lists</button>
+            <button type="button" role="tab" id="tab-notes" aria-controls="tour-window" aria-selected="false" tabindex="-1" data-sample="notes">Obsidian-style notes</button>
+            <button type="button" role="tab" id="tab-code" aria-controls="tour-window" aria-selected="false" tabindex="-1" data-sample="code">Code blocks</button>
+          </div>
+        </div>
+        <div class="tour-captions">
+          <p class="on" data-for="slash">Type <code>/</code> on an empty line to insert a list, task list, code block, link, image or table. <code>/table 4x5</code> sets the size.</p>
+          <p data-for="lists">Enter starts the next bullet, number or task. <kbd>Tab</kbd> and <kbd>⇧</kbd> <kbd>Tab</kbd> indent and outdent.</p>
+          <p data-for="notes">Callouts, <code>==highlights==</code>, front matter, and <code>[[wikilinks]]</code> that open the linked note.</p>
+          <p data-for="code">Fenced code with syntax highlighting in the preview and in every export.</p>
+        </div>
         <div class="window no-side" id="tour-window" data-layout="split" role="tabpanel" aria-labelledby="tab-slash">
           <div class="bar">
             <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
@@ -687,12 +765,6 @@ Press ⌘1, ⌘2 or ⌘3 for Editor, Split or Preview.</textarea>
             <span data-pos>Ln 1, Col 1</span>
             <span data-words>0 words</span>
           </div>
-        </div>
-        <div class="tour-list" role="tablist" aria-label="Features">
-          <button type="button" role="tab" id="tab-slash" aria-controls="tour-window" aria-selected="true" tabindex="0" data-sample="slash"><b>Slash commands</b><span>Type <code>/</code> on an empty line to insert a list, task list, code block, link, image or table. <code>/table 4x5</code> sets the size.</span></button>
-          <button type="button" role="tab" id="tab-lists" aria-controls="tour-window" aria-selected="false" tabindex="-1" data-sample="lists"><b>Lists that continue themselves</b><span>Enter starts the next bullet, number or task. <kbd>Tab</kbd> and <kbd>⇧</kbd> <kbd>Tab</kbd> indent and outdent.</span></button>
-          <button type="button" role="tab" id="tab-notes" aria-controls="tour-window" aria-selected="false" tabindex="-1" data-sample="notes"><b>Obsidian-style notes</b><span>Callouts, <code>==highlights==</code>, front matter, and <code>[[wikilinks]]</code> that open the linked note.</span></button>
-          <button type="button" role="tab" id="tab-code" aria-controls="tour-window" aria-selected="false" tabindex="-1" data-sample="code"><b>Code blocks</b><span>Fenced code with syntax highlighting in the preview and in every export.</span></button>
         </div>
       </div>
     </div>
@@ -787,20 +859,23 @@ Press ⌘1, ⌘2 or ⌘3 for Editor, Split or Preview.</textarea>
         <p class="more">Neon is signed and notarized, so macOS opens it without a warning. It updates itself and refuses any update that is not signed.</p>
       </div>
       <div class="cmds">
-        <div>
-          <p>Check that a download was built by the release workflow:</p>
-          <div class="term">
-            <pre id="verify"><span class="p">$ </span>gh attestation verify Neon-0.21.0-macos.dmg --repo michaelmjhhhh/neon</pre>
-            <button class="copy" type="button" data-copy="verify">Copy</button>
+        <div class="tterm" id="term">
+          <div class="tterm-bar">
+            <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+            <div class="dtabs dtabs-sm" role="tablist" aria-label="Terminal commands">
+              <button type="button" role="tab" id="term-tab-build" aria-controls="term-screen" aria-selected="true" tabindex="0" data-term="build">build</button>
+              <button type="button" role="tab" id="term-tab-verify" aria-controls="term-screen" aria-selected="false" tabindex="-1" data-term="verify">verify</button>
+            </div>
+            <button class="tbtn tbtn-dark tbtn-sm copy" type="button"><span>Copy</span></button>
           </div>
+          <pre class="tterm-screen" id="term-screen" role="tabpanel" aria-labelledby="term-tab-build"><span class="p">$ </span>git clone https://github.com/michaelmjhhhh/neon
+<span class="p">$ </span>cd neon &amp;&amp; cargo run --release
+
+<span class="p">$ </span>gh attestation verify Neon-0.21.0-macos.dmg --repo michaelmjhhhh/neon</pre>
         </div>
-        <div>
-          <p>Or build it from source, with Xcode and <a href="https://rustup.rs">rustup</a> installed:</p>
-          <div class="term">
-            <pre id="build"><span class="p">$ </span>git clone https://github.com/michaelmjhhhh/neon
-<span class="p">$ </span>cd neon &amp;&amp; cargo run --release</pre>
-            <button class="copy" type="button" data-copy="build">Copy</button>
-          </div>
+        <div class="tterm-notes">
+          <p class="on" data-for="build">Build from source, with Xcode and <a href="https://rustup.rs">rustup</a> installed.</p>
+          <p data-for="verify">Check that a download was built by the release workflow.</p>
         </div>
       </div>
     </div>
@@ -814,10 +889,10 @@ Press ⌘1, ⌘2 or ⌘3 for Editor, Split or Preview.</textarea>
       </picture>
       <h2 class="display">Start writing</h2>
       <p>Open a folder of Markdown files and Neon picks up from there.</p>
-      <a class="btn" href="https://github.com/michaelmjhhhh/neon/releases/latest">
+      <a class="tbtn tbtn-accent" href="https://github.com/michaelmjhhhh/neon/releases/latest"><span>
         <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M7 1h2v8.6l3-3 1.4 1.4L8 13.4 2.6 8 4 6.6l3 3zM2 14h12v2H2z"/></svg>
         Download for macOS
-      </a>
+      </span></a>
     </div>
   </section>
 </main>
@@ -1137,49 +1212,220 @@ Press ⌘1, ⌘2 or ⌘3 for Editor, Split or Preview.</textarea>
       text: '## Parse off the main thread\n\nThe preview reparses in the background, so typing never waits on it.\n\n```rust\nlet task = cx.background_spawn(async move {\n    markdown::parse(&text)\n});\n```\n\nOnly the blocks an edit changed are laid out again.'
     }
   };
-  var tour = mount(document.getElementById('tour-window'));
-  var tourFile = document.getElementById('tour-file');
-  var tabs = document.querySelectorAll('.tour-list [role="tab"]');
-  var tourWin = document.getElementById('tour-window');
-  function pick(tab) {
-    var s = samples[tab.getAttribute('data-sample')];
-    Array.prototype.forEach.call(tabs, function (t) {
-      t.setAttribute('aria-selected', String(t === tab));
-      t.tabIndex = t === tab ? 0 : -1;
+  var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var EASE = 'cubic-bezier(.3, 1.25, .5, 1)';
+
+  // Slide an element in from the side the selection moved toward, or out to the other side.
+  function slide(el, dir, out, done) {
+    if (reduced || !el.animate) { if (done) done(); return; }
+    var off = { transform: 'translateX(' + (out ? -dir : dir) * 120 + 'px)', opacity: 0, filter: 'blur(4px)' };
+    var on = { transform: 'none', opacity: 1, filter: 'blur(0)' };
+    var anim = el.animate(out ? [on, off] : [off, on], { duration: 400, easing: EASE, fill: out ? 'forwards' : 'none' });
+    if (!done) return;
+    // A timer backs up onfinish, which never fires in a tab that stops painting.
+    var fired = false;
+    function finish() { if (fired) return; fired = true; clearTimeout(timer); done(anim); }
+    var timer = setTimeout(finish, 450);
+    anim.onfinish = anim.oncancel = finish;
+  }
+
+  // A tab list with a bubble that springs to the selected tab. onPick gets the tab and the
+  // direction it moved in: 1 to the right, -1 to the left.
+  function tablist(list, onPick) {
+    var tabs = Array.prototype.slice.call(list.querySelectorAll('[role="tab"]'));
+    var bubble = document.createElement('span');
+    bubble.className = 'bubble';
+    bubble.setAttribute('aria-hidden', 'true');
+    list.insertBefore(bubble, list.firstChild);
+    var index = 0;
+    function place() {
+      var t = tabs[index];
+      bubble.style.width = t.offsetWidth + 'px';
+      bubble.style.transform = 'translateX(' + t.offsetLeft + 'px)';
+    }
+    function pick(i, focus) {
+      if (i === index) return;
+      var dir = i > index ? 1 : -1;
+      index = i;
+      tabs.forEach(function (t, k) {
+        t.setAttribute('aria-selected', String(k === i));
+        t.tabIndex = k === i ? 0 : -1;
+      });
+      if (focus) tabs[i].focus();
+      tabs[i].scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: reduced ? 'auto' : 'smooth' });
+      place();
+      onPick(tabs[i], dir);
+    }
+    tabs.forEach(function (t, i) {
+      t.addEventListener('click', function () { pick(i); });
+      t.addEventListener('keydown', function (e) {
+        var next = { ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+        if (next === undefined) return;
+        e.preventDefault();
+        pick((next + tabs.length) % tabs.length, true);
+      });
     });
+    place();
+    // Fonts change tab widths after first layout; turn on the spring only once it has settled.
+    (document.fonts ? document.fonts.ready : Promise.resolve()).then(function () {
+      place();
+      requestAnimationFrame(function () { bubble.classList.add('ready'); });
+    });
+    window.addEventListener('resize', place);
+  }
+
+  // Show the caption for key, sliding the old one out and the new one in.
+  function swapCaption(box, key, dir) {
+    var old = box.querySelector('p.on'), next = box.querySelector('p[data-for="' + key + '"]');
+    if (!next || old === next) return;
+    if (old) {
+      old.classList.remove('on');
+      old.classList.add('leaving');
+      slide(old, dir, true, function (anim) { old.classList.remove('leaving'); if (anim) anim.cancel(); });
+    }
+    next.classList.add('on');
+    slide(next, dir, false);
+  }
+
+  var tour = mount(document.getElementById('tour-window'));
+  var tourWin = document.getElementById('tour-window');
+  var tourFile = document.getElementById('tour-file');
+  var tourBody = tourWin.querySelector('.body');
+  var tourPanes = tourWin.querySelector('.panes');
+  var captions = document.querySelector('.tour-captions');
+  tour.load(samples.slash.text);
+
+  tablist(document.querySelector('.tour-nav .dtabs'), function (tab, dir) {
+    var key = tab.getAttribute('data-sample'), s = samples[key];
     tourWin.setAttribute('aria-labelledby', tab.id);
+    swapCaption(captions, key, dir);
+    // A static copy of the old example slides out while the new one slides in.
+    Array.prototype.forEach.call(tourBody.querySelectorAll('.ghost'), function (g) { g.remove(); });
+    if (!reduced && tourPanes.animate) {
+      var ghost = tourPanes.cloneNode(true);
+      ghost.classList.add('ghost');
+      ghost.setAttribute('aria-hidden', 'true');
+      Array.prototype.forEach.call(ghost.querySelectorAll('textarea, label'), function (n) { n.remove(); });
+      tourBody.appendChild(ghost);
+      ghost.querySelector('.editor').scrollTop = tourPanes.querySelector('.editor').scrollTop;
+      ghost.querySelector('.preview').scrollTop = tourPanes.querySelector('.preview').scrollTop;
+      slide(ghost, dir, true, function () { ghost.remove(); });
+    }
     tourFile.textContent = s.file;
     tour.load(s.text);
-  }
-  Array.prototype.forEach.call(tabs, function (t, i) {
-    t.addEventListener('click', function () { pick(t); });
-    t.addEventListener('keydown', function (e) {
-      var next = { ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
-      if (next === undefined) return;
-      e.preventDefault();
-      var target = tabs[(next + tabs.length) % tabs.length];
-      target.focus();
-      pick(target);
-    });
+    slide(tourPanes, dir, false);
   });
-  pick(tabs[0]);
 
-  // Copy buttons.
-  Array.prototype.forEach.call(document.querySelectorAll('[data-copy]'), function (b) {
-    b.addEventListener('click', function () {
-      var pre = document.getElementById(b.getAttribute('data-copy'));
-      var text = pre.textContent.split('\n').map(function (l) { return l.replace(/^\$ /, ''); }).join('\n');
-      function done() { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy'; }, 1600); }
-      function select() {
-        var r = document.createRange();
-        r.selectNodeContents(pre);
-        var s = window.getSelection();
-        s.removeAllRanges();
-        s.addRange(r);
-        b.textContent = 'Press ⌘C';
+  // Terminal. Each step either types a command or prints a line of output after a delay.
+  var scripts = {
+    build: [
+      { cmd: 'git clone https://github.com/michaelmjhhhh/neon' },
+      { out: "Cloning into 'neon'...", delay: 500 },
+      { out: '', delay: 200 },
+      { cmd: 'cd neon && cargo run --release' },
+      { out: '<span class="g">    Updating</span> crates.io index', delay: 400, html: true },
+      { out: '<span class="g">   Compiling</span> gpui-kit v0.7.3', delay: 700, html: true },
+      { out: '<span class="g">   Compiling</span> neon v0.25.1 (/Users/you/neon/crates/neon)', delay: 900, html: true },
+      { out: '<span class="g">     Running</span> `target/release/neon`', delay: 900, html: true }
+    ],
+    verify: [
+      { cmd: 'gh attestation verify Neon-0.21.0-macos.dmg --repo michaelmjhhhh/neon' },
+      { out: 'Loaded digest sha256:… for file://Neon-0.21.0-macos.dmg', delay: 500 },
+      { out: 'Loaded 1 attestation from GitHub API', delay: 400 },
+      { out: '', delay: 150 },
+      { out: '<span class="ok">✓ Verification succeeded!</span>', delay: 600, html: true },
+      { out: '', delay: 100 },
+      { out: '  Build repo:     michaelmjhhhh/neon', delay: 150 },
+      { out: '  Build workflow: .github/workflows/release.yml', delay: 100 }
+    ]
+  };
+  var term = document.getElementById('term');
+  var screen = document.getElementById('term-screen');
+  var notes = document.querySelector('.tterm-notes');
+  var copyBtn = term.querySelector('.copy');
+  var timers = [], active = 'build', started = false;
+  var PROMPT = '<span class="p">$ </span>';
+  var CARET = '<span class="caret" aria-hidden="true"></span>';
+
+  function stop() { timers.forEach(clearTimeout); timers = []; }
+  function later(fn, ms) { timers.push(setTimeout(fn, ms)); }
+  function lineHtml(st) {
+    if (st.cmd) return PROMPT + esc(st.cmd);
+    return '<span class="o">' + (st.html ? st.out : esc(st.out)) + '</span>';
+  }
+  function finished(key) {
+    return scripts[key].map(lineHtml).join('\n') + '\n' + PROMPT + CARET;
+  }
+  function play(key) {
+    stop();
+    var steps = scripts[key], done = '';
+    screen.setAttribute('aria-busy', 'true');
+    if (reduced) { screen.innerHTML = finished(key); screen.removeAttribute('aria-busy'); return; }
+    function step(i) {
+      if (i >= steps.length) {
+        screen.innerHTML = done + PROMPT + CARET;
+        screen.removeAttribute('aria-busy');
+        return;
       }
-      try { navigator.clipboard.writeText(text).then(done, select); } catch (err) { select(); }
-    });
+      var st = steps[i];
+      if (st.cmd) {
+        var n = 0;
+        (function type() {
+          screen.innerHTML = done + PROMPT + esc(st.cmd.slice(0, n)) + CARET;
+          if (n++ < st.cmd.length) later(type, 25 + Math.random() * 35);
+          else later(function () { done += lineHtml(st) + '\n'; screen.innerHTML = done + CARET; step(i + 1); }, 250);
+        })();
+      } else {
+        later(function () { done += lineHtml(st) + '\n'; screen.innerHTML = done + CARET; step(i + 1); }, st.delay || 100);
+      }
+    }
+    screen.innerHTML = PROMPT + CARET;
+    later(function () { step(0); }, 300);
+  }
+
+  screen.innerHTML = PROMPT + CARET;
+  tablist(term.querySelector('.dtabs'), function (tab, dir) {
+    active = tab.getAttribute('data-term');
+    screen.setAttribute('aria-labelledby', tab.id);
+    swapCaption(notes, active, dir);
+    copyBtn.firstChild.textContent = 'Copy';
+    if (started) play(active); else screen.innerHTML = finished(active);
+  });
+
+  // Rise into place and start typing when the terminal scrolls into view.
+  if ('IntersectionObserver' in window && !reduced) {
+    term.classList.add('pre');
+    void term.offsetWidth;
+    term.classList.add('rise');
+    var io = new IntersectionObserver(function (entries) {
+      if (!entries[0].isIntersecting) return;
+      io.disconnect();
+      term.classList.remove('pre');
+      started = true;
+      play(active);
+    }, { threshold: 0.25 });
+    io.observe(term);
+  } else {
+    started = true;
+    play(active);
+  }
+
+  // Copy the active tab's commands.
+  copyBtn.addEventListener('click', function () {
+    var label = copyBtn.firstChild;
+    var text = scripts[active].filter(function (st) { return st.cmd; }).map(function (st) { return st.cmd; }).join('\n');
+    function done() { label.textContent = 'Copied'; setTimeout(function () { label.textContent = 'Copy'; }, 1600); }
+    function select() {
+      stop();
+      screen.innerHTML = finished(active);
+      var r = document.createRange();
+      r.selectNodeContents(screen);
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(r);
+      label.textContent = 'Press ⌘C';
+    }
+    try { navigator.clipboard.writeText(text).then(done, select); } catch (err) { select(); }
   });
 })();
 </script>
