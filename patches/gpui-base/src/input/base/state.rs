@@ -3139,6 +3139,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         (*self.selections.active()).into()
     }
 
+    /// Whether there is only one cursor or selection, the active one.
+    pub fn has_single_selection(&self) -> bool {
+        self.selections.is_single()
+    }
+
     pub fn select_all(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.undo_manager.break_transaction_coalescing();
         self.selections.remove_all_but_active();

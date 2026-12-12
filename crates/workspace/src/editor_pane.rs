@@ -353,6 +353,7 @@ impl EditorPane {
         let editor = self.editor.read(cx);
         let selected = editor.selected_range();
         let cursor = editor.cursor();
+        let single_selection = editor.has_single_selection();
         let text = editor.text().clone();
         if mode.is_visual() && self.visual_shown.as_ref() == Some(&selected) {
             return;
@@ -379,11 +380,13 @@ impl EditorPane {
             vim.anchor = anchor;
             vim.head = head;
         }
-        // While dragging, the editor's selection already is the Visual one.
-        // Setting it again would scroll to its start and drop the drag's
-        // direction: with the start scrolled off the top, every drag step
-        // pulled the view back to it, against the drag's auto-scroll.
-        if visual_target(&text, Mode::Visual, anchor, head).offsets(&text) == selected {
+        // A single selection already is the Visual one, so keep it as the
+        // editor made it. Setting it again would scroll to its start and
+        // drop its direction: while dragging with the start scrolled off the
+        // top, every step pulled the view back there, against auto-scroll.
+        // Several selections, as from a block drag, collapse to the active
+        // one, the only one Vim acts on.
+        if single_selection {
             self.visual_shown = Some(selected);
         } else {
             self.show_visual(cx);
