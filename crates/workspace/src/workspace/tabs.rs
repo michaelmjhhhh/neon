@@ -17,7 +17,7 @@ use gpui_kit::{
     IntoElement, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _,
 };
-use markdown_preview::MarkdownPreview;
+use markdown_preview::{MarkdownPreview, MarkdownPreviewEvent};
 
 use super::{CloseTab, NewTab, Workspace, file_name, home_dir, split_extension};
 use crate::KEY_CONTEXT;
@@ -53,7 +53,7 @@ pub(super) struct DocumentTab {
     /// The text length a change from another app leaves, until its change
     /// event arrives, so the event is not taken for typing.
     pub(super) external_edit: Option<usize>,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 7],
 }
 
 impl DocumentTab {
@@ -131,6 +131,18 @@ impl DocumentTab {
                 }
                 cx.notify();
             }),
+            // Feed the active tab's already-parsed outline straight to the
+            // Outline sidebar, avoiding a duplicate parse.
+            cx.subscribe(
+                &preview,
+                move |this, preview, _: &MarkdownPreviewEvent, cx| {
+                    if this.tab().id == id {
+                        let outline = preview.read(cx).document().outline().clone();
+                        this.outline
+                            .update(cx, |view, cx| view.apply_from_preview(outline, false, cx));
+                    }
+                },
+            ),
         ];
         Self {
             id,

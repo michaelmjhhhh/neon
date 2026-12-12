@@ -16,14 +16,14 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, RopeExt as _};
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, Rope, RopeExt as _};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, Focusable as _, FontFeatures, FontWeight,
+    AnyElement, AppContext as _, Context, Entity, Focusable as _, FontWeight,
     HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, ScrollStrategy,
     SharedString, Styled as _, StyledText, Subscription, Task, UniformListScrollHandle, Window,
     div, prelude::FluentBuilder as _, uniform_list,
@@ -341,16 +341,18 @@ impl Workspace {
             return;
         };
         // Open documents with unsaved edits are searched as they read now.
-        let unsaved: HashMap<PathBuf, String> = self
+        // Clone the O(1) Ropes on the UI thread; flatten off-thread after
+        // the debounce timer so typing never copies multi-MB buffers on the
+        // main thread or for cancelled queries.
+        let unsaved_ropes: Vec<(PathBuf, Rope)> = self
             .tabs
             .iter()
             .filter(|tab| tab.document.is_dirty())
             .filter_map(|tab| {
                 let path = tab.document.path()?.to_path_buf();
-                Some((path, tab.editor.read(cx).text().to_string()))
+                Some((path, tab.editor.read(cx).text().clone()))
             })
             .collect();
-        let unsaved = Arc::new(unsaved);
         let cancelled = self.search.cancelled.clone();
         self.search.task = Some(cx.spawn_in(window, async move |this, cx| {
             if let Some(delay) = delay {
@@ -358,8 +360,14 @@ impl Workspace {
                 this.update(cx, |this, _| this.search.debouncing = false)
                     .ok();
             }
-            let listing = cx
-                .background_spawn(async move { markdown_files(&folder) })
+            let (listing, unsaved) = cx
+                .background_spawn(async move {
+                    let unsaved: HashMap<PathBuf, String> = unsaved_ropes
+                        .into_iter()
+                        .map(|(path, rope)| (path, rope.to_string()))
+                        .collect();
+                    (markdown_files(&folder), Arc::new(unsaved))
+                })
                 .await;
             let files = match listing {
                 Ok(files) => Arc::new(files),
@@ -738,7 +746,7 @@ impl Workspace {
             format!("{results} in {files}").into()
         };
         let theme = cx.theme();
-        let tnum = FontFeatures(Arc::new(vec![("tnum".into(), 1)]));
+        let tnum = super::tabular_nums();
         // Where the picked match is among them all, as Find counts.
         let position = search.selected_index().map(|(file_ix, match_ix)| {
             let before: usize = search.results[..file_ix]
@@ -891,7 +899,7 @@ fn render_row(
                 .map(|relative| relative.to_string_lossy().into_owned());
             let count = format_count(file.matches.len());
             let workspace = workspace.clone();
-            let tnum = FontFeatures(Arc::new(vec![("tnum".into(), 1)]));
+            let tnum = super::tabular_nums();
             item(format!("search-file-{id}"))
                 .accessibility_label(format!("{id}, {count}"))
                 .on_click(move |_, _, cx| {

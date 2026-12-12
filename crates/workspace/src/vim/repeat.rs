@@ -214,15 +214,20 @@ fn common_run<'a>(
             continue;
         }
         let len = left.len().min(right.len());
-        let same = if reversed {
-            let (l, r) = (&left[left.len() - len..], &right[right.len() - len..]);
+        let (l, r) = if reversed {
+            (&left[left.len() - len..], &right[right.len() - len..])
+        } else {
+            (&left[..len], &right[..len])
+        };
+        let same = if std::ptr::eq(l.as_ptr(), r.as_ptr()) {
+            len
+        } else if reversed {
             l.iter()
                 .rev()
                 .zip(r.iter().rev())
                 .take_while(|(x, y)| x == y)
                 .count()
         } else {
-            let (l, r) = (&left[..len], &right[..len]);
             l.iter().zip(r).take_while(|(x, y)| x == y).count()
         };
         equal += same;

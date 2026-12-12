@@ -9,13 +9,15 @@
 //! ahead with SIMD to the bytes a match must contain.
 
 use std::collections::HashMap;
-use std::fs;
+use std::fs::File;
+use std::io::Read as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use gpui_kit::SharedString;
+use memchr::memmem::Finder;
 use rayon::prelude::*;
 use regex::{Regex, RegexBuilder};
 
@@ -45,11 +47,19 @@ pub(crate) struct SearchOptions {
     pub(crate) regex: bool,
 }
 
-/// A query ready to run: its text compiled to one regex, escaped unless it
-/// is a regex itself.
+/// How a compiled query finds candidate matches in text.
+#[derive(Clone, Debug)]
+enum Matcher {
+    /// Exact byte-level SIMD search for case-sensitive literal queries.
+    Literal(Finder<'static>),
+    Regex(Regex),
+}
+
+/// A query ready to run: SIMD literal finder for case-sensitive plain text,
+/// or a compiled regex otherwise.
 #[derive(Clone, Debug)]
 pub(crate) struct Query {
-    regex: Regex,
+    matcher: Matcher,
     whole_word: bool,
 }
 
@@ -59,6 +69,12 @@ impl Query {
     pub(crate) fn new(text: &str, options: SearchOptions) -> Result<Option<Self>, String> {
         if text.is_empty() {
             return Ok(None);
+        }
+        if !options.regex && options.match_case {
+            return Ok(Some(Self {
+                matcher: Matcher::Literal(Finder::new(text.as_bytes()).into_owned()),
+                whole_word: options.whole_word,
+            }));
         }
         let pattern = if options.regex {
             text.to_string()
@@ -74,11 +90,22 @@ impl Query {
             .build()
             .map(|regex| {
                 Some(Self {
-                    regex,
+                    matcher: Matcher::Regex(regex),
                     whole_word: options.whole_word,
                 })
             })
             .map_err(|error| regex_problem(&error))
+    }
+
+    fn find_at(&self, text: &str, at: usize) -> Option<Range<usize>> {
+        match &self.matcher {
+            Matcher::Literal(finder) => {
+                let offset = finder.find(&text.as_bytes()[at..])?;
+                let start = at + offset;
+                Some(start..start + finder.needle().len())
+            }
+            Matcher::Regex(regex) => regex.find_at(text, at).map(|found| found.range()),
+        }
     }
 
     /// The byte ranges of the matches in `text`, in order. Empty matches,
@@ -92,7 +119,7 @@ impl Query {
         let mut at = 0;
         std::iter::from_fn(move || {
             while at <= text.len() {
-                let range = self.regex.find_at(text, at)?.range();
+                let range = self.find_at(text, at)?;
                 if range.is_empty() {
                     at = next_char(text, range.end);
                 } else if self.whole_word && !is_whole_word(text, &range) {
@@ -217,17 +244,16 @@ pub(crate) fn search_text(query: &Query, text: &str, limit: usize) -> Vec<LineMa
         if found.len() == limit {
             break;
         }
-        let skipped = &text[scanned..range.start];
-        let newlines = skipped.bytes().filter(|&byte| byte == b'\n').count();
+        let skipped = &text.as_bytes()[scanned..range.start];
+        let newlines = memchr::memchr_iter(b'\n', skipped).count();
         if newlines > 0 {
             line += newlines;
-            line_start = scanned + skipped.rfind('\n').map_or(0, |ix| ix + 1);
+            line_start = scanned + memchr::memrchr(b'\n', skipped).map_or(0, |ix| ix + 1);
             line_end = None;
         }
         scanned = range.start;
         let end = *line_end.get_or_insert_with(|| {
-            text[range.start..]
-                .find('\n')
+            memchr::memchr(b'\n', &text.as_bytes()[range.start..])
                 .map_or(text.len(), |ix| range.start + ix)
         });
         let line_text = text[line_start..end]
@@ -407,11 +433,14 @@ impl FoundSoFar {
 /// The text of the file at `path`, unless it is too large, binary, or not
 /// UTF-8. The editor opens none of those, so none has a match to show.
 fn read_text(path: &Path) -> Option<String> {
-    if fs::metadata(path).ok()?.len() > MAX_FILE_BYTES {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len > MAX_FILE_BYTES {
         return None;
     }
-    let bytes = fs::read(path).ok()?;
-    if bytes[..bytes.len().min(BINARY_PROBE_BYTES)].contains(&0) {
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.read_to_end(&mut bytes).ok()?;
+    if memchr::memchr(0, &bytes[..bytes.len().min(BINARY_PROBE_BYTES)]).is_some() {
         return None;
     }
     String::from_utf8(bytes).ok()
@@ -419,6 +448,8 @@ fn read_text(path: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     fn query(text: &str, options: SearchOptions) -> Query {
