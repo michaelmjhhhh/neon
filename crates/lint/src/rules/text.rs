@@ -7,21 +7,20 @@ use crate::Edit;
 use crate::context::Context;
 
 pub(super) fn multiple_spaces(cx: &Context<'_>, _: &Options, sink: &mut Sink<'_, '_>) {
+    let finder = memchr::memmem::Finder::new(b"  ");
     for text in &cx.texts {
         let bytes = &cx.source.as_bytes()[text.clone()];
-        let mut ix = 0;
-        while ix < bytes.len() {
-            if bytes[ix] != b' ' {
-                ix += 1;
-                continue;
+        let mut from = 0;
+        while let Some(rel) = finder.find(&bytes[from..]) {
+            let start = from + rel;
+            let mut end = start + 2;
+            while end < bytes.len() && bytes[end] == b' ' {
+                end += 1;
             }
-            let start = ix;
-            while ix < bytes.len() && bytes[ix] == b' ' {
-                ix += 1;
-            }
+            from = end;
             // Only between words: not spaces that open or close the run.
-            if ix - start >= 2 && start > 0 && ix < bytes.len() {
-                let range = text.start + start..text.start + ix;
+            if start > 0 && end < bytes.len() {
+                let range = text.start + start..text.start + end;
                 sink.report(
                     range.clone(),
                     "More than one space between words",
@@ -81,11 +80,11 @@ pub(super) fn cjk_spacing(cx: &Context<'_>, _: &Options, sink: &mut Sink<'_, '_>
 }
 
 pub(super) fn proper_ellipsis(cx: &Context<'_>, _: &Options, sink: &mut Sink<'_, '_>) {
+    let finder = memchr::memmem::Finder::new(b"...");
     for text in &cx.texts {
-        let words = &cx.source[text.clone()];
-        let bytes = words.as_bytes();
+        let bytes = &cx.source.as_bytes()[text.clone()];
         let mut from = 0;
-        while let Some(found) = words[from..].find("...") {
+        while let Some(found) = finder.find(&bytes[from..]) {
             let start = from + found;
             let mut end = start + 3;
             while end < bytes.len() && bytes[end] == b'.' {

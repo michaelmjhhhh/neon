@@ -73,15 +73,14 @@ fn issues(source: &str, config: &Config, caret: usize) -> Vec<Issue> {
         findings.drain(..start);
         findings.truncate(MAX_ISSUES);
     }
-    // Starts come in order; ends nearly so. Each has its own reader, so
-    // neither goes back to its line's start for every issue.
-    let starts = lint::Positions::new(source);
-    let ends = lint::Positions::new(source);
+    // Findings are sorted by start and `range.end >= range.start`, so one
+    // position table serves both endpoints without scanning newlines twice.
+    let positions = lint::Positions::new(source);
     findings
         .into_iter()
         .map(|finding| {
-            let (line, column) = starts.at(finding.range.start);
-            let (end_line, end_column) = ends.at(finding.range.end);
+            let (line, column) = positions.at(finding.range.start);
+            let (end_line, end_column) = positions.at(finding.range.end);
             let severity = match finding.level {
                 Level::Info | Level::Off => DiagnosticSeverity::Info,
                 Level::Warning => DiagnosticSeverity::Warning,

@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use crate::config::Config;
-use crate::context::Context;
+use crate::context::{Context, structure_signature};
 use crate::{Edit, Finding, RuleName, rules};
 
 /// Which fixes to apply.
@@ -204,6 +204,10 @@ fn keep_structure(
     good
 }
 
+/// Documents at least this large check the two halves of [`search`] in
+/// parallel; smaller ones finish faster without waking worker threads.
+const PARALLEL_SEARCH_BYTES: usize = 16 * 1024;
+
 /// Sort `groups` of findings, known together to change the structure of
 /// `text`, by halving: groups whose fixes keep it go to `good`, groups
 /// that break it alone, or are still in doubt when the budget runs out, to
@@ -222,6 +226,58 @@ fn search(
         return;
     }
     let (left, right) = groups.split_at(groups.len() / 2);
+    if text.len() >= PARALLEL_SEARCH_BYTES && *budget >= 2 {
+        *budget -= 2;
+        let check = |half: &[Vec<usize>]| {
+            let members: Vec<usize> = half.iter().flatten().copied().collect();
+            let candidate = apply(text, &edits_of(findings, &members));
+            let ok = structure_signature(&candidate) == signature;
+            (members, ok)
+        };
+        let ((left_members, left_ok), (right_members, right_ok)) =
+            rayon::join(|| check(left), || check(right));
+        match (left_ok, right_ok) {
+            (true, true) => {
+                good.extend(left_members);
+                good.extend(right_members);
+            }
+            (true, false) => {
+                good.extend(left_members);
+                search(text, signature, findings, right, budget, good, bad);
+            }
+            (false, true) => {
+                search(text, signature, findings, left, budget, good, bad);
+                good.extend(right_members);
+            }
+            (false, false) => {
+                if left.len() >= 2 && right.len() >= 2 && *budget >= 2 {
+                    let mut left_budget = *budget / 2;
+                    let mut right_budget = *budget - left_budget;
+                    let ((l_good, l_bad), (r_good, r_bad)) = rayon::join(
+                        || {
+                            let (mut g, mut b) = (Vec::new(), Vec::new());
+                            search(text, signature, findings, left, &mut left_budget, &mut g, &mut b);
+                            (g, b)
+                        },
+                        || {
+                            let (mut g, mut b) = (Vec::new(), Vec::new());
+                            search(text, signature, findings, right, &mut right_budget, &mut g, &mut b);
+                            (g, b)
+                        },
+                    );
+                    *budget = left_budget + right_budget;
+                    good.extend(l_good);
+                    bad.extend(l_bad);
+                    good.extend(r_good);
+                    bad.extend(r_bad);
+                } else {
+                    search(text, signature, findings, left, budget, good, bad);
+                    search(text, signature, findings, right, budget, good, bad);
+                }
+            }
+        }
+        return;
+    }
     for half in [left, right] {
         if *budget == 0 {
             bad.extend(half.iter().cloned());
@@ -230,7 +286,7 @@ fn search(
         *budget -= 1;
         let members: Vec<usize> = half.iter().flatten().copied().collect();
         let candidate = apply(text, &edits_of(findings, &members));
-        if Context::parse_checked(&candidate).signature == signature {
+        if structure_signature(&candidate) == signature {
             good.extend(members);
         } else {
             search(text, signature, findings, half, budget, good, bad);
@@ -241,19 +297,37 @@ fn search(
 /// The findings that do not overlap an earlier finding's, by index. A
 /// finding's edits are taken together or not at all.
 fn select(findings: &[Finding]) -> Vec<usize> {
-    let mut accepted: Vec<Edit> = Vec::new();
-    let mut chosen = Vec::new();
+    let mut accepted: Vec<Edit> = Vec::with_capacity(findings.len());
+    let mut chosen = Vec::with_capacity(findings.len());
     'findings: for (ix, finding) in findings.iter().enumerate() {
+        // Fast path: findings are sorted by range start, so a single edit
+        // strictly after the last accepted edit never conflicts and appends in
+        // O(1) without shifting the vector.
+        if let [edit] = finding.fix.as_slice()
+            && accepted
+                .last()
+                .is_none_or(|last| last.range.end < edit.range.start)
+        {
+            accepted.push(edit.clone());
+            chosen.push(ix);
+            continue;
+        }
         for edit in &finding.fix {
             if conflicts(&accepted, edit) {
                 continue 'findings;
             }
         }
         for edit in &finding.fix {
-            let at = accepted.partition_point(|other| {
-                (other.range.start, other.range.end) <= (edit.range.start, edit.range.end)
-            });
-            accepted.insert(at, edit.clone());
+            if accepted.last().is_none_or(|last| {
+                (last.range.start, last.range.end) <= (edit.range.start, edit.range.end)
+            }) {
+                accepted.push(edit.clone());
+            } else {
+                let at = accepted.partition_point(|other| {
+                    (other.range.start, other.range.end) <= (edit.range.start, edit.range.end)
+                });
+                accepted.insert(at, edit.clone());
+            }
         }
         chosen.push(ix);
     }
@@ -419,5 +493,45 @@ mod tests {
         assert_eq!(minimal_edit("aa", "aaa"), Some(edit(2..2, "a")));
         // Multi-byte characters sharing leading bytes are not split.
         assert_eq!(minimal_edit("é", "ê"), Some(edit(0..2, "ê")));
+    }
+
+    #[test]
+    fn fast_structure_signature_matches_checked_context() {
+        let doc = "\
+---
+title: Test
+---
+
+# Heading 1
+
+Some *emphasis*, **strong**, `code`, $x+y$, [link][ref], ![img](a.png \"t\"), and note[^1].
+
+- [x] done
+- [ ] todo
+
+```rust
+fn main() { let x = 1; }
+```
+
+| a | b |
+|:-|-:|
+| 1 | 2 |
+
+> [!note] Callout
+> line one  
+> line two
+
+---
+
+<div>html</div>
+
+[^1]: Footnote body.
+
+[ref]: https://example.com
+";
+        assert_eq!(
+            structure_signature(doc),
+            Context::parse_checked(doc).signature
+        );
     }
 }

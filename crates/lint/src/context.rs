@@ -88,13 +88,7 @@ impl Lines {
     pub fn new(source: &str) -> Self {
         let mut starts = Vec::with_capacity(source.len() / 32 + 1);
         starts.push(0);
-        starts.extend(
-            source
-                .bytes()
-                .enumerate()
-                .filter(|(_, byte)| *byte == b'\n')
-                .map(|(ix, _)| ix + 1),
-        );
+        starts.extend(memchr::memchr_iter(b'\n', source.as_bytes()).map(|ix| ix + 1));
         Self {
             starts,
             len: source.len(),
@@ -192,10 +186,14 @@ impl<'a> Context<'a> {
 
     fn parse_with(source: &'a str, hashing: bool) -> Self {
         let lines = Lines::new(source);
-        let newline = match source.find('\n') {
-            Some(ix) if ix > 0 && source.as_bytes()[ix - 1] == b'\r' => "\r\n",
+        let bytes = source.as_bytes();
+        let first_nl = lines.starts.get(1).map(|&next| next - 1);
+        let newline = match first_nl {
+            Some(ix) if ix > 0 && bytes[ix - 1] == b'\r' => "\r\n",
             _ => "\n",
         };
+        let lone_cr = memchr::memchr_iter(b'\r', bytes)
+            .any(|ix| bytes.get(ix + 1) != Some(&b'\n'));
         let mut builder = Builder {
             source,
             protected: Vec::new(),
@@ -246,17 +244,11 @@ impl<'a> Context<'a> {
         let mut protected = merge(protected);
         // Obsidian's `%% comments %%` are hidden; their text is not the
         // note's.
-        if source.contains("%%") {
+        if memchr::memmem::find(bytes, b"%%").is_some() {
             protected.extend(obsidian_comments(source, &protected));
             protected.sort_unstable_by_key(|range| range.start);
             protected = merge(protected);
         }
-        let bytes = source.as_bytes();
-        let lone_cr = source.contains('\r')
-            && bytes
-                .iter()
-                .enumerate()
-                .any(|(ix, byte)| *byte == b'\r' && bytes.get(ix + 1) != Some(&b'\n'));
         let suppressions = Suppressions::from_comments(source, &lines, &comments);
         Self {
             source,
@@ -295,6 +287,91 @@ impl<'a> Context<'a> {
     }
 }
 
+/// Compute the exact same structure hash as [`Context::parse_checked`] without
+/// allocating lines, blocks, protected ranges, or offset iterators.
+pub(crate) fn structure_signature(source: &str) -> u64 {
+    let mut hasher = FixedState::default().build_hasher();
+    let mut parser = Parser::new_ext(source, OPTIONS);
+    let mut verbatim = 0usize;
+    for event in &mut parser {
+        match event {
+            Event::Start(tag) => {
+                b's'.hash(&mut hasher);
+                std::mem::discriminant(&tag).hash(&mut hasher);
+                match &tag {
+                    Tag::Heading { level, .. } => (*level as u8).hash(&mut hasher),
+                    Tag::CodeBlock(_) | Tag::MetadataBlock(_) | Tag::HtmlBlock => {
+                        verbatim += 1;
+                    }
+                    Tag::BlockQuote(kind) => kind.map(|k| k as u8).hash(&mut hasher),
+                    Tag::List(start) => start.hash(&mut hasher),
+                    Tag::Table(alignments) => {
+                        for alignment in alignments {
+                            (*alignment as u8).hash(&mut hasher);
+                        }
+                    }
+                    Tag::Link {
+                        link_type,
+                        dest_url,
+                        title,
+                        ..
+                    }
+                    | Tag::Image {
+                        link_type,
+                        dest_url,
+                        title,
+                        ..
+                    } => {
+                        std::mem::discriminant(link_type).hash(&mut hasher);
+                        dest_url.hash(&mut hasher);
+                        title.hash(&mut hasher);
+                    }
+                    Tag::FootnoteDefinition(label) => label.hash(&mut hasher),
+                    _ => {}
+                }
+            }
+            Event::End(end) => {
+                b'e'.hash(&mut hasher);
+                std::mem::discriminant(&end).hash(&mut hasher);
+                if matches!(
+                    end,
+                    TagEnd::CodeBlock | TagEnd::MetadataBlock(_) | TagEnd::HtmlBlock
+                ) {
+                    verbatim -= 1;
+                }
+            }
+            Event::Text(text) => {
+                if verbatim > 0 {
+                    text.hash(&mut hasher);
+                }
+            }
+            Event::Code(code) | Event::InlineMath(code) | Event::DisplayMath(code) => {
+                code.hash(&mut hasher);
+            }
+            Event::Html(html) | Event::InlineHtml(html) => {
+                html.hash(&mut hasher);
+            }
+            Event::FootnoteReference(label) => {
+                label.hash(&mut hasher);
+            }
+            Event::TaskListMarker(checked) => {
+                checked.hash(&mut hasher);
+            }
+            Event::HardBreak => {
+                1u8.hash(&mut hasher);
+            }
+            Event::Rule => {
+                2u8.hash(&mut hasher);
+            }
+            Event::SoftBreak => {}
+        }
+    }
+    for (_, definition) in parser.reference_definitions().iter() {
+        definition.dest.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 /// The ranges of `%% … %%` comments outside the `protected` ranges, which
 /// are sorted and merged: code may hold `%%` of its own.
 fn obsidian_comments(source: &str, protected: &[Range<usize>]) -> Vec<Range<usize>> {
@@ -304,7 +381,7 @@ fn obsidian_comments(source: &str, protected: &[Range<usize>]) -> Vec<Range<usiz
     };
     let mut comments = Vec::new();
     let mut open = None;
-    for (ix, _) in source.match_indices("%%") {
+    for ix in memchr::memmem::find_iter(source.as_bytes(), b"%%") {
         if inside(ix) {
             continue;
         }

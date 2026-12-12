@@ -121,7 +121,13 @@ impl<'a> Positions<'a> {
         } else {
             (line_start, 0)
         };
-        let column = column + self.source[from..offset].chars().count() as u32;
+        let slice = &self.source[from..offset];
+        let delta = if slice.is_ascii() {
+            slice.len()
+        } else {
+            slice.chars().count()
+        };
+        let column = column + delta as u32;
         self.last.set((offset, column));
         (line as u32, column)
     }
