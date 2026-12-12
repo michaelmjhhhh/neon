@@ -2088,7 +2088,7 @@ Ending paragraph.
         for (base_ix, base) in BASES.iter().enumerate() {
             let mut text = (*base).to_string();
             let mut doc = MarkdownDocument::parse(&text);
-            for iter in 0..400 {
+            for iter in 0..2000 {
                 let mut next = text.clone();
                 let n_edits = 1 + rng.below(2);
                 for _ in 0..n_edits {
