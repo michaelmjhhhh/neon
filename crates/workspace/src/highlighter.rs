@@ -30,8 +30,12 @@ use gpui_kit::{AppContext as _, Context, HighlightStyle, SharedString, Task, Win
 const SYNC_BUDGET: Duration = Duration::from_millis(1);
 
 /// Documents larger than this always parse off the UI thread so injection
-/// reparses across code fences never stall keystrokes.
+/// reparses across inline markdown and code fences never stall keystrokes.
 const SYNC_MAX_BYTES: usize = 8 * 1024;
+
+/// Cap queued background edits when synchronous parses keep succeeding so
+/// `bg_edits` cannot grow without bound.
+const MAX_BG_EDITS: usize = 1024;
 
 /// A zero-width edit that lets `SyntaxHighlighter::edit_tree` replace its
 /// stored text marker without discarding its tree or injection layers.
@@ -75,6 +79,27 @@ struct State {
     edits_since_reparse: Vec<tree_sitter::InputEdit>,
     /// Whether an edit without coordinates arrived during a background parse.
     full_reset_since_reparse: bool,
+}
+
+impl State {
+    fn record_bg_edit(&mut self, edit: Option<tree_sitter::InputEdit>) {
+        if self.bg_highlighter.is_none() {
+            return;
+        }
+        match edit {
+            Some(edit) => {
+                if let Some(bg_edits) = &mut self.bg_edits {
+                    if bg_edits.len() >= MAX_BG_EDITS {
+                        self.bg_highlighter = None;
+                        self.bg_edits = Some(Vec::new());
+                    } else {
+                        bg_edits.push(edit);
+                    }
+                }
+            }
+            None => self.bg_edits = None,
+        }
+    }
 }
 
 impl DeferredHighlighter {
@@ -223,24 +248,10 @@ impl InputHighlighter for DeferredHighlighter {
                 }
             } else if text.len() > SYNC_MAX_BYTES {
                 state.highlighter.edit_tree(edit, text);
-                match edit {
-                    Some(edit) => {
-                        if let Some(bg_edits) = &mut state.bg_edits {
-                            bg_edits.push(edit);
-                        }
-                    }
-                    None => state.bg_edits = None,
-                }
+                state.record_bg_edit(edit);
                 true
             } else {
-                match edit {
-                    Some(edit) => {
-                        if let Some(bg_edits) = &mut state.bg_edits {
-                            bg_edits.push(edit);
-                        }
-                    }
-                    None => state.bg_edits = None,
-                }
+                state.record_bg_edit(edit);
                 !state.highlighter.update(edit, text, Some(SYNC_BUDGET))
             }
         };
