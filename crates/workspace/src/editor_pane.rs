@@ -379,7 +379,15 @@ impl EditorPane {
             vim.anchor = anchor;
             vim.head = head;
         }
-        self.show_visual(cx);
+        // While dragging, the editor's selection already is the Visual one.
+        // Setting it again would scroll to its start and drop the drag's
+        // direction: with the start scrolled off the top, every drag step
+        // pulled the view back to it, against the drag's auto-scroll.
+        if visual_target(&text, Mode::Visual, anchor, head).offsets(&text) == selected {
+            self.visual_shown = Some(selected);
+        } else {
+            self.show_visual(cx);
+        }
         self.vim_changed(cx);
     }
 

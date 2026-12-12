@@ -40,6 +40,7 @@ Groups, in this order:
 
 ### Fixed
 
+- Vim keys: dragging a selection past the bottom or top of the editor scrolls smoothly again, instead of flickering back to where the drag started and getting stuck.
 - HTML and PDF export: a footnote reference written in another case than its note, such as `[^Note]` for `[^note]:`, now shares the note's number and links to it.
 
 ### Performance
