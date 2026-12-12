@@ -7,5 +7,6 @@ publish.workspace = true
 
 [dependencies]
 foldhash.workspace = true
+memchr.workspace = true
 pulldown-cmark.workspace = true
 unicase.workspace = true

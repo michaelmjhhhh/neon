@@ -645,6 +645,9 @@ impl MarkdownPreview {
         let cancel = Arc::new(AtomicBool::new(false));
         self.parse_cancel = Some(cancel.clone());
         let chunk_lists = self.chunk_lists;
+        let replace = self.replace_on_next_parse;
+        let previous_document = self.document.clone();
+        let previous_source = self.parsed_source.clone();
         let previous_highlights = self.code_highlights.clone();
         let highlighters = self.highlighters.clone();
         let theme = cx.theme().highlight_theme.clone();
@@ -653,17 +656,72 @@ impl MarkdownPreview {
             if cancelled() {
                 return None;
             }
+            if !replace && !previous_document.blocks().is_empty() {
+                match rope_diff_ranges(&previous_source, &source) {
+                    None => {
+                        let rows = PreviewRows::new(&previous_document, chunk_lists);
+                        let highlights = if previous_highlights.is_for(&theme) {
+                            previous_highlights
+                        } else {
+                            Arc::new(CodeHighlights::compute(
+                                &previous_document,
+                                &previous_highlights,
+                                &highlighters,
+                                theme,
+                                cancelled,
+                            )?)
+                        };
+                        return (!cancelled()).then_some((
+                            source,
+                            previous_document,
+                            rows,
+                            highlights,
+                        ));
+                    }
+                    Some((edit_old, edit_new)) => {
+                        if let Some(updated) = previous_document.try_update_incremental(
+                            edit_old,
+                            edit_new,
+                            previous_source.len(),
+                            source.len(),
+                            |range| rope_slice_string(&previous_source, range),
+                            |range| rope_slice_string(&source, range),
+                        ) {
+                            if cancelled() {
+                                return None;
+                            }
+                            let rows = PreviewRows::new(&updated.document, chunk_lists);
+                            let highlights = CodeHighlights::update_incremental(
+                                &previous_document,
+                                &updated.document,
+                                updated.old_blocks,
+                                updated.new_blocks,
+                                &previous_highlights,
+                                &highlighters,
+                                theme,
+                                cancelled,
+                            )?;
+                            return (!cancelled()).then_some((
+                                source,
+                                Arc::new(updated.document),
+                                rows,
+                                highlights,
+                            ));
+                        }
+                    }
+                }
+            }
             let text = source.to_string();
             let document = MarkdownDocument::parse_with_cancellation(&text, cancelled)?;
             let rows = PreviewRows::new(&document, chunk_lists);
-            let highlights = CodeHighlights::compute(
+            let highlights = Arc::new(CodeHighlights::compute(
                 &document,
                 &previous_highlights,
                 &highlighters,
                 theme,
                 cancelled,
-            )?;
-            (!cancelled()).then_some((source, document, rows, highlights))
+            )?);
+            (!cancelled()).then_some((source, Arc::new(document), rows, highlights))
         });
         self.parse_task = Some(cx.spawn(async move |this, cx| {
             let document = parse.await;
@@ -698,9 +756,9 @@ impl MarkdownPreview {
 
     fn apply_document(
         &mut self,
-        document: MarkdownDocument,
+        document: Arc<MarkdownDocument>,
         rows: PreviewRows,
-        highlights: CodeHighlights,
+        highlights: Arc<CodeHighlights>,
         cx: &mut Context<Self>,
     ) {
         let row_count = rows.len(&document);
@@ -737,9 +795,9 @@ impl MarkdownPreview {
         }
         let blocks = self.document.blocks().len();
         let previous = (
-            std::mem::replace(&mut self.document, Arc::new(document)),
+            std::mem::replace(&mut self.document, document),
             std::mem::replace(&mut self.rows, Arc::new(rows)),
-            std::mem::replace(&mut self.code_highlights, Arc::new(highlights)),
+            std::mem::replace(&mut self.code_highlights, highlights),
         );
         free_off_ui_thread(previous, blocks, cx);
         // The theme may have changed while the parse ran.
@@ -1151,6 +1209,105 @@ impl ScrollbarHandle for PreviewScrollHandle {
 fn free_off_ui_thread<T: Send + 'static>(previous: T, blocks: usize, cx: &App) {
     if blocks > FREE_OFF_UI_THREAD_BLOCKS {
         cx.background_spawn(async move { drop(previous) }).detach();
+    }
+}
+
+/// Slice `range` from `rope` into a `String`, widening/clamping safely on char
+/// boundaries only if needed (ranges from parsed blocks are always char
+/// boundaries).
+fn rope_slice_string(rope: &Rope, range: std::ops::Range<usize>) -> String {
+    let start = rope.floor_char_boundary(range.start.min(rope.len()));
+    let end = rope.ceil_char_boundary(range.end.min(rope.len())).max(start);
+    rope.slice(start..end).to_string()
+}
+
+/// The minimal byte ranges `(old_range, new_range)` where `old` and `new`
+/// differ, or `None` when identical. Skips shared B-tree leaf chunks by
+/// pointer equality so single edits in huge documents diff in microseconds.
+fn rope_diff_ranges(
+    old: &Rope,
+    new: &Rope,
+) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+    let min_len = old.len().min(new.len());
+    let prefix = rope_common_run(
+        old.chunks().map(str::as_bytes),
+        new.chunks().map(str::as_bytes),
+        false,
+    );
+    if prefix == old.len() && prefix == new.len() {
+        return None;
+    }
+    let max_suffix = min_len - prefix;
+    let suffix = rope_common_run(rope_backward_chunks(old), rope_backward_chunks(new), true)
+        .min(max_suffix);
+    Some((prefix..old.len() - suffix, prefix..new.len() - suffix))
+}
+
+fn rope_backward_chunks(rope: &Rope) -> impl Iterator<Item = &[u8]> {
+    let mut chunks = rope.chunks_at(rope.len()).0;
+    std::iter::from_fn(move || chunks.prev()).map(str::as_bytes)
+}
+
+fn rope_common_run<'a>(
+    mut a: impl Iterator<Item = &'a [u8]>,
+    mut b: impl Iterator<Item = &'a [u8]>,
+    reversed: bool,
+) -> usize {
+    let (mut left, mut right): (&[u8], &[u8]) = (&[], &[]);
+    let mut equal = 0;
+    loop {
+        if left.is_empty() {
+            match a.next() {
+                Some(chunk) => left = chunk,
+                None => return equal,
+            }
+            continue;
+        }
+        if right.is_empty() {
+            match b.next() {
+                Some(chunk) => right = chunk,
+                None => return equal,
+            }
+            continue;
+        }
+        let len = left.len().min(right.len());
+        let (l, r) = if reversed {
+            (&left[left.len() - len..], &right[right.len() - len..])
+        } else {
+            (&left[..len], &right[..len])
+        };
+        let same = if std::ptr::eq(l.as_ptr(), r.as_ptr()) {
+            len
+        } else if reversed {
+            let mut s = 0;
+            while s + 8 <= len && l[len - s - 8..len - s] == r[len - s - 8..len - s] {
+                s += 8;
+            }
+            while s < len && l[len - s - 1] == r[len - s - 1] {
+                s += 1;
+            }
+            s
+        } else {
+            let mut s = 0;
+            while s + 8 <= len && l[s..s + 8] == r[s..s + 8] {
+                s += 8;
+            }
+            while s < len && l[s] == r[s] {
+                s += 1;
+            }
+            s
+        };
+        equal += same;
+        if same < len {
+            return equal;
+        }
+        if reversed {
+            left = &left[..left.len() - len];
+            right = &right[..right.len() - len];
+        } else {
+            left = &left[len..];
+            right = &right[len..];
+        }
     }
 }
 

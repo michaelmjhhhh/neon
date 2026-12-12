@@ -50,6 +50,8 @@ Groups, in this order:
 - The status bar word count updates incrementally from only the edited lines instead of recounting the whole note on every edit.
 - The Outline sidebar and in-document heading jumps reuse the active preview's parsed headings instead of parsing the note a second time.
 - Folder search and folder scanning do less work per file, skip copying unsaved buffers on the UI thread while typing, and use SIMD matching for case-sensitive plain-text queries.
+- The preview updates edited sections incrementally instead of reparsing and recoloring the whole note, cutting edit parse time on a 12,000-line note from about 2.0 ms to 0.04 ms (about 50x faster, and over 100x on larger notes).
+- Exporting to HTML, PDF and Word parses the document in a single pass, nearly doubling export event throughput.
 
 ## [0.25.1] - 2026-12-07
 

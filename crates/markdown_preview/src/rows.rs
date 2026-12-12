@@ -1,7 +1,7 @@
-use std::collections::HashMap;
 use std::hash::{BuildHasher as _, Hash as _, Hasher as _};
 use std::ops::Range;
 
+use foldhash::HashMap;
 use foldhash::quality::FixedState;
 use markdown::{BlockKind, MarkdownDocument};
 
@@ -31,22 +31,23 @@ impl PreviewRows {
             return Self::default();
         }
 
-        let mut rows = Vec::new();
-        let mut occurrences = HashMap::<u64, u64>::new();
+        let mut rows = Vec::with_capacity(document.blocks().len());
+        let mut occurrences = HashMap::<u64, u64>::default();
         for (block_ix, block) in document.blocks().iter().enumerate() {
             if let BlockKind::List(list) = block.kind() {
                 let item_count = list.items().len();
+                let block_start = block.source_range().start;
                 for start in (0..item_count).step_by(LIST_CHUNK_ITEMS) {
                     let end = (start + LIST_CHUNK_ITEMS).min(item_count);
                     let source_start = if start == 0 {
-                        block.source_range().start
+                        block_start
                     } else {
-                        list.items()[start].source_range().start
+                        list.items()[start].source_range_in(block_start).start
                     };
                     let source_end = if end == item_count {
                         block.source_range().end
                     } else {
-                        list.items()[end].source_range().start
+                        list.items()[end].source_range_in(block_start).start
                     };
                     // Identity follows rendered content and ordered numbering,
                     // not the row's current position in the document.

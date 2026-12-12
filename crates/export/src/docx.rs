@@ -58,8 +58,9 @@ const PROPERTY_KEY_EMS: f32 = 7.;
 
 /// Render the document as a Word (.docx) file.
 pub fn render_docx(source: &ExportSource, style: &ExportStyle) -> Result<Vec<u8>> {
-    let mut writer = Writer::new(source, style);
-    let mut events = markdown::events(source.markdown).into_iter();
+    let (events, outline) = markdown::events_with_outline(source.markdown);
+    let mut writer = Writer::new(source, style, outline);
+    let mut events = events.into_iter();
     while let Some(event) = events.next() {
         match event {
             MarkdownEvent::Event(Event::Start(Tag::Image { dest_url, .. })) => {
@@ -148,7 +149,7 @@ struct TableState {
 }
 
 impl<'a> Writer<'a> {
-    fn new(source: &'a ExportSource<'a>, style: &'a ExportStyle) -> Self {
+    fn new(source: &'a ExportSource<'a>, style: &'a ExportStyle, outline: Outline) -> Self {
         let text_font = style.text_font.as_deref().unwrap_or(SYSTEM_TEXT_FONT);
         let size = half_points(style.text_size_pt());
         let (width, height) = style.paper;
@@ -170,7 +171,6 @@ impl<'a> Writer<'a> {
         for definition in styles(style) {
             docx = docx.add_style(definition);
         }
-        let outline = Outline::parse(source.markdown);
         let anchors = outline
             .headings()
             .iter()

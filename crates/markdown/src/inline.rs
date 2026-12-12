@@ -233,6 +233,13 @@ impl InlineBuilder {
     }
 
     pub(crate) fn finish(self) -> InlineText {
+        if memchr::memchr(b'=', self.text.as_bytes()).is_none() {
+            return InlineText {
+                text: self.text.into(),
+                runs: self.runs,
+                links: self.links,
+            };
+        }
         let markers = highlight_markers(&self.text, |ix| {
             // Runs are sorted and disjoint: the one at `ix`, if any, is the
             // first that ends after it.
@@ -280,13 +287,22 @@ impl InlineBuilder {
 /// The parser drops an escape's backslash, so the text starts just after
 /// it; an odd run of backslashes before the text ends in an escape.
 pub(crate) fn literal_prefix(source: &str, range: Range<usize>, text: &str) -> usize {
+    let bytes = source.as_bytes();
     // The parser gives an entity an event of its own; only a range that is
     // exactly one entity, `&` through `;`, counts as one.
-    let written = source.get(range.clone()).unwrap_or_default();
-    if written.starts_with('&') && written.find(';') == Some(written.len() - 1) && written != text {
+    if !range.is_empty()
+        && bytes.get(range.start) == Some(&b'&')
+        && let Some(written) = source.get(range.clone())
+        && written.find(';') == Some(written.len() - 1)
+        && written != text
+    {
         return text.len();
     }
-    let backslashes = source.as_bytes()[..range.start.min(source.len())]
+    let start = range.start.min(bytes.len());
+    if start == 0 || bytes[start - 1] != b'\\' {
+        return 0;
+    }
+    let backslashes = bytes[..start]
         .iter()
         .rev()
         .take_while(|&&byte| byte == b'\\')
@@ -315,11 +331,17 @@ pub(crate) fn highlight_markers(
     is_literal: impl Fn(usize) -> bool,
 ) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
+    let Some(mut ix) = memchr::memchr(b'=', bytes) else {
+        return Vec::new();
+    };
     let is_equals = |ix: usize| bytes.get(ix) == Some(&b'=') && !is_literal(ix);
     let mut pairs = Vec::new();
     let mut open = None;
-    let mut ix = 0;
     while ix < bytes.len() {
+        let Some(rel) = memchr::memchr2(b'=', b'\n', &bytes[ix..]) else {
+            break;
+        };
+        ix += rel;
         if bytes[ix] == b'\n' {
             open = None;
             ix += 1;
@@ -363,7 +385,7 @@ fn apply_highlights(
     // Each marker before an offset moves it back by the marker's length.
     let map = |offset: usize| offset - 2 * markers.partition_point(|&marker| marker < offset);
 
-    let mut stripped = String::with_capacity(text.len());
+    let mut stripped = String::with_capacity(text.len().saturating_sub(4 * pairs.len()));
     let mut copied = 0;
     for &marker in &markers {
         stripped.push_str(&text[copied..marker]);
@@ -371,30 +393,76 @@ fn apply_highlights(
     }
     stripped.push_str(&text[copied..]);
 
-    let mut styles = vec![InlineStyle::default(); stripped.len()];
-    for run in runs {
-        for style in &mut styles[map(run.range.start)..map(run.range.end)] {
-            style.insert(run.style);
+    // Merge the sorted, disjoint style runs and highlight spans directly on
+    // their endpoints instead of expanding to one byte per style.
+    let mapped_runs: Vec<InlineRun> = runs
+        .iter()
+        .filter_map(|run| {
+            let start = map(run.range.start);
+            let end = map(run.range.end);
+            (start < end).then_some(InlineRun {
+                range: start..end,
+                style: run.style,
+            })
+        })
+        .collect();
+    let highlights: Vec<Range<usize>> = pairs
+        .iter()
+        .filter_map(|&(open, close)| {
+            let start = map(open + 2);
+            let end = map(close);
+            (start < end).then_some(start..end)
+        })
+        .collect();
+
+    let mut merged: Vec<InlineRun> = Vec::with_capacity(mapped_runs.len() + highlights.len() * 2);
+    let (mut r, mut h) = (0usize, 0usize);
+    let mut pos = 0usize;
+    loop {
+        while r < mapped_runs.len() && mapped_runs[r].range.end <= pos {
+            r += 1;
         }
+        while h < highlights.len() && highlights[h].end <= pos {
+            h += 1;
+        }
+        let next_start = match (mapped_runs.get(r), highlights.get(h)) {
+            (Some(run), Some(hl)) => run.range.start.min(hl.start).max(pos),
+            (Some(run), None) => run.range.start.max(pos),
+            (None, Some(hl)) => hl.start.max(pos),
+            (None, None) => break,
+        };
+        let mut style = InlineStyle::default();
+        let mut next_end = usize::MAX;
+        if let Some(run) = mapped_runs.get(r) {
+            if run.range.start <= next_start {
+                style.insert(run.style);
+                next_end = next_end.min(run.range.end);
+            } else {
+                next_end = next_end.min(run.range.start);
+            }
+        }
+        if let Some(hl) = highlights.get(h) {
+            if hl.start <= next_start {
+                style.insert(InlineStyle::HIGHLIGHT);
+                next_end = next_end.min(hl.end);
+            } else {
+                next_end = next_end.min(hl.start);
+            }
+        }
+        if !style.is_plain() && next_start < next_end {
+            match merged.last_mut() {
+                Some(last) if last.style == style && last.range.end == next_start => {
+                    last.range.end = next_end;
+                }
+                _ => merged.push(InlineRun {
+                    range: next_start..next_end,
+                    style,
+                }),
+            }
+        }
+        pos = next_end;
     }
-    for &(open, close) in pairs {
-        for style in &mut styles[map(open + 2)..map(close)] {
-            style.insert(InlineStyle::HIGHLIGHT);
-        }
-    }
-    let mut runs: Vec<InlineRun> = Vec::new();
-    for (ix, &style) in styles.iter().enumerate() {
-        if style.is_plain() {
-            continue;
-        }
-        match runs.last_mut() {
-            Some(last) if last.style == style && last.range.end == ix => last.range.end = ix + 1,
-            _ => runs.push(InlineRun {
-                range: ix..ix + 1,
-                style,
-            }),
-        }
-    }
+
     let links = links
         .iter()
         .map(|link| InlineLink {
@@ -405,7 +473,7 @@ fn apply_highlights(
         .collect();
     InlineText {
         text: stripped.into(),
-        runs,
+        runs: merged,
         links,
     }
 }

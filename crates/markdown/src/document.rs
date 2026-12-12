@@ -1,9 +1,8 @@
-use std::collections::HashMap;
 use std::hash::{BuildHasher as _, Hash, Hasher};
-use std::iter::Peekable;
 use std::ops::Range;
 use std::sync::Arc;
 
+use foldhash::HashMap;
 use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, LinkType, OffsetIter, Options,
     Parser, Tag, TagEnd,
@@ -30,6 +29,23 @@ pub const PARSER_OPTIONS: Options = Options::ENABLE_TABLES
 pub struct MarkdownDocument {
     blocks: Vec<Block>,
     outline: Outline,
+    /// Total count of each block fingerprint across `blocks`, so incremental
+    /// updates know in O(1) whether a fingerprint collides with another block.
+    fingerprint_counts: Arc<HashMap<u64, u32>>,
+    /// Whether the document contained any link reference definitions.
+    has_ref_defs: bool,
+    /// Whether any block is a `[TOC]` table of contents.
+    has_toc: bool,
+}
+
+/// The result of an incremental document update: the new document together
+/// with the block index ranges that were replaced in the old and new
+/// documents.
+#[derive(Clone, Debug)]
+pub struct IncrementalUpdate {
+    pub document: MarkdownDocument,
+    pub old_blocks: Range<usize>,
+    pub new_blocks: Range<usize>,
 }
 
 impl MarkdownDocument {
@@ -47,9 +63,9 @@ impl MarkdownDocument {
         if cancelled() {
             return None;
         }
-        let mut parser = BlockParser::new(source);
+        let mut parser = BlockParser::new(source, PARSER_OPTIONS);
 
-        let mut kinds = Vec::new();
+        let mut kinds = Vec::with_capacity(source.len() / 64 + 8);
         let mut tocs = Vec::new();
         while let Some((event, range)) = parser.events.next() {
             if cancelled() {
@@ -62,47 +78,348 @@ impl MarkdownDocument {
             {
                 parser.skip_until(TagEnd::Paragraph);
                 tocs.push(kinds.len());
-                kinds.push((BlockKind::TableOfContents(Arc::default()), range));
+                kinds.push((BlockKind::TableOfContents(Arc::default()), range, false));
                 continue;
             }
+            let headings_before = parser.headings.len();
+            parser.top_block_start = range.start;
             if let Some(mut kind) = parser.block_from_event(event, range.clone()) {
                 // Notes that follow one another read as one group.
-                if let (BlockKind::Footnote(note), Some((BlockKind::Footnote(_), _))) =
+                if let (BlockKind::Footnote(note), Some((BlockKind::Footnote(_), _, _))) =
                     (&mut kind, kinds.last())
                 {
                     note.starts_notes = false;
                 }
-                kinds.push((kind, range));
+                let has_heading = parser.headings.len() > headings_before;
+                kinds.push((kind, range, has_heading));
             }
         }
 
         if cancelled() {
             return None;
         }
+        let has_ref_defs = parser.has_reference_definitions();
+        let has_toc = !tocs.is_empty();
         let outline = Outline::from_headings(parser.headings);
-        if !tocs.is_empty() {
+        if has_toc {
             let entries = TocEntry::all(&outline);
             for ix in tocs {
                 kinds[ix].0 = BlockKind::TableOfContents(entries.clone());
             }
         }
-        let mut occurrences = HashMap::<u64, u64>::new();
+        let mut occurrences = HashMap::<u64, u32>::with_capacity_and_hasher(
+            kinds.len(),
+            Default::default(),
+        );
         let blocks = kinds
             .into_iter()
-            .map(|(kind, source_range)| {
+            .map(|(kind, source_range, has_heading)| {
                 let fingerprint = fingerprint(&kind);
                 let occurrence = occurrences.entry(fingerprint).or_default();
-                let id = BlockId(fingerprint_of(&(fingerprint, *occurrence)));
+                let id = BlockId(fingerprint_of(&(fingerprint, *occurrence as u64)));
                 *occurrence += 1;
                 Block {
                     id,
                     fingerprint,
                     source_range,
-                    kind,
+                    kind: Arc::new(kind),
+                    has_heading,
                 }
             })
             .collect();
-        Some(Self { blocks, outline })
+        Some(Self {
+            blocks,
+            outline,
+            fingerprint_counts: Arc::new(occurrences),
+            has_ref_defs,
+            has_toc,
+        })
+    }
+
+    /// Update this document from `old_source` to `new_source`, reparsing only
+    /// the blocks affected by the edit when safe and falling back to a full
+    /// parse otherwise. Produces a document identical to `Self::parse(new_source)`.
+    pub fn update(&self, old_source: &str, new_source: &str) -> Self {
+        let Some((edit_old, edit_new)) = diff_ranges(old_source, new_source) else {
+            return self.clone();
+        };
+        if let Some(updated) = self.try_update_incremental(
+            edit_old,
+            edit_new,
+            old_source.len(),
+            new_source.len(),
+            |range| old_source[range].to_string(),
+            |range| new_source[range].to_string(),
+        ) {
+            return updated.document;
+        }
+        Self::parse(new_source)
+    }
+
+    /// Try to update this document incrementally given only the changed byte
+    /// ranges and closures that fetch slices from the old and new sources.
+    ///
+    /// Returns `None` to fall back to a full parse for constructs that cross
+    /// the edited window (reference definitions, footnotes, metadata
+    /// delimiters, TOC changes, or unclosed containers).
+    pub fn try_update_incremental(
+        &self,
+        edit_old: Range<usize>,
+        edit_new: Range<usize>,
+        old_len: usize,
+        new_len: usize,
+        slice_old: impl Fn(Range<usize>) -> String,
+        slice_new: impl Fn(Range<usize>) -> String,
+    ) -> Option<IncrementalUpdate> {
+        if edit_old.is_empty() && edit_new.is_empty() && old_len == new_len {
+            return Some(IncrementalUpdate {
+                document: self.clone(),
+                old_blocks: 0..0,
+                new_blocks: 0..0,
+            });
+        }
+        if self.blocks.is_empty() || new_len == 0 || self.has_ref_defs {
+            return None;
+        }
+
+        let n = self.blocks.len();
+        let delta = new_len as isize - old_len as isize;
+        let first_affected = self
+            .blocks
+            .partition_point(|block| block.source_range.end < edit_old.start);
+        let mut start_block = first_affected.min(n - 1);
+        let mut stepped = 0usize;
+        let win_start = loop {
+            if start_block == 0 {
+                break 0;
+            }
+            let prev = &self.blocks[start_block - 1];
+            let curr = &self.blocks[start_block];
+            if is_safe_boundary_block(&prev.kind)
+                && prev.source_range.end < edit_old.start
+                && curr.source_range.start <= edit_old.start
+                && curr.source_range.start > 0
+            {
+                let probe_start = prev.source_range.end.saturating_sub(1);
+                let gap = slice_old(probe_start..curr.source_range.start);
+                if gap.ends_with('\n') && has_blank_line_after_first_newline(&gap) {
+                    break curr.source_range.start;
+                }
+            }
+            stepped += 1;
+            if stepped >= MAX_INCREMENTAL_SEARCH {
+                return None;
+            }
+            start_block -= 1;
+        };
+
+        let last_affected = self
+            .blocks
+            .partition_point(|block| block.source_range.start <= edit_old.end);
+        let mut sentinel_ix = last_affected;
+        let mut stepped = 0usize;
+        let (old_win_end, replace_end, has_sentinel) = loop {
+            if sentinel_ix >= n {
+                break (old_len, n, false);
+            }
+            let sentinel = &self.blocks[sentinel_ix];
+            if is_safe_boundary_block(&sentinel.kind) && sentinel.source_range.start > edit_old.end
+            {
+                if sentinel_ix + 1 == n {
+                    break (old_len, n, true);
+                }
+                let next = &self.blocks[sentinel_ix + 1];
+                let probe_start = sentinel.source_range.end.saturating_sub(1);
+                let gap = slice_old(probe_start..next.source_range.start);
+                if gap.ends_with('\n') && has_blank_line_after_first_newline(&gap) {
+                    break (next.source_range.start, sentinel_ix + 1, true);
+                }
+            }
+            stepped += 1;
+            if stepped >= MAX_INCREMENTAL_SEARCH {
+                return None;
+            }
+            sentinel_ix += 1;
+        };
+
+        let new_win_end = usize::try_from(old_win_end as isize + delta).ok()?;
+        if win_start > old_win_end || win_start > new_win_end || new_win_end > new_len {
+            return None;
+        }
+        // If the window covers most of a large document, a full parse is just
+        // as fast and avoids the sentinel work.
+        if new_len > 4096 && (new_win_end - win_start) > new_len / 2 {
+            return None;
+        }
+
+        let old_window = slice_old(win_start..old_win_end);
+        if memchr::memmem::find(old_window.as_bytes(), b"[^").is_some()
+            || has_metadata_delimiter(&old_window)
+        {
+            return None;
+        }
+        let new_window = slice_new(win_start..new_win_end);
+        if memchr::memmem::find(new_window.as_bytes(), b"[^").is_some()
+            || has_metadata_delimiter(&new_window)
+        {
+            return None;
+        }
+
+        let mut parser = BlockParser::new(&new_window, PARSER_OPTIONS);
+        let mut window_kinds: Vec<(BlockKind, Range<usize>, bool)> = Vec::new();
+        while let Some((event, range)) = parser.events.next() {
+            if matches!(event, Event::Start(Tag::Paragraph))
+                && is_toc_marker(&new_window[range.clone()])
+            {
+                // Creating or editing a TOC falls back to a full parse.
+                return None;
+            }
+            let headings_before = parser.headings.len();
+            parser.top_block_start = range.start;
+            if let Some(mut kind) = parser.block_from_event(event, range.clone()) {
+                if let (BlockKind::Footnote(note), Some((BlockKind::Footnote(_), _, _))) =
+                    (&mut kind, window_kinds.last())
+                {
+                    note.starts_notes = false;
+                }
+                let has_heading = parser.headings.len() > headings_before;
+                let shifted = win_start + range.start..win_start + range.end;
+                window_kinds.push((kind, shifted, has_heading));
+            }
+        }
+        if parser.has_reference_definitions() {
+            return None;
+        }
+
+        let mut window_blocks: Vec<Block> = window_kinds
+            .into_iter()
+            .map(|(kind, source_range, has_heading)| {
+                let fp = fingerprint(&kind);
+                Block {
+                    id: BlockId(0),
+                    fingerprint: fp,
+                    source_range,
+                    kind: Arc::new(kind),
+                    has_heading,
+                }
+            })
+            .collect();
+
+        if has_sentinel {
+            let expected = &self.blocks[sentinel_ix];
+            let expected_range = shift_range(&expected.source_range, delta);
+            let last = window_blocks.last()?;
+            if last.fingerprint != expected.fingerprint
+                || last.source_range != expected_range
+                || last.kind != expected.kind
+            {
+                return None;
+            }
+        }
+
+        let old_replaced = &self.blocks[start_block..replace_end];
+        let old_had_heading = old_replaced.iter().any(|block| block.has_heading);
+        let new_has_heading = window_blocks.iter().any(|block| block.has_heading);
+        if self.has_toc && (old_had_heading || new_has_heading) {
+            return None;
+        }
+
+        let new_outline = if !old_had_heading && !new_has_heading {
+            self.outline.shifted(old_win_end, delta)
+        } else {
+            let mut raw = Vec::with_capacity(self.outline.headings().len() + parser.headings.len());
+            for heading in self.outline.headings() {
+                if heading.source_range().start < win_start {
+                    raw.push((
+                        heading.level(),
+                        heading.text().clone(),
+                        heading.source_range(),
+                    ));
+                }
+            }
+            for (level, text, range) in parser.headings {
+                raw.push((level, text, win_start + range.start..win_start + range.end));
+            }
+            for heading in self.outline.headings() {
+                if heading.source_range().start >= old_win_end {
+                    raw.push((
+                        heading.level(),
+                        heading.text().clone(),
+                        shift_range(&heading.source_range(), delta),
+                    ));
+                }
+            }
+            Outline::from_headings(raw)
+        };
+
+        // Fast-path check for fingerprint uniqueness: when no replaced or new
+        // block shares its fingerprint with any other block in the document,
+        // every new block has occurrence 0 and no prefix/suffix BlockId changes.
+        let mut counts = (*self.fingerprint_counts).clone();
+        let mut needs_id_rescan = false;
+        let mut affected_fps: Vec<u64> = Vec::new();
+        for block in old_replaced {
+            if let Some(count) = counts.get_mut(&block.fingerprint) {
+                if *count > 1 {
+                    needs_id_rescan = true;
+                    affected_fps.push(block.fingerprint);
+                }
+                *count -= 1;
+                if *count == 0 {
+                    counts.remove(&block.fingerprint);
+                }
+            }
+        }
+        for block in &mut window_blocks {
+            let count = counts.entry(block.fingerprint).or_default();
+            if *count > 0 {
+                needs_id_rescan = true;
+                affected_fps.push(block.fingerprint);
+            }
+            *count += 1;
+            block.id = BlockId(fingerprint_of(&(block.fingerprint, 0u64)));
+        }
+
+        let new_window_len = window_blocks.len();
+        let mut new_blocks = Vec::with_capacity(n - old_replaced.len() + new_window_len);
+        new_blocks.extend_from_slice(&self.blocks[..start_block]);
+        new_blocks.extend(window_blocks);
+        new_blocks.extend(self.blocks[replace_end..].iter().map(|block| Block {
+            id: block.id,
+            fingerprint: block.fingerprint,
+            source_range: shift_range(&block.source_range, delta),
+            kind: block.kind.clone(),
+            has_heading: block.has_heading,
+        }));
+
+        if needs_id_rescan {
+            affected_fps.sort_unstable();
+            affected_fps.dedup();
+            let mut seen = HashMap::<u64, u64>::with_capacity_and_hasher(
+                affected_fps.len(),
+                Default::default(),
+            );
+            for block in &mut new_blocks {
+                if affected_fps.binary_search(&block.fingerprint).is_ok() {
+                    let occ = seen.entry(block.fingerprint).or_default();
+                    block.id = BlockId(fingerprint_of(&(block.fingerprint, *occ)));
+                    *occ += 1;
+                }
+            }
+        }
+
+        let new_end = start_block + new_window_len;
+        Some(IncrementalUpdate {
+            document: Self {
+                blocks: new_blocks,
+                outline: new_outline,
+                fingerprint_counts: Arc::new(counts),
+                has_ref_defs: false,
+                has_toc: self.has_toc,
+            },
+            old_blocks: start_block..replace_end,
+            new_blocks: start_block..new_end,
+        })
     }
 
     pub fn blocks(&self) -> &[Block] {
@@ -127,6 +444,93 @@ impl MarkdownDocument {
     }
 }
 
+/// How many blocks backward/forward to walk looking for a blank-line boundary
+/// before falling back to a full parse.
+const MAX_INCREMENTAL_SEARCH: usize = 16;
+
+/// Blocks that always terminate at a blank line and cannot absorb following
+/// blocks across one.
+fn is_safe_boundary_block(kind: &BlockKind) -> bool {
+    matches!(
+        kind,
+        BlockKind::Heading(_)
+            | BlockKind::Paragraph(_)
+            | BlockKind::Image(_)
+            | BlockKind::Rule
+            | BlockKind::Table(_)
+            | BlockKind::Quote(_)
+            | BlockKind::Callout(_)
+            | BlockKind::TableOfContents(_)
+    )
+}
+
+/// Whether `text` (starting at or before the newline ending the previous block
+/// and ending at the start of the next block) contains at least one blank line
+/// after its first newline.
+fn has_blank_line_after_first_newline(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let Some(first_nl) = memchr::memchr(b'\n', bytes) else {
+        return false;
+    };
+    let mut line_start = first_nl + 1;
+    while let Some(rel) = memchr::memchr(b'\n', &bytes[line_start..]) {
+        let line_end = line_start + rel;
+        if bytes[line_start..line_end]
+            .iter()
+            .all(|&b| b == b' ' || b == b'\t' || b == b'\r')
+        {
+            return true;
+        }
+        line_start = line_end + 1;
+    }
+    false
+}
+
+/// Whether `text` has a line that could open or close a YAML metadata block:
+/// `---`, possibly after container markers, or `...`. pulldown-cmark opens one
+/// at any block start and closes it at the next such line, however far away, so
+/// a window holding one cannot be parsed alone.
+fn has_metadata_delimiter(text: &str) -> bool {
+    text.split('\n').any(|line| {
+        // Openers may follow quote or list markers; closers start the line.
+        line.trim_end().ends_with("---") || line.starts_with("...")
+    })
+}
+
+fn shift_range(range: &Range<usize>, delta: isize) -> Range<usize> {
+    (range.start as isize + delta) as usize..(range.end as isize + delta) as usize
+}
+
+/// The minimal byte ranges `(old_range, new_range)` where `old` and `new`
+/// differ, or `None` if they are identical.
+pub fn diff_ranges(old: &str, new: &str) -> Option<(Range<usize>, Range<usize>)> {
+    if old == new {
+        return None;
+    }
+    let (ob, nb) = (old.as_bytes(), new.as_bytes());
+    let min_len = ob.len().min(nb.len());
+    let mut prefix = 0;
+    // Compare 8 bytes at a time before finishing byte-by-byte.
+    while prefix + 8 <= min_len && ob[prefix..prefix + 8] == nb[prefix..prefix + 8] {
+        prefix += 8;
+    }
+    while prefix < min_len && ob[prefix] == nb[prefix] {
+        prefix += 1;
+    }
+    let max_suffix = min_len - prefix;
+    let mut suffix = 0;
+    while suffix + 8 <= max_suffix
+        && ob[ob.len() - suffix - 8..ob.len() - suffix]
+            == nb[nb.len() - suffix - 8..nb.len() - suffix]
+    {
+        suffix += 8;
+    }
+    while suffix < max_suffix && ob[ob.len() - suffix - 1] == nb[nb.len() - suffix - 1] {
+        suffix += 1;
+    }
+    Some((prefix..ob.len() - suffix, prefix..nb.len() - suffix))
+}
+
 /// Stable identity for a top-level block: its content plus how many earlier
 /// blocks had the same content. Edits elsewhere in the document keep it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -144,7 +548,8 @@ pub struct Block {
     id: BlockId,
     fingerprint: u64,
     source_range: Range<usize>,
-    kind: BlockKind,
+    kind: Arc<BlockKind>,
+    has_heading: bool,
 }
 
 impl Block {
@@ -378,7 +783,8 @@ impl MarkdownList {
 pub struct ListItem {
     task: Option<bool>,
     children: Vec<BlockKind>,
-    source_range: Range<usize>,
+    /// Byte range relative to the enclosing top-level block's `source_range.start`.
+    source_offset: Range<usize>,
 }
 
 impl Hash for ListItem {
@@ -399,9 +805,10 @@ impl ListItem {
         &self.children
     }
 
-    /// Source bytes occupied by this item, including its marker and children.
-    pub fn source_range(&self) -> Range<usize> {
-        self.source_range.clone()
+    /// Source bytes occupied by this item, including its marker and children,
+    /// given the enclosing top-level block's `source_range().start`.
+    pub fn source_range_in(&self, block_start: usize) -> Range<usize> {
+        block_start + self.source_offset.start..block_start + self.source_offset.end
     }
 }
 
@@ -453,7 +860,7 @@ pub(crate) type RawHeading = (u8, Arc<str>, Range<usize>);
 /// Every heading of `source`, at any depth, built as [`BlockParser`] builds
 /// a heading block. Cancellation is checked between headings.
 pub(crate) fn scan_headings(source: &str, cancelled: impl Fn() -> bool) -> Option<Vec<RawHeading>> {
-    let mut parser = BlockParser::new(source);
+    let mut parser = BlockParser::new(source, PARSER_OPTIONS);
     while let Some((event, range)) = parser.events.next() {
         if let Event::Start(Tag::Heading { level, .. }) = event {
             if cancelled() {
@@ -470,28 +877,57 @@ pub(crate) fn scan_headings(source: &str, cancelled: impl Fn() -> bool) -> Optio
     (!cancelled()).then_some(parser.headings)
 }
 
+/// One-item peekable wrapper around `OffsetIter` that still exposes
+/// `reference_definitions()` once parsing finishes.
+struct PeekOffsetIter<'a> {
+    iter: OffsetIter<'a>,
+    peeked: Option<(Event<'a>, Range<usize>)>,
+}
+
+impl<'a> PeekOffsetIter<'a> {
+    fn new(iter: OffsetIter<'a>) -> Self {
+        Self { iter, peeked: None }
+    }
+
+    fn next(&mut self) -> Option<(Event<'a>, Range<usize>)> {
+        self.peeked.take().or_else(|| self.iter.next())
+    }
+
+    fn peek(&mut self) -> Option<&(Event<'a>, Range<usize>)> {
+        if self.peeked.is_none() {
+            self.peeked = self.iter.next();
+        }
+        self.peeked.as_ref()
+    }
+}
+
 /// Recursive descent over pulldown-cmark's event stream.
 struct BlockParser<'a> {
     source: &'a str,
-    events: Peekable<OffsetIter<'a>>,
+    events: PeekOffsetIter<'a>,
     /// A task marker seen inside the list item being parsed.
     pending_task: Option<bool>,
+    /// Start byte of the current top-level block, for block-relative offsets.
+    top_block_start: usize,
     /// Each heading built so far, at any depth, for the outline.
     headings: Vec<RawHeading>,
     footnote_numbers: FootnoteNumbers,
 }
 
 impl<'a> BlockParser<'a> {
-    fn new(source: &'a str) -> Self {
+    fn new(source: &'a str, options: Options) -> Self {
         Self {
             source,
-            events: Parser::new_ext(source, PARSER_OPTIONS)
-                .into_offset_iter()
-                .peekable(),
+            events: PeekOffsetIter::new(Parser::new_ext(source, options).into_offset_iter()),
             pending_task: None,
+            top_block_start: 0,
             headings: Vec::new(),
             footnote_numbers: FootnoteNumbers::default(),
         }
+    }
+
+    fn has_reference_definitions(&self) -> bool {
+        self.events.iter.reference_definitions().iter().next().is_some()
     }
 
     fn footnote_number(&mut self, label: &str) -> usize {
@@ -541,11 +977,11 @@ impl<'a> BlockParser<'a> {
                 };
                 Some(BlockKind::Code(CodeBlock {
                     language,
-                    code: self.collect_text_until(TagEnd::CodeBlock),
+                    code: self.collect_text_until(TagEnd::CodeBlock, range.len()),
                 }))
             }
             Tag::MetadataBlock(kind) => {
-                let yaml = self.collect_text_until(TagEnd::MetadataBlock(kind));
+                let yaml = self.collect_text_until(TagEnd::MetadataBlock(kind), range.len());
                 let properties = parse_properties(&yaml);
                 Some(if properties.is_empty() {
                     BlockKind::Code(CodeBlock {
@@ -556,7 +992,9 @@ impl<'a> BlockParser<'a> {
                     BlockKind::FrontMatter(properties)
                 })
             }
-            Tag::HtmlBlock => Some(BlockKind::Html(self.collect_text_until(TagEnd::HtmlBlock))),
+            Tag::HtmlBlock => Some(BlockKind::Html(
+                self.collect_text_until(TagEnd::HtmlBlock, range.len()),
+            )),
             Tag::BlockQuote(kind) => {
                 let children = self.collect_blocks_until(TagEnd::BlockQuote(kind));
                 Some(match kind {
@@ -625,10 +1063,12 @@ impl<'a> BlockParser<'a> {
                     let children = self.collect_blocks_until(TagEnd::Item);
                     let task = self.pending_task.take();
                     self.pending_task = enclosing_task;
+                    let source_offset = source_range.start.saturating_sub(self.top_block_start)
+                        ..source_range.end.saturating_sub(self.top_block_start);
                     items.push(ListItem {
                         task,
                         children,
-                        source_range,
+                        source_offset,
                     });
                 }
                 Event::End(tag_end) if tag_end == end => break,
@@ -761,9 +1201,9 @@ impl<'a> BlockParser<'a> {
         }
     }
 
-    fn collect_text_until(&mut self, end: TagEnd) -> Arc<str> {
-        let mut text = String::new();
-        for (event, _) in self.events.by_ref() {
+    fn collect_text_until(&mut self, end: TagEnd, source_len: usize) -> Arc<str> {
+        let mut text = String::with_capacity(source_len.min(MAX_INLINE_RESERVE));
+        while let Some((event, _)) = self.events.next() {
             match event {
                 Event::Text(chunk) | Event::Html(chunk) => text.push_str(&chunk),
                 Event::End(tag_end) if tag_end == end => break,
@@ -778,7 +1218,7 @@ impl<'a> BlockParser<'a> {
 
     fn skip_until(&mut self, end: TagEnd) {
         let mut depth = 0usize;
-        for (event, _) in self.events.by_ref() {
+        while let Some((event, _)) = self.events.next() {
             match event {
                 Event::Start(tag) if tag.to_end() == end => depth += 1,
                 Event::End(tag_end) if tag_end == end => {
@@ -987,7 +1427,7 @@ pub(crate) fn is_inline_tag_end(tag_end: &TagEnd) -> bool {
     )
 }
 
-fn heading_level(level: HeadingLevel) -> u8 {
+pub(crate) fn heading_level(level: HeadingLevel) -> u8 {
     match level {
         HeadingLevel::H1 => 1,
         HeadingLevel::H2 => 2,
@@ -1398,5 +1838,292 @@ mod tests {
         );
         assert_eq!(document.block_ix_for_offset(source.len()), Some(2));
         assert_eq!(MarkdownDocument::parse("").block_ix_for_offset(0), None);
+    }
+
+    fn assert_same_document(actual: &MarkdownDocument, expected: &MarkdownDocument, label: &str) {
+        assert_eq!(
+            actual.outline(),
+            expected.outline(),
+            "outline mismatch for {label}"
+        );
+        assert_eq!(
+            actual.blocks().len(),
+            expected.blocks().len(),
+            "block count mismatch for {label}"
+        );
+        for (ix, (a, e)) in actual.blocks().iter().zip(expected.blocks()).enumerate() {
+            assert_eq!(a.id(), e.id(), "block {ix} id mismatch for {label}");
+            assert_eq!(
+                a.fingerprint(),
+                e.fingerprint(),
+                "block {ix} fingerprint mismatch for {label}"
+            );
+            assert_eq!(
+                a.source_range(),
+                e.source_range(),
+                "block {ix} source_range mismatch for {label}"
+            );
+            assert_eq!(a.kind(), e.kind(), "block {ix} kind mismatch for {label}");
+            if let (BlockKind::List(actual_list), BlockKind::List(expected_list)) =
+                (a.kind(), e.kind())
+            {
+                assert_eq!(
+                    actual_list.items().len(),
+                    expected_list.items().len(),
+                    "block {ix} list item count mismatch for {label}"
+                );
+                for (item_ix, (ai, ei)) in actual_list
+                    .items()
+                    .iter()
+                    .zip(expected_list.items())
+                    .enumerate()
+                {
+                    assert_eq!(
+                        ai.source_range_in(a.source_range().start),
+                        ei.source_range_in(e.source_range().start),
+                        "block {ix} item {item_ix} source_range mismatch for {label}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn incremental_update_matches_full_parse_across_constructs() {
+        let base = "\
+---
+title: Notes
+---
+
+# Title
+
+Intro paragraph with **bold** and ==marked== text.
+
+same
+
+## Section A
+
+Paragraph in A.
+
+- item one
+- item two
+
+```rust
+fn main() {}
+```
+
+---
+
+## Section B
+
+Paragraph in B with a [link](https://example.com).
+
+same
+
+> [!tip] Watch out
+> Callout body.
+
+| a | b |
+|---|---|
+| 1 | 2 |
+
+## Section A
+
+Ending paragraph.
+";
+        let doc = MarkdownDocument::parse(base);
+        type EditCase = (&'static str, fn(&str) -> String);
+        let edits: &[EditCase] = &[
+            ("type in paragraph", |s| s.replace("Paragraph in A.", "Paragraph in A, edited!")),
+            ("add highlight", |s| s.replace("Paragraph in A.", "Paragraph ==in A==.")),
+            ("split paragraph", |s| s.replace("Paragraph in A.", "First.\n\nSecond.")),
+            ("join paragraphs", |s| s.replace("Paragraph in A.\n\n- item", "Paragraph in A.\n- item")),
+            ("edit heading", |s| s.replace("## Section B", "### Section B Updated")),
+            ("duplicate heading", |s| s.replace("## Section B", "## Section A")),
+            ("delete duplicate block", |s| s.replacen("same\n\n", "", 1)),
+            ("edit duplicate block", |s| s.replacen("same", "different", 1)),
+            ("open unclosed fence", |s| s.replace("Paragraph in A.", "```rust\nParagraph in A.")),
+            ("edit near hr", |s| s.replace("---\n\n## Section B", "---\n\nStill B\n\n## Section B")),
+            ("add ref link def", |s| s.replace("Paragraph in A.", "[x]: https://x.dev\n\nSee [x].")),
+            ("add footnote", |s| s.replace("Paragraph in A.", "Paragraph[^1].\n\n[^1]: Note.")),
+            ("add toc", |s| s.replace("Paragraph in A.", "[TOC]")),
+            ("edit front matter", |s| s.replace("title: Notes", "title: Updated")),
+            ("edit at start", |s| format!("Lead\n\n{s}")),
+            ("edit at end", |s| format!("{s}\nMore at end.\n")),
+            ("edit in code block", |s| s.replace("fn main() {}", "fn main() { println!(); }")),
+            ("edit in list", |s| s.replace("- item two", "- item two\n- item three")),
+            ("edit in table", |s| s.replace("| 1 | 2 |", "| 1 | 2 |\n| 3 | 4 |")),
+            ("edit in callout", |s| s.replace("Callout body.", "Updated callout body.")),
+            ("empty document", |_| String::new()),
+        ];
+        for (label, edit) in edits {
+            let next = edit(base);
+            let updated = doc.update(base, &next);
+            let full = MarkdownDocument::parse(&next);
+            assert_same_document(&updated, &full, label);
+            // Reverse edit back to `base`.
+            let reverted = updated.update(&next, base);
+            assert_same_document(&reverted, &doc, &format!("revert {label}"));
+        }
+    }
+
+    #[test]
+    fn incremental_update_takes_fast_path_on_prose_edit_even_with_footnotes_elsewhere() {
+        let mut source = String::new();
+        for ix in 0..20 {
+            source.push_str(&format!(
+                "## Section {ix}\n\nParagraph {ix} with text.\n\nFollowing paragraph {ix}.\n\nNote[^n{ix}].\n\n[^n{ix}]: Footnote {ix}.\n\n"
+            ));
+        }
+        let doc = MarkdownDocument::parse(&source);
+        let edited = source.replace("Paragraph 10 with text.", "Paragraph 10 with more text.");
+        let (edit_old, edit_new) = diff_ranges(&source, &edited).unwrap();
+        let update = doc
+            .try_update_incremental(
+                edit_old,
+                edit_new,
+                source.len(),
+                edited.len(),
+                |r| source[r].to_string(),
+                |r| edited[r].to_string(),
+            )
+            .expect("prose edit away from footnotes uses incremental path");
+        assert!(update.new_blocks.len() <= 4);
+        assert_same_document(
+            &update.document,
+            &MarkdownDocument::parse(&edited),
+            "prose with footnotes elsewhere",
+        );
+    }
+
+    #[test]
+    fn incremental_update_handles_crlf_and_multibyte_utf8() {
+        let base = "# 标题\r\n\r\n第一段中文。\r\n\r\n第二段中文。\r\n\r\n第三段。\r\n";
+        let edited = base.replace("第二段中文。", "第二段==高亮==中文！");
+        let doc = MarkdownDocument::parse(base);
+        let updated = doc.update(base, &edited);
+        assert_same_document(&updated, &MarkdownDocument::parse(&edited), "crlf utf8");
+    }
+
+    #[test]
+    fn incremental_update_falls_back_on_metadata_delimiters() {
+        let cases = [
+            (
+                "closing metadata delimiter added far below",
+                "---\ntitle: x\ntags: a\n\n# Heading\n\nbody\n\nmore\n",
+                "---\ntitle: x\ntags: a\n\n# Heading\n\nbody\n\n---\n\nmore\n",
+            ),
+            (
+                "mid-document metadata block opened and closed",
+                "t\n\n---\n",
+                "t\n\n---\nt\n---",
+            ),
+            (
+                "metadata opener after list marker",
+                "* ---\np\n\nbody\n",
+                "* ---\np\n\n---\n",
+            ),
+            (
+                "metadata opener after quote marker",
+                "> ---\np\n\nbody\n",
+                "> ---\np\n\n...\n",
+            ),
+        ];
+        for (label, old, new) in cases {
+            let doc = MarkdownDocument::parse(old);
+            let updated = doc.update(old, new);
+            let full = MarkdownDocument::parse(new);
+            assert_same_document(&updated, &full, label);
+            let reverted = updated.update(new, old);
+            assert_same_document(&reverted, &doc, &format!("revert {label}"));
+        }
+    }
+
+    #[test]
+    fn incremental_update_matches_full_parse_under_random_edits() {
+        struct Rng(u64);
+        impl Rng {
+            fn next(&mut self) -> u64 {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                self.0
+            }
+            fn below(&mut self, n: usize) -> usize {
+                (self.next() % n.max(1) as u64) as usize
+            }
+        }
+
+        fn boundary(s: &str, mut ix: usize) -> usize {
+            ix = ix.min(s.len());
+            while !s.is_char_boundary(ix) {
+                ix -= 1;
+            }
+            ix
+        }
+
+        const FRAGS: &[&str] = &[
+            "\n", "\n\n", "\n\n", "word ", "Hello world", "```", "```rust\n", "~~~", "<!--",
+            "-->", "- ", "* ", "1. ", "2) ", "> ", "    ", "  ", "\t", "[foo]: /url\n", "[foo]",
+            "# ", "## Head", "---", "===", "|a|b|\n|-|-|\n|1|2|", "[TOC]", "==hi==", "[^1]",
+            "[^1]: note\n", "<div>", "</div>", "<pre>", "</pre>", "***", "\r\n", "é", "日本",
+            "  \n", "$$", "$x$", "> [!note] T\n", "[[wiki]]", "![img](a.png)", "`code`", "\\",
+            "*", "_", "<", "[x] ", "[ ] ", "Setext\n---\n", "para\n", "\n- a\n- b\n", "\n> q\n",
+            "\n    indented\n", "<https://x.y>", "<script>", "</script>", "<style>", "</style>",
+            "<?", "?>", "<![CDATA[", "]]>", "<!X", "\\\n", "````", "~~~~", "> > ", "\n> ",
+            "* * *", "...", "<details>\n", "</details>", "    - ", "\n\n[TOC]\n\n", "\n# Dup\n",
+            "\n## Dup\n", "|x|\n|-|\n", "Term\n===\n", "\u{a0}", "+++",
+        ];
+
+        const BASES: &[&str] = &[
+            "---\ntitle: Notes\n---\n\n# Title\n\nIntro paragraph.\n\n## Section A\n\n- one\n- two\n  - nested\n\nText here.\n\n```rust\nfn main() {}\n```\n\n> quote\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n## Section B\n\nMore text.\n\nLast.\n",
+            "# A\n\np1\n\np2\n\np3\n\n# A\n\np1\n\np2\n\n---\n\nend\n",
+            "para one\n\npara two\n\n<div>\n\nhtml\n\n</div>\n\npara three\n\n1. a\n2. b\n\n> [!tip] Hi\n> body\n\nfin\n",
+            "x\n\ny\n\nz\n\nx\n\ny\n\nz\n\n",
+            "[TOC]\n\n# A\n\npara\n\n# A\n\n## B\n\ntext\n\nmore\n\nend\n",
+            "> quote\n> more\n\n- item\n\n  para in item\n\n- item2\n\n<!-- c\n\nstill -->\n\nafter\n\n<pre>\n\nx\n\n</pre>\n\ntail\n",
+        ];
+
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        for (base_ix, base) in BASES.iter().enumerate() {
+            let mut text = (*base).to_string();
+            let mut doc = MarkdownDocument::parse(&text);
+            for iter in 0..2000 {
+                let mut next = text.clone();
+                let n_edits = 1 + rng.below(2);
+                for _ in 0..n_edits {
+                    match rng.below(4) {
+                        0 | 1 => {
+                            let at = boundary(&next, rng.below(next.len() + 1));
+                            next.insert_str(at, FRAGS[rng.below(FRAGS.len())]);
+                        }
+                        2 => {
+                            if !next.is_empty() {
+                                let a = boundary(&next, rng.below(next.len()));
+                                let b = boundary(&next, a + rng.below(12));
+                                next.replace_range(a..b, "");
+                            }
+                        }
+                        _ => {
+                            let a = boundary(&next, rng.below(next.len() + 1));
+                            let b = boundary(&next, a + rng.below(4));
+                            next.replace_range(a..b, FRAGS[rng.below(FRAGS.len())]);
+                        }
+                    }
+                }
+                if next.len() > 3000 || rng.below(200) == 0 {
+                    next = (*base).to_string();
+                }
+                let Ok(full) = std::panic::catch_unwind(|| MarkdownDocument::parse(&next)) else {
+                    text = (*base).to_string();
+                    doc = MarkdownDocument::parse(&text);
+                    continue;
+                };
+                let updated = doc.update(&text, &next);
+                assert_same_document(&updated, &full, &format!("base {base_ix} iter {iter}"));
+                doc = updated;
+                text = next;
+            }
+        }
     }
 }
