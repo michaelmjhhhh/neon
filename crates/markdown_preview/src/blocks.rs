@@ -6,7 +6,13 @@
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+fn tabular_nums() -> FontFeatures {
+    static TNUM: OnceLock<FontFeatures> = OnceLock::new();
+    TNUM.get_or_init(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+        .clone()
+}
 
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::notification::Notification;
@@ -767,7 +773,7 @@ impl<'a> BlockRenderer<'a> {
             .min_w(rems(1.5 * self.font_scale))
             .line_height(relative(NOTE_LINE_HEIGHT))
             .text_color(palette.muted_foreground)
-            .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+            .font_features(tabular_nums())
             .child(SharedString::from(format!("{}.", note.number())));
         let row = div()
             .flex()

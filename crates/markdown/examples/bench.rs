@@ -77,6 +77,21 @@ fn main() {
             .for_each(drop)
     });
     time("document", 200, || drop(MarkdownDocument::parse(&source)));
+    let base_doc = MarkdownDocument::parse(&source);
+    let edited = source.replacen("Some *prose*", "Some *edited prose*", 1);
+    let mid_edited = {
+        let mid = source.len() / 2;
+        let at = source[mid..].find("Some *prose*").unwrap() + mid;
+        let mut s = source.clone();
+        s.replace_range(at..at + "Some *prose*".len(), "Some *edited prose*");
+        s
+    };
+    time("document update (near start)", 200, || {
+        drop(base_doc.update(&source, &edited));
+    });
+    time("document update (mid-doc)", 200, || {
+        drop(base_doc.update(&source, &mid_edited));
+    });
     time("outline", 200, || drop(Outline::parse(&source)));
     time("events, for export", 200, || drop(events(&source)));
     time("word count", 200, || {

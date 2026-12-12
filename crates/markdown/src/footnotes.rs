@@ -1,9 +1,9 @@
 //! Footnote numbers, shared by the preview and the exports so every format
 //! numbers a note the same way.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
+use foldhash::HashMap;
 use unicase::UniCase;
 
 /// Numbers footnotes in the order their labels first appear, by reference
@@ -15,7 +15,7 @@ use unicase::UniCase;
 /// label would give the two different numbers.
 #[derive(Debug, Default)]
 pub struct FootnoteNumbers {
-    notes: HashMap<UniCase<String>, (usize, Arc<str>)>,
+    notes: HashMap<UniCase<Arc<str>>, (usize, Arc<str>)>,
 }
 
 impl FootnoteNumbers {
@@ -32,9 +32,10 @@ impl FootnoteNumbers {
 
     fn note(&mut self, label: &str) -> &(usize, Arc<str>) {
         let next = self.notes.len() + 1;
+        let shared: Arc<str> = Arc::from(label);
         self.notes
-            .entry(UniCase::new(label.to_owned()))
-            .or_insert_with(|| (next, label.into()))
+            .entry(UniCase::new(shared.clone()))
+            .or_insert_with(|| (next, shared))
     }
 }
 

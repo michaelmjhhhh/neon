@@ -5,14 +5,14 @@
 //! only looks its tokens up. A block keeps its tokens across parses while its
 //! text and language stay the same; typing elsewhere highlights nothing again.
 
-use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, Once};
 
+use foldhash::HashMap;
 use gpui_kit::base::input::{Rope, RopeExt as _};
 use gpui_kit::component::highlighter::{HighlightTheme, LanguageRegistry, SyntaxHighlighter};
 use gpui_kit::{HighlightStyle, SharedString};
-use markdown::{BlockKind, CodeBlock, MarkdownDocument};
+use markdown::{Block, BlockKind, CodeBlock, MarkdownDocument};
 
 /// Longer blocks are shown plain: their tokens would cost more to keep and
 /// lay out than the colors are worth.
@@ -136,7 +136,7 @@ impl CodeHighlights {
     ) -> Option<Self> {
         register_languages();
         let reuse = previous.is_for(&theme);
-        let mut blocks = HashMap::new();
+        let mut blocks = HashMap::default();
         let mut pending = document
             .blocks()
             .iter()
@@ -196,6 +196,66 @@ impl CodeHighlights {
         })
     }
 
+    /// Incrementally update `previous` when only `old_blocks` were replaced by
+    /// `new_blocks`. When no code block changed and the theme matches, reuses
+    /// `previous` in O(1) without walking the document.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn update_incremental(
+        old_document: &MarkdownDocument,
+        new_document: &MarkdownDocument,
+        old_blocks: Range<usize>,
+        new_blocks: Range<usize>,
+        previous: &Arc<CodeHighlights>,
+        highlighters: &Highlighters,
+        theme: Arc<HighlightTheme>,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Arc<Self>> {
+        if !previous.is_for(&theme) {
+            return Self::compute(new_document, previous, highlighters, theme, cancelled)
+                .map(Arc::new);
+        }
+        let old_codes = collect_code_blocks(&old_document.blocks()[old_blocks]);
+        let new_codes = collect_code_blocks(&new_document.blocks()[new_blocks]);
+        if old_codes == new_codes {
+            return Some(previous.clone());
+        }
+        register_languages();
+        let mut blocks = previous.blocks.clone();
+        for &code in &new_codes {
+            if blocks.contains_key(code) || code.code().len() > MAX_HIGHLIGHT_BYTES {
+                continue;
+            }
+            let Some(grammar) = code.language().and_then(|language| grammar_for(language)) else {
+                continue;
+            };
+            if cancelled() {
+                return None;
+            }
+            let tokens = {
+                let mut highlighters = highlighters.0.lock().unwrap();
+                let highlighter = highlighters
+                    .entry(grammar.clone())
+                    .or_insert_with(|| SyntaxHighlighter::new(&grammar));
+                highlight(highlighter, code.code(), &theme)
+            };
+            if !tokens.is_empty() {
+                blocks.insert(code.clone(), tokens.into());
+            }
+        }
+        for &old_code in &old_codes {
+            if !new_codes.contains(&old_code)
+                && blocks.contains_key(old_code)
+                && !document_contains_code(new_document, old_code)
+            {
+                blocks.remove(old_code);
+            }
+        }
+        Some(Arc::new(Self {
+            theme: Some(theme),
+            blocks,
+        }))
+    }
+
     /// Whether these tokens were styled with `theme`.
     pub(crate) fn is_for(&self, theme: &Arc<HighlightTheme>) -> bool {
         self.theme
@@ -206,6 +266,41 @@ impl CodeHighlights {
     pub(crate) fn get(&self, code: &CodeBlock) -> Option<&CodeTokens> {
         self.blocks.get(code)
     }
+}
+
+fn collect_code_blocks<'a>(blocks: &'a [Block]) -> Vec<&'a CodeBlock> {
+    let mut codes = Vec::new();
+    let mut pending: Vec<&'a BlockKind> = blocks.iter().map(|block| block.kind()).collect();
+    while let Some(kind) = pending.pop() {
+        match kind {
+            BlockKind::Code(code) => codes.push(code),
+            BlockKind::Quote(children) => pending.extend(children),
+            BlockKind::Footnote(note) => pending.extend(note.children()),
+            BlockKind::Callout(callout) => pending.extend(callout.children()),
+            BlockKind::List(list) => {
+                pending.extend(list.items().iter().flat_map(|item| item.children()))
+            }
+            _ => {}
+        }
+    }
+    codes
+}
+
+fn document_contains_code(document: &MarkdownDocument, target: &CodeBlock) -> bool {
+    let mut pending: Vec<&BlockKind> = document.blocks().iter().map(|block| block.kind()).collect();
+    while let Some(kind) = pending.pop() {
+        match kind {
+            BlockKind::Code(code) if code == target => return true,
+            BlockKind::Quote(children) => pending.extend(children),
+            BlockKind::Footnote(note) => pending.extend(note.children()),
+            BlockKind::Callout(callout) => pending.extend(callout.children()),
+            BlockKind::List(list) => {
+                pending.extend(list.items().iter().flat_map(|item| item.children()))
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// One highlighter per grammar, kept across parses so each grammar's

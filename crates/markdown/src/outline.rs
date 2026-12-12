@@ -7,9 +7,10 @@
 //! written for GitHub, such as `[Setup](#getting-started)`, finds the same
 //! heading here and in an exported page.
 
-use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
+
+use foldhash::HashMap;
 
 /// One heading of a document.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,21 +70,48 @@ impl Outline {
 
     /// Name each heading with its anchor, and drop those with no text.
     pub(crate) fn from_headings(headings: Vec<crate::document::RawHeading>) -> Self {
-        let mut slugger = Slugger::default();
+        let mut slugger = Slugger::with_capacity(headings.len());
         let headings = headings
             .into_iter()
             .filter_map(|(level, text, source_range)| {
-                let text = one_line(&text);
+                let text = one_line(text);
                 if text.is_empty() {
                     return None;
                 }
-                let anchor = slugger.slug(&text).into();
+                let anchor = slugger.slug(&text);
                 Some(OutlineHeading {
                     level,
                     text,
                     anchor,
                     source_range,
                 })
+            })
+            .collect();
+        Self { headings }
+    }
+
+    /// Shift the source range of every heading starting at or after `from`
+    /// by `delta` bytes.
+    pub(crate) fn shifted(&self, from: usize, delta: isize) -> Self {
+        if delta == 0 {
+            return self.clone();
+        }
+        let headings = self
+            .headings
+            .iter()
+            .map(|heading| {
+                let source_range = if heading.source_range.start >= from {
+                    (heading.source_range.start as isize + delta) as usize
+                        ..(heading.source_range.end as isize + delta) as usize
+                } else {
+                    heading.source_range.clone()
+                };
+                OutlineHeading {
+                    level: heading.level,
+                    text: heading.text.clone(),
+                    anchor: heading.anchor.clone(),
+                    source_range,
+                }
             })
             .collect();
         Self { headings }
@@ -225,12 +253,26 @@ pub fn is_toc_marker(text: &str) -> bool {
 /// space made a hyphen. Letters and digits of every script stay, so `## 安装
 /// 指南` is `#安装-指南`.
 pub fn slugify(text: &str) -> String {
-    let mut slug = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c == ' ' || c == '-' {
-            slug.push('-');
-        } else if c.is_alphanumeric() || c == '_' || is_combining_mark(c) {
-            slug.extend(c.to_lowercase());
+    let bytes = text.as_bytes();
+    let mut slug = String::with_capacity(bytes.len());
+    let mut ix = 0;
+    while ix < bytes.len() {
+        let b = bytes[ix];
+        if b < 0x80 {
+            ix += 1;
+            if b == b' ' || b == b'-' {
+                slug.push('-');
+            } else if b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' {
+                slug.push(b as char);
+            } else if b.is_ascii_uppercase() {
+                slug.push((b | 0x20) as char);
+            }
+        } else {
+            let c = text[ix..].chars().next().unwrap_or_default();
+            ix += c.len_utf8();
+            if c.is_alphanumeric() || is_combining_mark(c) {
+                slug.extend(c.to_lowercase());
+            }
         }
     }
     slug
@@ -241,17 +283,27 @@ pub fn slugify(text: &str) -> String {
 #[derive(Default)]
 struct Slugger {
     /// Each anchor handed out, with how many times its base was repeated.
-    taken: HashMap<String, usize>,
+    taken: HashMap<Arc<str>, usize>,
 }
 
 impl Slugger {
-    fn slug(&mut self, text: &str) -> String {
-        let base = slugify(text);
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            taken: HashMap::with_capacity_and_hasher(capacity, Default::default()),
+        }
+    }
+
+    fn slug(&mut self, text: &str) -> Arc<str> {
+        let base: Arc<str> = Arc::from(slugify(text));
+        if !self.taken.contains_key(&base) {
+            self.taken.insert(base.clone(), 0);
+            return base;
+        }
         let mut slug = base.clone();
         while self.taken.contains_key(&slug) {
             let count = self.taken.entry(base.clone()).or_default();
             *count += 1;
-            slug = format!("{base}-{count}");
+            slug = Arc::from(format!("{base}-{count}"));
         }
         self.taken.insert(slug.clone(), 0);
         slug
@@ -273,9 +325,13 @@ fn is_combining_mark(c: char) -> bool {
 
 /// Heading text on one line: a setext heading may run over several, and
 /// the parser keeps a line break as a newline.
-fn one_line(text: &str) -> Arc<str> {
-    if !text.contains('\n') {
-        return text.trim().into();
+fn one_line(text: Arc<str>) -> Arc<str> {
+    if memchr::memchr(b'\n', text.as_bytes()).is_none() {
+        let trimmed = text.trim();
+        if trimmed.len() == text.len() {
+            return text;
+        }
+        return trimmed.into();
     }
     text.split('\n')
         .map(str::trim)

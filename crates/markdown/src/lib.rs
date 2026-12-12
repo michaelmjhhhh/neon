@@ -15,10 +15,10 @@ mod word_count;
 
 pub use document::{
     Block, BlockId, BlockKind, Callout, CalloutTone, CodeBlock, ColumnAlignment, Footnote, Heading,
-    Image, ListItem, MarkdownDocument, MarkdownList, PARSER_OPTIONS, Property, Table,
-    callout_header,
+    Image, IncrementalUpdate, ListItem, MarkdownDocument, MarkdownList, PARSER_OPTIONS, Property,
+    Table, callout_header, diff_ranges,
 };
-pub use events::{MarkdownEvent, events};
+pub use events::{MarkdownEvent, events, events_with_outline};
 pub use footnotes::FootnoteNumbers;
 pub use inline::{InlineLink, InlineRun, InlineStyle, InlineText};
 pub use outline::{

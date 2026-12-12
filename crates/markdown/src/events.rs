@@ -10,11 +10,11 @@ use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::Arc;
 
-use pulldown_cmark::{CodeBlockKind, CowStr, Event, LinkType, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, CowStr, Event, LinkType, OffsetIter, Parser, Tag, TagEnd};
 
 use crate::document::{
-    PARSER_OPTIONS, Property, callout_header, is_inline_tag, is_inline_tag_end, parse_properties,
-    quote_kind_name, wiki_target,
+    PARSER_OPTIONS, Property, RawHeading, callout_header, heading_level, is_inline_tag,
+    is_inline_tag_end, parse_properties, quote_kind_name, wiki_target,
 };
 use crate::inline::{highlight_markers, is_in, literal_prefix};
 use crate::outline::{Outline, TocEntry, is_toc_marker};
@@ -51,22 +51,32 @@ pub enum MarkdownEvent<'a> {
 /// it. Each heading's start tag carries the anchor
 /// [`crate::Outline`] gives it as its id.
 pub fn events(source: &str) -> Vec<MarkdownEvent<'_>> {
-    let outline = Outline::parse(source);
-    let mut contents: Option<Arc<[TocEntry]>> = None;
+    events_with_outline(source).0
+}
+
+/// Like [`events`], and also returns the document's [`Outline`] built in the
+/// same single parse pass.
+pub fn events_with_outline(source: &str) -> (Vec<MarkdownEvent<'_>>, Outline) {
     // Block quotes, lists and footnotes open around the current event: a
     // `[TOC]` paragraph inside one stays text, as in the preview.
     let mut containers = 0usize;
-    let mut raw: VecDeque<_> = Parser::new_ext(source, PARSER_OPTIONS)
-        .into_offset_iter()
-        .collect();
+    let mut raw = Lookahead::new(Parser::new_ext(source, PARSER_OPTIONS).into_offset_iter());
     let mut writer = Writer {
-        out: Vec::with_capacity(raw.len()),
+        out: Vec::with_capacity(source.len() / 16 + 16),
         text: PendingText::None,
         inline: Vec::new(),
         quotes: Vec::new(),
         verbatim: false,
     };
-    while let Some((event, range)) = raw.pop_front() {
+    let mut headings: Vec<RawHeading> = Vec::new();
+    // `(out_index, range.start)` for headings whose `id` is filled once all
+    // headings are known.
+    let mut heading_slots: Vec<(usize, usize)> = Vec::new();
+    let mut toc_slots: Vec<usize> = Vec::new();
+    // Active heading: `(content_start_in_out, level, range)`.
+    let mut open_heading: Option<(usize, u8, Range<usize>)> = None;
+
+    while let Some((event, range)) = raw.next() {
         if writer.verbatim {
             if matches!(event, Event::End(TagEnd::CodeBlock | TagEnd::HtmlBlock)) {
                 writer.verbatim = false;
@@ -94,26 +104,36 @@ pub fn events(source: &str) -> Vec<MarkdownEvent<'_>> {
                 if containers == 0 && is_toc_marker(&source[range.clone()]) =>
             {
                 skip_paragraph(&mut raw);
-                let entries = contents.get_or_insert_with(|| TocEntry::all(&outline));
-                writer.emit(MarkdownEvent::TableOfContents(entries.clone()));
+                writer.flush_text();
+                toc_slots.push(writer.out.len());
+                writer.emit(MarkdownEvent::TableOfContents(Arc::default()));
             }
             Event::Start(Tag::Heading {
                 level,
-                id: None,
+                id,
                 classes,
                 attrs,
             }) => {
-                let id = outline
-                    .headings()
-                    .binary_search_by_key(&range.start, |heading| heading.source_range().start)
-                    .ok()
-                    .map(|ix| CowStr::from(outline.headings()[ix].anchor().to_string()));
+                writer.flush_text();
+                let out_ix = writer.out.len();
+                if id.is_none() {
+                    heading_slots.push((out_ix, range.start));
+                }
                 writer.push(Event::Start(Tag::Heading {
                     level,
                     id,
                     classes,
                     attrs,
                 }));
+                open_heading = Some((out_ix + 1, heading_level(level), range));
+            }
+            Event::End(TagEnd::Heading(level)) => {
+                writer.flush_text();
+                if let Some((content_start, lvl, heading_range)) = open_heading.take() {
+                    let text = heading_outline_text(&writer.out[content_start..]);
+                    headings.push((lvl, text, heading_range));
+                }
+                writer.push(Event::End(TagEnd::Heading(level)));
             }
             Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock) => {
                 writer.verbatim = true;
@@ -121,7 +141,7 @@ pub fn events(source: &str) -> Vec<MarkdownEvent<'_>> {
             }
             Event::Start(Tag::MetadataBlock(_)) => {
                 let mut yaml = String::new();
-                while let Some((event, _)) = raw.pop_front() {
+                while let Some((event, _)) = raw.next() {
                     match event {
                         Event::Text(text) => yaml.push_str(&text),
                         Event::End(TagEnd::MetadataBlock(_)) => break,
@@ -172,14 +192,98 @@ pub fn events(source: &str) -> Vec<MarkdownEvent<'_>> {
     }
     writer.flush_inline();
     writer.flush_text();
-    writer.out
+
+    let outline = Outline::from_headings(headings);
+    let outline_headings = outline.headings();
+    let mut h_ix = 0;
+    for (out_ix, start) in heading_slots {
+        while h_ix < outline_headings.len() && outline_headings[h_ix].source_range().start < start {
+            h_ix += 1;
+        }
+        if let Some(heading) = outline_headings
+            .get(h_ix)
+            .filter(|h| h.source_range().start == start)
+            && let MarkdownEvent::Event(Event::Start(Tag::Heading { id, .. })) =
+                &mut writer.out[out_ix]
+        {
+            *id = Some(CowStr::from(heading.anchor().to_string()));
+        }
+    }
+    if !toc_slots.is_empty() {
+        let entries = TocEntry::all(&outline);
+        for out_ix in toc_slots {
+            writer.out[out_ix] = MarkdownEvent::TableOfContents(entries.clone());
+        }
+    }
+    (writer.out, outline)
+}
+
+/// The plain text of a heading's emitted events, matching `outline_text` in
+/// `document.rs` (excluding footnote references, with highlight markers already
+/// stripped).
+fn heading_outline_text(events: &[MarkdownEvent<'_>]) -> Arc<str> {
+    let mut text = String::new();
+    for event in events {
+        let MarkdownEvent::Event(event) = event else {
+            continue;
+        };
+        match event {
+            Event::Text(chunk)
+            | Event::Code(chunk)
+            | Event::InlineMath(chunk)
+            | Event::InlineHtml(chunk) => text.push_str(chunk),
+            Event::SoftBreak | Event::HardBreak => text.push('\n'),
+            _ => {}
+        }
+    }
+    text.into()
+}
+
+/// Streaming iterator over pulldown-cmark events with bounded lookahead for
+/// callout headers, avoiding buffering the entire document in memory.
+struct Lookahead<'a> {
+    iter: OffsetIter<'a>,
+    buf: VecDeque<(Event<'a>, Range<usize>)>,
+}
+
+impl<'a> Lookahead<'a> {
+    fn new(iter: OffsetIter<'a>) -> Self {
+        Self {
+            iter,
+            buf: VecDeque::new(),
+        }
+    }
+
+    fn next(&mut self) -> Option<(Event<'a>, Range<usize>)> {
+        self.buf.pop_front().or_else(|| self.iter.next())
+    }
+
+    fn front(&mut self) -> Option<&(Event<'a>, Range<usize>)> {
+        if self.buf.is_empty() {
+            let item = self.iter.next()?;
+            self.buf.push_back(item);
+        }
+        self.buf.front()
+    }
+
+    fn get(&mut self, index: usize) -> Option<&(Event<'a>, Range<usize>)> {
+        while self.buf.len() <= index {
+            let item = self.iter.next()?;
+            self.buf.push_back(item);
+        }
+        self.buf.get(index)
+    }
+
+    fn push_front(&mut self, item: (Event<'a>, Range<usize>)) {
+        self.buf.push_front(item);
+    }
 }
 
 /// Drop the events of a paragraph whose start was just taken from `raw`,
 /// through its end.
-fn skip_paragraph(raw: &mut VecDeque<(Event<'_>, Range<usize>)>) {
+fn skip_paragraph(raw: &mut Lookahead<'_>) {
     let mut depth = 0usize;
-    while let Some((event, _)) = raw.pop_front() {
+    while let Some((event, _)) = raw.next() {
         match event {
             Event::Start(_) => depth += 1,
             Event::End(TagEnd::Paragraph) if depth == 0 => break,
@@ -279,10 +383,23 @@ impl<'a> Writer<'a> {
     /// Write the inline content gathered so far, with its highlight markers
     /// read as the preview reads them: on the content's text as one string.
     fn flush_inline(&mut self) {
-        let pieces = std::mem::take(&mut self.inline);
-        if pieces.is_empty() {
+        if self.inline.is_empty() {
             return;
         }
+        // Fast path: without any `=` in a text event, no highlight marker can
+        // exist, so skip building the flattened text and span tables.
+        let has_equals = self.inline.iter().any(|piece| {
+            matches!(&piece.event, Event::Text(chunk) if memchr::memchr(b'=', chunk.as_bytes()).is_some())
+        });
+        if !has_equals {
+            let mut pieces = std::mem::take(&mut self.inline);
+            for piece in pieces.drain(..) {
+                self.push(piece.event);
+            }
+            self.inline = pieces;
+            return;
+        }
+        let mut pieces = std::mem::take(&mut self.inline);
         let mut text = String::new();
         let mut literal: Vec<Range<usize>> = Vec::new();
         let mut spans = Vec::with_capacity(pieces.len());
@@ -311,9 +428,10 @@ impl<'a> Writer<'a> {
         }
         let pairs = highlight_markers(&text, |ix| is_in(&literal, ix));
         if pairs.is_empty() {
-            for piece in pieces {
+            for piece in pieces.drain(..) {
                 self.push(piece.event);
             }
+            self.inline = pieces;
             return;
         }
         let markers: Vec<Range<usize>> = pairs
@@ -327,7 +445,7 @@ impl<'a> Writer<'a> {
 
         let mut lit = false;
         let mut image_depth = 0usize;
-        for (piece, span) in pieces.into_iter().zip(spans) {
+        for (piece, span) in pieces.drain(..).zip(spans) {
             match piece.event {
                 Event::Text(_) if image_depth == 0 => {
                     let mut at = span.start;
@@ -365,6 +483,7 @@ impl<'a> Writer<'a> {
             }
         }
         self.set_highlight(&mut lit, false);
+        self.inline = pieces;
     }
 
     fn set_highlight(&mut self, lit: &mut bool, on: bool) {
@@ -384,7 +503,7 @@ impl<'a> Writer<'a> {
 /// rest of the quote's first paragraph stays in `raw` as a paragraph.
 fn take_callout_header<'a>(
     source: &str,
-    raw: &mut VecDeque<(Event<'a>, Range<usize>)>,
+    raw: &mut Lookahead<'a>,
 ) -> Option<(Arc<str>, Vec<Piece<'a>>)> {
     if !matches!(raw.front(), Some((Event::Start(Tag::Paragraph), _))) {
         return None;
@@ -399,10 +518,13 @@ fn take_callout_header<'a>(
     }
     let (kind, title_start) = callout_header(&lead)?;
 
-    raw.pop_front();
+    raw.next();
     let mut title = Vec::new();
     let mut skip = title_start;
-    for (event, range) in raw.drain(..lead_events) {
+    for _ in 0..lead_events {
+        let Some((event, range)) = raw.next() else {
+            break;
+        };
         let Event::Text(text) = &event else {
             continue;
         };
@@ -424,7 +546,7 @@ fn take_callout_header<'a>(
     loop {
         match raw.front() {
             Some((Event::SoftBreak | Event::HardBreak, _)) => {
-                raw.pop_front();
+                raw.next();
                 for tag in open.iter().rev() {
                     title.push(Piece {
                         event: Event::End(tag.to_end()),
@@ -438,11 +560,11 @@ fn take_callout_header<'a>(
                 break;
             }
             Some((Event::End(TagEnd::Paragraph), _)) => {
-                raw.pop_front();
+                raw.next();
                 break;
             }
             Some(_) => {
-                let (event, range) = raw.pop_front()?;
+                let (event, range) = raw.next()?;
                 let piece = Piece::new(source, event, range);
                 match &piece.event {
                     Event::Start(tag) => open.push(tag.clone()),
