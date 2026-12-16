@@ -29,6 +29,8 @@ Groups, in this order:
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-16
+
 ### Added
 
 - Copy code from the Markdown preview beside its language label, even for short snippets.
