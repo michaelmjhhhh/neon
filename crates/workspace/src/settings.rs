@@ -11,8 +11,8 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::Select;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, ThemeConfig,
-    TitleBar, try_parse_color,
+    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, ThemeConfig, TitleBar,
+    try_parse_color,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -413,38 +413,31 @@ impl SettingsView {
                 }))
         };
         let muted = theme.muted_foreground;
-        let switch_row = |label: &'static str,
-                          description: Option<&'static str>,
-                          disabled: bool,
-                          switch: Switch| {
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_4()
-                .min_h_12()
-                .px_4()
-                .py_2p5()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_0p5()
-                        .child(
-                            div()
-                                .text_sm()
-                                .when(disabled, |this| this.text_color(muted))
-                                .child(label),
-                        )
-                        .when_some(description, |this, description| {
-                            this.child(div().text_xs().text_color(muted).child(description))
-                        }),
-                )
-                .child(switch.disabled(disabled).accessibility_label(label))
-                .into_any_element()
-        };
+        let switch_row =
+            |label: &'static str, description: Option<&'static str>, switch: Switch| {
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .min_h_12()
+                    .px_4()
+                    .py_2p5()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(div().text_sm().child(label))
+                            .when_some(description, |this, description| {
+                                this.child(div().text_xs().text_color(muted).child(description))
+                            }),
+                    )
+                    .child(switch.accessibility_label(label))
+                    .into_any_element()
+            };
         let line_numbers = section(
             "Line numbers",
             Some(
@@ -455,7 +448,6 @@ impl SettingsView {
                 switch_row(
                     "Show line numbers",
                     None,
-                    false,
                     Switch::new("line-numbers")
                         .checked(self.line_numbers)
                         .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -467,8 +459,10 @@ impl SettingsView {
                 ),
                 switch_row(
                     "Relative line numbers",
-                    Some("Count lines from the cursor so motions like 5j land on line 5."),
-                    !self.line_numbers,
+                    Some(
+                        "Count lines from the cursor when line numbers are shown, so motions like \
+                         5j land on line 5.",
+                    ),
                     Switch::new("relative-line-numbers")
                         .checked(self.relative_line_numbers)
                         .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -491,7 +485,6 @@ impl SettingsView {
             card(vec![switch_row(
                 "Readable line length",
                 None,
-                false,
                 Switch::new("readable-line-length")
                     .checked(self.readable_line_length)
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -507,7 +500,6 @@ impl SettingsView {
         let mut vim_rows = vec![switch_row(
             "Use Vim keys in the editor",
             None,
-            false,
             Switch::new("vim-mode")
                 .checked(self.vim_mode)
                 .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -522,7 +514,6 @@ impl SettingsView {
             vim_rows.push(switch_row(
                 "Absolute line numbers in Insert mode",
                 None,
-                false,
                 Switch::new("absolute-line-numbers-in-insert")
                     .checked(self.absolute_line_numbers_in_insert)
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -554,7 +545,6 @@ impl SettingsView {
             card(vec![switch_row(
                 "Save in an assets folder beside the note",
                 None,
-                false,
                 Switch::new("attachments-in-assets")
                     .checked(self.attachments_in_assets)
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -569,7 +559,6 @@ impl SettingsView {
         let mut lint_rows = vec![switch_row(
             "Lint notes",
             None,
-            false,
             Switch::new("linting")
                 .checked(self.linting)
                 .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -583,7 +572,6 @@ impl SettingsView {
             lint_rows.push(switch_row(
                 "Mark issues in the editor",
                 None,
-                false,
                 Switch::new("lint-issues")
                     .checked(self.lint_issues)
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -595,7 +583,6 @@ impl SettingsView {
             lint_rows.push(switch_row(
                 "Fix spacing on save",
                 None,
-                false,
                 Switch::new("lint-on-save")
                     .checked(self.lint_on_save)
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -611,9 +598,16 @@ impl SettingsView {
                         .items_center()
                         .justify_between()
                         .gap_4()
-                        .h_12()
+                        .min_h_12()
                         .px_4()
-                        .child(div().text_sm().child("Fix lint issues in the note"))
+                        .py_2p5()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .child("Fix lint issues in the note"),
+                        )
                         .child(shortcut_keys(shortcut, cx))
                         .into_any_element(),
                 );
@@ -651,7 +645,7 @@ impl SettingsView {
                         .min_h_12()
                         .px_4()
                         .py_2p5()
-                        .child(div().text_sm().child(label))
+                        .child(div().flex_1().min_w_0().text_sm().child(label))
                         .map(|this| {
                             if is_neon {
                                 this.child(
@@ -990,6 +984,8 @@ fn choice_card(
     let theme = cx.theme();
     Button::new(label)
         .ghost()
+        .selected(selected)
+        .toggled(selected)
         .flex_1()
         .h_auto()
         .p_1p5()
