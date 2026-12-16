@@ -439,7 +439,7 @@ impl Workspace {
             .flex_none()
             .items_center()
             .border_b_1()
-            .h(window.rem_size() * 1.875)
+            .h(window.rem_size() * crate::chrome::PANE_HEADER_REMS)
             .pl_4()
             .pr_2()
             .bg(gpui_kit::transparent_black())

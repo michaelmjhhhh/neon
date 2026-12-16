@@ -69,7 +69,7 @@ pub(crate) fn render(
                         if ix == selected {
                             row.bg(theme.accent).text_color(theme.accent_foreground)
                         } else {
-                            row.hover(|row| row.bg(theme.accent.opacity(0.5)))
+                            row.hover(|row| row.bg(theme.list_hover))
                         }
                     })
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {

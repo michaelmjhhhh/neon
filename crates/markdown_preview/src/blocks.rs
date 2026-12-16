@@ -477,17 +477,12 @@ impl<'a> BlockRenderer<'a> {
         // Keep the copy target outside the horizontal scroller. The button
         // stays visible for keyboard navigation, even without a pointer.
         let copy = gpui_kit::component::clipboard::Clipboard::new(copy_id)
-            .small()
             .value(SharedString::from(code.code().clone()))
             .accessibility_label("Copy code")
             .tooltip("Copy code");
-        let language = code
-            .language()
-            .filter(|_| code.code().lines().nth(3).is_some());
         div()
-            .group("code-block")
             .flex()
-            .items_start()
+            .flex_col()
             .min_w_0()
             .rounded(palette.radius_lg)
             .border_1()
@@ -497,47 +492,39 @@ impl<'a> BlockRenderer<'a> {
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .when_some(language, |this, language| {
-                        this.child(
-                            div()
-                                .pl_4()
-                                .pt_2()
-                                .text_xs()
-                                .text_color(palette.muted_foreground)
-                                .child(SharedString::from(language.clone())),
-                        )
-                    })
+                    .items_center()
+                    .pl_4()
+                    .pr_2()
+                    .pt_1()
                     .child(
-                        // A block child is laid out at the box's width, so long lines
-                        // would never overflow it; as a flex item that does not
-                        // shrink, the code keeps its own width and scrolls sideways.
-                        // Restricted to that axis, a vertical scroll over the block
-                        // moves the page, not the code.
                         div()
-                            .id(scroll_id)
-                            .flex()
-                            .overflow_x_scroll()
-                            .restrict_scroll_to_axis()
-                            .px_4()
-                            .py_3()
-                            .font_family(palette.mono_font_family.clone())
-                            .text_size(rems(0.8125 * self.font_scale))
-                            .line_height(relative(1.6))
-                            .whitespace_nowrap()
-                            .child(div().flex_none().child(self.render_code_text(code))),
-                    ),
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(palette.muted_foreground)
+                            .children(
+                                code.language()
+                                    .map(|language| SharedString::from(language.clone())),
+                            ),
+                    )
+                    .child(copy.xsmall()),
             )
+            // The code owns the full width and scrolls independently of the controls.
             .child(
                 div()
-                    .flex_none()
-                    .mt_2()
-                    .mr_2()
-                    .text_color(palette.muted_foreground)
-                    .group_hover("code-block", |style| style.text_color(palette.foreground))
-                    .child(copy),
+                    .id(scroll_id)
+                    .flex()
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .px_4()
+                    .pt_1()
+                    .pb_2()
+                    .font_family(palette.mono_font_family.clone())
+                    .text_size(rems(0.8125 * self.font_scale))
+                    .line_height(relative(1.6))
+                    .whitespace_nowrap()
+                    .child(div().flex_none().child(self.render_code_text(code))),
             )
             .into_any_element()
     }

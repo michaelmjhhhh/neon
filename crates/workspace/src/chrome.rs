@@ -4,6 +4,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _};
 use gpui_kit::{Context, Rems, Styled as _, prelude::FluentBuilder as _, rems};
 
+pub(crate) const PANE_HEADER_REMS: f32 = 30. / 16.;
+pub(crate) const TAB_HEIGHT_REMS: f32 = 27. / 16.;
+
 pub(crate) fn label_size() -> Rems {
     rems(13. / 16.)
 }

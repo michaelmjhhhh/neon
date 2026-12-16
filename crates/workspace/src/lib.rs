@@ -119,8 +119,8 @@ impl gpui_kit::AssetSource for Assets {
         paths.extend(
             file_icons::ICONS
                 .iter()
-                .filter(|(name, _)| name.starts_with(path))
-                .map(|(name, _)| (*name).into()),
+                .filter(|name| name.starts_with(path))
+                .map(|name| (*name).into()),
         );
         Ok(paths)
     }

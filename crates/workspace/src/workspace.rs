@@ -2744,9 +2744,6 @@ impl Workspace {
             .into_any_element()
         } else {
             let muted = theme.muted_foreground;
-            // Row icons sit a step below muted text, so the names lead and
-            // the column of icons stays in the background.
-
             let guide = theme.sidebar_border;
             let row_radius = theme.radius;
             // A press on a row marks itself here before the press reaches
@@ -3369,9 +3366,7 @@ impl Workspace {
                     .items_center()
                     .gap_2()
                     .child(sidebar_toggle(self.sidebar_visible, cx))
-                    .child(self.render_tab_strip(window, cx))
-                    // Always leave room to drag a window with a full strip.
-                    .child(div().flex_none().w_10().h_full()),
+                    .child(self.render_tab_strip(window, cx)),
             )
             .child(
                 // Save stands apart from the icon row: it acts on the
@@ -3381,7 +3376,8 @@ impl Workspace {
                     .flex_none()
                     .items_center()
                     .gap_3()
-                    .child(div().flex().justify_end().w_16().children(save_button))
+                    // One stable slot for Save… and its spinner. Empty space stays draggable.
+                    .child(div().flex().justify_end().w_24().children(save_button))
                     .child(
                         // The layouts, Zen and Settings share one row at one
                         // spacing, so the icons fall on an even rhythm. Quiet
@@ -3649,17 +3645,32 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .flex_none()
-                        .h(gpui_kit::rems(1.875))
+                        .h(gpui_kit::rems(crate::chrome::PANE_HEADER_REMS))
                         .px_3()
                         .border_b_1()
                         .border_color(border)
-                        .text_xs()
+                        .text_size(crate::chrome::label_size())
                         .text_color(if focused {
                             cx.theme().foreground
                         } else {
                             cx.theme().muted_foreground
                         })
-                        .child(div().truncate().child(tab.document.display_name())),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(tab.document.display_name()),
+                        )
+                        .when(tab.document.is_dirty(), |header| {
+                            header.child(
+                                div()
+                                    .flex_none()
+                                    .ml_1p5()
+                                    .size_1p5()
+                                    .rounded_full()
+                                    .bg(cx.theme().primary),
+                            )
+                        }),
                 )
                 .child(
                     div()

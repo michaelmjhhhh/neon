@@ -1171,7 +1171,7 @@ impl Workspace {
             .flex_none()
             .items_center()
             .border_b_1()
-            .h(window.rem_size() * 1.875)
+            .h(window.rem_size() * crate::chrome::PANE_HEADER_REMS)
             .pl_4()
             .pr_2()
             .bg(gpui_kit::transparent_black())
@@ -1563,6 +1563,16 @@ fn render_row(
                                 .xsmall(),
                             ),
                         )
+                        .child(
+                            super::icon_slot().child(
+                                gpui_kit::img(if *expanded {
+                                    crate::file_icons::OPEN
+                                } else {
+                                    crate::file_icons::FOLDER
+                                })
+                                .size_4(),
+                            ),
+                        )
                         .child(div().flex_1().min_w_0().truncate().child(label.clone()))
                         .child(stage_ring(
                             format!("stage-folder-{path}"),
@@ -1606,7 +1616,8 @@ fn render_row(
                 .child(
                     content()
                         .children(guides(*depth))
-                        // Names line up with folder names beside them.
+                        // Reserve the disclosure lane used by folders.
+                        .child(super::icon_slot())
                         .child(
                             super::icon_slot().child(
                                 gpui_kit::img(crate::file_icons::for_path(Path::new(

@@ -40,7 +40,7 @@ impl Workspace {
         match file_kind(&path) {
             Some(FileKind::Markdown) => self.open_tree_file(path, window, cx),
             Some(FileKind::Image) => self.view_image(path, window, cx),
-            Some(FileKind::Attachment) => cx.open_with_system(&path),
+            Some(FileKind::Attachment(_)) => cx.open_with_system(&path),
             None => {}
         }
     }

@@ -19,9 +19,9 @@
         "overlay": "#1a1b2024",
         "window.border": "#d6d8de",
 
-        "muted.background": "#f2f3f5",
+        "muted.background": "#00000008",
         "muted.foreground": "#555863",
-        "accent.background": "#e9eaee",
+        "accent.background": "#00000016",
         "accent.foreground": "#1a1b20",
 
         "primary.background": "#eb4b10",
@@ -58,9 +58,9 @@
         "group_box.foreground": "#1a1b20",
 
         "title_bar.background": "#f2f3f5",
-        "title_bar.border": "#ececef",
-        "status_bar.background": "#ececef",
-        "status_bar.border": "#ececef",
+        "title_bar.border": "#00000012",
+        "status_bar.background": "#f2f3f5",
+        "status_bar.border": "#00000012",
         "sidebar.background": "#f2f3f5",
         "sidebar.foreground": "#1a1b20",
         "sidebar.border": "#00000012",
@@ -167,9 +167,9 @@
         "overlay": "#0000004d",
         "window.border": "#363c46",
 
-        "muted.background": "#363c46",
+        "muted.background": "#ffffff0a",
         "muted.foreground": "#dce0e5ad",
-        "accent.background": "#363c46",
+        "accent.background": "#ffffff1c",
         "accent.foreground": "#dce0e5",
 
         "primary.background": "#ff5a1f",
@@ -206,9 +206,9 @@
         "group_box.foreground": "#dce0e5",
 
         "title_bar.background": "#2c313bf0",
-        "title_bar.border": "#2f343e",
-        "status_bar.background": "#2f343e",
-        "status_bar.border": "#2f343e",
+        "title_bar.border": "#ffffff14",
+        "status_bar.background": "#2c313bf0",
+        "status_bar.border": "#ffffff14",
         "sidebar.background": "#2c313bf0",
         "sidebar.foreground": "#dce0e5",
         "sidebar.border": "#ffffff14",

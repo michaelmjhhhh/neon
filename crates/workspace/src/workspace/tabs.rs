@@ -519,11 +519,8 @@ impl Workspace {
                         this.close_entry_at(ix, window, cx);
                     }
                 }));
-            // A split tab marks each edited document beside its name, since
-            // one dot could not say which; the trailing slot keeps only the
-            // close button.
-            let trailing_dot = is_dirty && !is_split;
-            let close_always_shown = is_active && !trailing_dot;
+            // The strip marks the whole tab. Split headers identify each edited file.
+            let close_always_shown = is_active && !is_dirty;
             let trailing = div()
                 .relative()
                 .flex_none()
@@ -538,7 +535,7 @@ impl Workspace {
                         })
                         .child(close),
                 )
-                .when(trailing_dot, |this| {
+                .when(is_dirty, |this| {
                     this.child(
                         div()
                             .absolute()
@@ -564,7 +561,7 @@ impl Workspace {
                     .and_then(Path::parent)
                     .map(file_name);
                 let focused = is_active && *ix == self.active_tab;
-                let edited = is_split && tab.document.is_dirty();
+
                 div()
                     .flex()
                     .items_center()
@@ -610,16 +607,6 @@ impl Workspace {
                                 )
                             }),
                     )
-                    .when(is_split, |this| {
-                        this.child(
-                            div()
-                                .flex_none()
-                                .ml_1p5()
-                                .size_1p5()
-                                .rounded_full()
-                                .when(edited, |dot| dot.bg(theme.primary)),
-                        )
-                    })
             });
 
             Tab::new(group.clone())
@@ -629,7 +616,7 @@ impl Workspace {
                 .set_position(position + 1, count)
                 .justify_start()
                 .gap_1()
-                .h(rem * 1.6875)
+                .h(rem * crate::chrome::TAB_HEIGHT_REMS)
                 .min_w(rem * if is_split { 12. } else { 8. })
                 .max_w(rem * if is_split { 24. } else { 14. })
                 .pl_2p5()

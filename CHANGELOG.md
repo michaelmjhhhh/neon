@@ -31,7 +31,7 @@ Groups, in this order:
 
 ### Added
 
-- Copy a code block from the Markdown preview with one click.
+- Copy code from the Markdown preview beside its language label, even for short snippets.
 
 ### Changed
 
