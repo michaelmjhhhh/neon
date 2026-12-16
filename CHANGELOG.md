@@ -38,6 +38,7 @@ Groups, in this order:
 - Refine heading spacing, line height, list indentation and code blocks in the preview, and scale the reading column with your preview font.
 - Distinguish notes, folders, images, PDFs and media by their icons in the sidebar.
 - Make sidebar navigation, file names, tabs and status bars more compact while keeping document text at your chosen size.
+- Align the first tab with the document edge when the sidebar is open and fit more short tabs in the title bar.
 - Keep tabs, the sidebar toggle and view controls in one title bar that stays put when you edit or save, with Done in the same bar in Settings.
 - Lighten window borders and distinguish the selected note from hovered rows, with subtle translucency in dark mode on macOS.
 - Footnotes in the preview read as in a book: references are superscript numbers (¹ ²) instead of `[label]`, counted in the order notes first appear, as in the HTML and PDF exports, and the notes are set smaller and closer, under a short rule, each number in a column of its own.

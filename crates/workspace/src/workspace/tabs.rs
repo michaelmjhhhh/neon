@@ -617,7 +617,7 @@ impl Workspace {
                 .justify_start()
                 .gap_1()
                 .h(rem * crate::chrome::TAB_HEIGHT_REMS)
-                .min_w(rem * if is_split { 12. } else { 8. })
+                .min_w(rem * if is_split { 12. } else { 6. })
                 .max_w(rem * if is_split { 24. } else { 14. })
                 .pl_2p5()
                 .pr_0p5()

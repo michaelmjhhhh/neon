@@ -3335,6 +3335,10 @@ impl Workspace {
         } else {
             rem * 0.5
         };
+        // The strip follows the sheet, including while the sidebar slides.
+        // Keep the toggle beside the window controls when the sidebar closes.
+        let sidebar_end = self.sidebar_width(window, cx) * self.sidebar_shown;
+        let toggle_area = (sidebar_end - leading).max(rem * 2.);
         let is_dirty = self.tab().document.is_dirty() && !self.showing_diff();
         let save_label = if self.tab().document.path().is_some() {
             "Save"
@@ -3364,8 +3368,13 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .gap_2()
-                    .child(sidebar_toggle(self.sidebar_visible, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .w(toggle_area)
+                            .child(sidebar_toggle(self.sidebar_visible, cx)),
+                    )
                     .child(self.render_tab_strip(window, cx)),
             )
             .child(
