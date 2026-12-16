@@ -11,7 +11,11 @@ pub(crate) fn label_size() -> Rems {
     rems(13. / 16.)
 }
 pub(crate) fn status_size() -> Rems {
-    rems(11. / 16.)
+    rems(12. / 16.)
+}
+/// Subtle vertical hairline for chrome control groups (~1.3:1 in both themes).
+pub(crate) fn divider_color(cx: &Context<Workspace>) -> gpui_kit::Hsla {
+    cx.theme().muted_foreground.opacity(0.22)
 }
 
 pub(crate) fn icon_button(

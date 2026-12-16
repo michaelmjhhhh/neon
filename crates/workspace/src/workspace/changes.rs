@@ -814,15 +814,17 @@ impl Workspace {
                     this.set_sidebar_view(view, window, cx);
                 }))
         };
+        let divider_color = crate::chrome::divider_color(cx);
         div()
             .flex()
+            .items_center()
             .w_full()
             .gap_1()
             .child(tab(SidebarView::Files))
             .child(tab(SidebarView::Outline))
             .child(tab(SidebarView::Search))
             .when(self.has_repository(), |row| {
-                row.child(div().flex_1())
+                row.child(div().w_px().h_3p5().mx_0p5().bg(divider_color))
                     .child(tab(SidebarView::Changes))
                     .child(tab(SidebarView::History))
             })
@@ -918,12 +920,16 @@ impl Workspace {
                     )
                 })
                 .child(
-                    Button::new("changes-actions")
-                        .small()
-                        .ghost()
-                        .icon(IconName::Ellipsis)
-                        .accessibility_label("Repository actions")
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    crate::chrome::icon_control(
+                        "changes-actions",
+                        IconName::Ellipsis,
+                        "Repository actions",
+                        false,
+                        cx,
+                    )
+                    .dropdown_menu_with_anchor(
+                        Anchor::TopRight,
+                        move |menu, _, _| {
                             let menu = if staging {
                                 menu.menu_with_disabled(
                                     "Stage All",
@@ -940,7 +946,8 @@ impl Workspace {
                                 menu
                             };
                             menu.menu("Refresh", Box::new(RefreshFolder))
-                        }),
+                        },
+                    ),
                 )
                 .into_any_element(),
         )

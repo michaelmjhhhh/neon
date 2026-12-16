@@ -158,7 +158,6 @@ struct Palette {
     border: Hsla,
     link: Hsla,
     primary: Hsla,
-    primary_foreground: Hsla,
     /// Behind `==highlighted==` text: a wash of the accent, or inside a
     /// callout, a deeper wash of the callout's own color.
     highlight: Hsla,
@@ -176,9 +175,11 @@ struct Palette {
     quote_border: Hsla,
     radius: Pixels,
     radius_lg: Pixels,
+    ui_font_family: SharedString,
     mono_font_family: SharedString,
     inline_code_font_family: SharedString,
     note_reference_font_family: SharedString,
+    task_done_bg: Hsla,
 }
 
 struct BlockRenderer<'a> {
@@ -217,7 +218,6 @@ impl<'a> BlockRenderer<'a> {
                 border: theme.border,
                 link: theme.link,
                 primary: theme.primary,
-                primary_foreground: theme.primary_foreground,
                 highlight: theme.primary.opacity(highlight_opacity),
                 highlight_opacity,
                 code_chip: theme
@@ -232,9 +232,15 @@ impl<'a> BlockRenderer<'a> {
                 quote_border: theme.foreground.opacity(0.24),
                 radius: theme.radius,
                 radius_lg: theme.radius_lg,
+                ui_font_family: theme.font_family.clone(),
                 mono_font_family: theme.mono_font_family.clone(),
                 inline_code_font_family: theme.mono_font_family.clone(),
                 note_reference_font_family: theme.font_family.clone(),
+                task_done_bg: theme.muted_foreground.opacity(if theme.is_dark() {
+                    0.2
+                } else {
+                    0.16
+                }),
             },
             next_id: 0,
             font_scale: 1.,
@@ -497,12 +503,14 @@ impl<'a> BlockRenderer<'a> {
                     .items_center()
                     .pl_4()
                     .pr_2()
-                    .pt_1()
+                    .pt_2()
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
+                            .font_family(palette.ui_font_family.clone())
+                            .font_weight(FontWeight::MEDIUM)
                             .text_xs()
                             .text_color(palette.muted_foreground)
                             .children(
@@ -521,7 +529,7 @@ impl<'a> BlockRenderer<'a> {
                     .restrict_scroll_to_axis()
                     .px_4()
                     .pt_1()
-                    .pb_2()
+                    .pb_3()
                     .font_family(palette.mono_font_family.clone())
                     .text_size(rems(0.8125 * self.font_scale))
                     .line_height(relative(1.6))
@@ -707,7 +715,7 @@ impl<'a> BlockRenderer<'a> {
     }
 
     /// A readonly task state. The preview does not edit the source, so this is
-    /// an indicator, not a checkbox control.
+    /// a quiet circular status indicator, not a checkbox control.
     fn render_task_marker(&self, checked: bool) -> AnyElement {
         let palette = &self.palette;
         div()
@@ -715,19 +723,17 @@ impl<'a> BlockRenderer<'a> {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(palette.radius * 0.75)
-            .border_1()
-            .border_color(if checked {
-                palette.primary
-            } else {
-                palette.quote_border
-            })
-            .when(checked, |this| {
-                this.bg(palette.primary).child(
-                    Icon::new(IconName::Check)
-                        .xsmall()
-                        .text_color(palette.primary_foreground),
-                )
+            .rounded_full()
+            .map(|this| {
+                if checked {
+                    this.bg(palette.task_done_bg).child(
+                        Icon::new(IconName::Check)
+                            .xsmall()
+                            .text_color(palette.muted_foreground),
+                    )
+                } else {
+                    this.border_1().border_color(palette.quote_border)
+                }
             })
             .into_any_element()
     }
@@ -785,7 +791,7 @@ impl<'a> BlockRenderer<'a> {
             .flex_row()
             .when(is_header, |this| {
                 this.bg(self.palette.table_head)
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(FontWeight::SEMIBOLD)
             })
             .when(!is_header, |this| {
                 this.border_t_1().border_color(self.palette.border)

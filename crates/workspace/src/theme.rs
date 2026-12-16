@@ -1,6 +1,6 @@
 //! Neon's light and dark themes: graphite surfaces and one orange accent,
 //! the filament from the app icon, reserved for state (caret, selection,
-//! the unsaved marker, checked tasks).
+//! the unsaved marker, primary commit action).
 
 use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry};
 use gpui_kit::{App, Global, Window};
