@@ -796,14 +796,6 @@ impl Workspace {
     /// The switch between the sidebar's views. Changes and History join
     /// Files, Outline and Search for a folder in a Git repository.
     pub(super) fn render_sidebar_switch(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
-        let mut views = vec![
-            SidebarView::Files,
-            SidebarView::Outline,
-            SidebarView::Search,
-        ];
-        if self.has_repository() {
-            views.extend([SidebarView::Changes, SidebarView::History]);
-        }
         let tab = |view: SidebarView| {
             let (icon, label, action): (Icon, &'static str, &'static dyn gpui_kit::Action) =
                 match view {
@@ -822,7 +814,18 @@ impl Workspace {
                     this.set_sidebar_view(view, window, cx);
                 }))
         };
-        div().flex().gap_1().children(views.into_iter().map(tab))
+        div()
+            .flex()
+            .w_full()
+            .gap_1()
+            .child(tab(SidebarView::Files))
+            .child(tab(SidebarView::Outline))
+            .child(tab(SidebarView::Search))
+            .when(self.has_repository(), |row| {
+                row.child(div().flex_1())
+                    .child(tab(SidebarView::Changes))
+                    .child(tab(SidebarView::History))
+            })
     }
 
     /// The branch, how far it is from its upstream, and pushing, where the

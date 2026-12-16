@@ -472,6 +472,7 @@ impl Workspace {
 
         let entries = self.tab_entries();
         let count = entries.len();
+        let home = home_dir();
         let tabs = entries.iter().enumerate().map(|(position, entry)| {
             let is_active = !self.showing_diff() && entry.contains(&self.active_tab);
             let is_dirty = entry.iter().any(|ix| self.tabs[*ix].document.is_dirty());
@@ -480,21 +481,29 @@ impl Workspace {
                 .iter()
                 .map(|ix| self.tabs[*ix].document.display_name())
                 .collect();
-            // The tooltip says where each file lives.
+            // A split tab has one dot. Identify which document needs saving.
             let locations: Vec<String> = entry
                 .iter()
-                .filter_map(|ix| self.tabs[*ix].document.path())
-                .map(|path| {
-                    let home = home_dir();
-                    match home
-                        .as_deref()
-                        .and_then(|home| path.strip_prefix(home).ok())
-                    {
-                        Some(relative) => format!("~/{}", relative.display()),
-                        None => path.display().to_string(),
+                .zip(&names)
+                .map(|(ix, name)| {
+                    let document = &self.tabs[*ix].document;
+                    let mut location = match document.path() {
+                        Some(path) => match home
+                            .as_deref()
+                            .and_then(|home| path.strip_prefix(home).ok())
+                        {
+                            Some(relative) => format!("~/{}", relative.display()),
+                            None => path.display().to_string(),
+                        },
+                        None => name.clone(),
+                    };
+                    if document.is_dirty() {
+                        location.push_str(" (unsaved)");
                     }
+                    location
                 })
                 .collect();
+            let locations = SharedString::from(locations.join("\n"));
             let id = self.tabs[entry[0]].id;
             let group = SharedString::from(format!("document-tab-{id}"));
             let label = names.join(" and ");
@@ -512,6 +521,11 @@ impl Workspace {
                 .ghost()
                 .icon(IconName::Close)
                 .accessibility_label(format!("Close “{}”", names.join("” and “")))
+                .tooltip(if is_split {
+                    "Close both panes"
+                } else {
+                    "Close tab"
+                })
                 .disabled(self.is_busy())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
@@ -633,12 +647,7 @@ impl Workspace {
                         this.hover(|style| style.bg(theme.list_hover).text_color(theme.foreground))
                     }
                 })
-                .when(!locations.is_empty(), |this| {
-                    let locations = SharedString::from(locations.join("\n"));
-                    this.tooltip(move |window, cx| {
-                        Tooltip::new(locations.clone()).build(window, cx)
-                    })
-                })
+                .tooltip(move |window, cx| Tooltip::new(locations.clone()).build(window, cx))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.activate_entry(id, window, cx);
                 }))
@@ -693,6 +702,8 @@ impl Workspace {
                 Button::new("new-tab")
                     .small()
                     .ghost()
+                    .size_6()
+                    .text_color(theme.muted_foreground)
                     .icon(IconName::Plus)
                     .accessibility_label("New tab")
                     .tooltip_with_action("New tab", &NewTab, Some(KEY_CONTEXT))

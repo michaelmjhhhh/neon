@@ -35,6 +35,10 @@ Groups, in this order:
 
 ### Changed
 
+- Give the Markdown preview more room beside the editor in Split, with narrower margins and less space above the first line.
+- Show which files have unsaved changes when you hover over a tab, including both sides of a split tab.
+- Separate Git views from Files, Outline and Search in the sidebar and leave more room for nested file names.
+
 - Refine heading spacing, line height, list indentation and code blocks in the preview, and scale the reading column with your preview font.
 - Distinguish notes, folders, images, PDFs and media by their icons in the sidebar.
 - Make sidebar navigation, file names, tabs and status bars more compact while keeping document text at your chosen size.

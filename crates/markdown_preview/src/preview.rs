@@ -69,6 +69,7 @@ const ANCHOR_STEPS: u8 = 4;
 /// Space above the first block, in rems. The source anchor counts it as part
 /// of the first block, so the start of the source maps to the very top.
 const TOP_PADDING_REMS: f32 = 2.5;
+const SPLIT_TOP_PADDING_REMS: f32 = 0.5;
 
 /// Space below the last block, in rems.
 const BOTTOM_PADDING_REMS: f32 = 4.;
@@ -139,6 +140,7 @@ pub struct MarkdownPreview {
     column_insets: Option<(Pixels, Pixels)>,
     /// Whether blocks keep to the reading column's width or fill the pane.
     readable_line_length: bool,
+    split_view: bool,
     list_state: ListState,
     scrollbar: Entity<PreviewScrollbar>,
     focus_handle: FocusHandle,
@@ -206,6 +208,7 @@ impl MarkdownPreview {
             font_scale: 1.,
             column_insets: None,
             readable_line_length: false,
+            split_view: false,
             list_state,
             scrollbar,
             focus_handle: cx.focus_handle(),
@@ -290,6 +293,17 @@ impl MarkdownPreview {
         self.list_state
             .remeasure_items(0..self.rows.len(&self.document));
         cx.notify();
+    }
+
+    /// Leave more room for text beside the editor, keeping the same reading
+    /// width limit when the split is wide.
+    pub fn set_split_view(&mut self, split: bool, cx: &mut Context<Self>) {
+        if self.split_view != split {
+            self.split_view = split;
+            self.list_state
+                .remeasure_items(0..self.rows.len(&self.document));
+            cx.notify();
+        }
     }
 
     /// Keep blocks to a readable line length, centered in a wide pane, or
@@ -984,7 +998,12 @@ impl Render for MarkdownPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Track the rem size so unmeasured blocks get a proportional hint.
         self.estimated_block_height = window.rem_size() * 3.;
-        self.top_padding = window.rem_size() * TOP_PADDING_REMS;
+        self.top_padding = window.rem_size()
+            * if self.split_view {
+                SPLIT_TOP_PADDING_REMS
+            } else {
+                TOP_PADDING_REMS
+            };
         self.bottom_padding = window.rem_size() * BOTTOM_PADDING_REMS;
         let (top_padding, bottom_padding) = (self.top_padding, self.bottom_padding);
 
@@ -1014,6 +1033,7 @@ impl Render for MarkdownPreview {
             note_reference_family: inline_families.note,
             font_scale: self.font_scale,
             column_insets: self.column_insets,
+            split_view: self.split_view,
             readable_line_length: self.readable_line_length,
             code_highlights: self.code_highlights.clone(),
             preview: cx.weak_entity(),

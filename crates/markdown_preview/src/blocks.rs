@@ -66,6 +66,7 @@ pub(crate) struct BlockLayout {
     pub(crate) column_insets: Option<(Pixels, Pixels)>,
     /// Whether blocks keep to the reading column's width or fill the pane.
     pub(crate) readable_line_length: bool,
+    pub(crate) split_view: bool,
     /// Syntax colors for code blocks.
     pub(crate) code_highlights: Arc<CodeHighlights>,
     /// The preview the blocks are in, which a link to a heading scrolls.
@@ -88,6 +89,7 @@ pub(crate) fn render_block(
         font_scale,
         column_insets,
         readable_line_length,
+        split_view,
         code_highlights,
         preview,
     } = layout;
@@ -123,6 +125,7 @@ pub(crate) fn render_block(
         .justify_center()
         .map(|this| match column_insets {
             Some((leading, trailing)) => this.pl(leading).pr(trailing),
+            None if *split_view => this.px_5(),
             None => this.px_8(),
         })
         .child(

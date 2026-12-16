@@ -2505,9 +2505,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The folder sidebar. It runs the full height of the window on the
-    /// chrome surface, with the window controls in its top row, so the
-    /// document sheet beside it is the only raised region.
+    /// The sidebar below the title bar. All views share the navigation row.
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let switch = self.render_sidebar_switch(cx);
         let recent_folders = self
@@ -2538,7 +2536,9 @@ impl Workspace {
             .flex_none()
             .items_center()
             .h_10()
-            .px_2()
+            .mx_2()
+            .border_b_1()
+            .border_color(theme.sidebar_border)
             .child(switch);
         if let Some(view) = git_view {
             return div()
@@ -2587,7 +2587,6 @@ impl Workspace {
                                 .items_center()
                                 .gap_0p5()
                                 .h_6()
-                                // The name starts where rows' icons do.
                                 .px_1()
                                 .rounded(theme.radius)
                                 .cursor_pointer()
@@ -2643,6 +2642,8 @@ impl Workspace {
                     Button::new("new-file")
                         .small()
                         .ghost()
+                        .size_6()
+                        .text_color(theme.muted_foreground)
                         .icon(AssetIcon::FilePlus)
                         .accessibility_label("New file…")
                         .tooltip_with_action("New file…", &NewFile, Some(KEY_CONTEXT))
@@ -2655,6 +2656,8 @@ impl Workspace {
                     Button::new("new-folder")
                         .small()
                         .ghost()
+                        .size_6()
+                        .text_color(theme.muted_foreground)
                         .icon(AssetIcon::FolderPlus)
                         .accessibility_label("New folder…")
                         .tooltip_with_action("New folder…", &NewFolder, Some(KEY_CONTEXT))
@@ -2666,6 +2669,8 @@ impl Workspace {
                     Button::new("folder-actions")
                         .small()
                         .ghost()
+                        .size_6()
+                        .text_color(theme.muted_foreground)
                         .icon(IconName::Ellipsis)
                         .accessibility_label("Folder actions")
                         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
@@ -2853,9 +2858,9 @@ impl Workspace {
                         let guides = (0..entry.depth()).map(|_| {
                             div()
                                 .flex_none()
-                                .w(rem * 1.25)
+                                .w_4()
                                 .h_7()
-                                .pl(rem * 0.5)
+                                .pl_1p5()
                                 .child(div().w(gpui_kit::px(1.)).h_full().bg(guide))
                         });
                         // A folder's placeholder row, such as "Empty", cannot be
@@ -2977,7 +2982,7 @@ impl Workspace {
                                             .min_w_0()
                                             // Fixed slots keep labels on one spine
                                             // whether or not a row has a chevron.
-                                            .child(icon_slot().text_color(muted).children(
+                                            .child(icon_slot().w_3().text_color(muted).children(
                                                 chevron.map(|chevron| {
                                                     gpui_kit::component::Icon::new(chevron).xsmall()
                                                 }),
@@ -2996,7 +3001,7 @@ impl Workspace {
                                                     .when(kind_icon.is_some(), |row| {
                                                         row.pl(rem * 0.125)
                                                     })
-                                                    .when(is_active, |row| {
+                                                    .when(is_active || entry.is_folder(), |row| {
                                                         row.font_weight(FontWeight::MEDIUM)
                                                     })
                                                     .when(entry.is_disabled(), |row| {
