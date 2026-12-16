@@ -2824,17 +2824,10 @@ impl Workspace {
                             Some((id, label)) if *id == item.id => label.as_ref(),
                             _ => item.label.as_ref(),
                         };
-                        let (name, extension) = match split_extension(label) {
-                            (stem, Some(extension))
-                                if !entry.is_folder() && !entry.is_disabled() =>
-                            {
-                                if is_markdown(Path::new(label)) {
-                                    (stem, None)
-                                } else {
-                                    (stem, Some(extension))
-                                }
-                            }
-                            _ => (label.to_string(), None),
+                        let (name, extension) = if !entry.is_folder() && !entry.is_disabled() {
+                            split_display_name(label)
+                        } else {
+                            (label.to_string(), None)
                         };
                         // A dragged note goes by its name alone, as its
                         // row shows it.
@@ -3130,7 +3123,7 @@ impl Workspace {
                 .h_6()
                 .mx_2()
                 .pl_1()
-                .mb(window.rem_size() * SHEET_INSET_REMS)
+                .mb(window.rem_size() * SHEET_INSET_REMS + gpui_kit::px(1.))
                 .child(
                     div()
                         .id("folder-file-count")
@@ -3347,7 +3340,6 @@ impl Workspace {
 
     /// The window owns the strip even when a diff replaces the document.
     fn render_title_bar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let rem = window.rem_size();
         let leading = if cfg!(target_os = "macos") && !window.is_fullscreen() {
             WINDOW_CONTROLS_END
@@ -3434,7 +3426,13 @@ impl Workspace {
                                     },
                                 ))
                             }))
-                            .child(div().w_px().h_4().mx_1().bg(theme.border))
+                            .child(
+                                div()
+                                    .w_px()
+                                    .h_4()
+                                    .mx_1()
+                                    .bg(crate::chrome::divider_color(cx)),
+                            )
                             .child(zen_mode::enter_zen_button(cx))
                             .child(
                                 crate::chrome::icon_button(
@@ -3685,10 +3683,7 @@ impl Workspace {
                         })
                         .child({
                             let name = tab.document.display_name();
-                            let (stem, extension) = match split_extension(&name) {
-                                (stem, Some(_)) if is_markdown(Path::new(&name)) => (stem, None),
-                                other => other,
-                            };
+                            let (stem, extension) = split_display_name(&name);
                             let muted = cx.theme().muted_foreground;
                             div()
                                 .flex()
@@ -4317,6 +4312,15 @@ fn split_extension(name: &str) -> (String, Option<String>) {
             (stem.to_string(), Some(format!(".{extension}")))
         }
         _ => (name.to_string(), None),
+    }
+}
+
+/// Split a file name for display across the sidebar, tabs, and split headers:
+/// Markdown notes drop their extension, while attachments keep theirs muted.
+fn split_display_name(name: &str) -> (String, Option<String>) {
+    match split_extension(name) {
+        (stem, Some(_)) if is_markdown(Path::new(name)) => (stem, None),
+        other => other,
     }
 }
 

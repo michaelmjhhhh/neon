@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use markdown_preview::{MarkdownPreview, MarkdownPreviewEvent};
 
-use super::{CloseTab, NewTab, Workspace, file_name, home_dir, split_extension};
+use super::{CloseTab, NewTab, Workspace, file_name, home_dir, split_display_name};
 use crate::document_file::DocumentFile;
 use crate::editor_pane::{EditorPane, PasteHandler, VimChanged};
 use crate::slash_commands::SlashMenu;
@@ -461,11 +461,16 @@ impl Workspace {
     pub(super) fn render_tab_strip(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let rem = window.rem_size();
-        // Two files with one name say which folder each is in.
+        // Two files with one shown label say which folder each is in.
         let mut name_counts: HashMap<String, usize> = HashMap::new();
         for tab in &self.tabs {
             if tab.document.path().is_some() {
-                *name_counts.entry(tab.document.display_name()).or_default() += 1;
+                let (stem, extension) = split_display_name(&tab.document.display_name());
+                let shown = match extension {
+                    Some(extension) => format!("{stem}{extension}"),
+                    None => stem,
+                };
+                *name_counts.entry(shown).or_default() += 1;
             }
         }
 
@@ -478,7 +483,7 @@ impl Workspace {
                     .position(|entry| entry.contains(&self.active_tab))
             })
             .flatten();
-        let tab_divider = theme.muted_foreground.opacity(0.2);
+        let tab_divider = crate::chrome::divider_color(cx);
         let home = home_dir();
         let tabs = entries.iter().enumerate().map(|(position, entry)| {
             let is_active = active_entry == Some(position);
@@ -576,14 +581,15 @@ impl Workspace {
             let documents = entry.iter().enumerate().map(|(n, ix)| {
                 let tab = &self.tabs[*ix];
                 let name = tab.document.display_name();
-                let (stem, extension) = match split_extension(&name) {
-                    (stem, Some(_)) if crate::folder::is_markdown(Path::new(&name)) => (stem, None),
-                    other => other,
+                let (stem, extension) = split_display_name(&name);
+                let shown = match &extension {
+                    Some(extension) => format!("{stem}{extension}"),
+                    None => stem.clone(),
                 };
                 let parent = tab
                     .document
                     .path()
-                    .filter(|_| name_counts.get(&name).copied().unwrap_or_default() > 1)
+                    .filter(|_| name_counts.get(&shown).copied().unwrap_or_default() > 1)
                     .and_then(Path::parent)
                     .map(file_name);
                 let focused = is_active && *ix == self.active_tab;
@@ -655,7 +661,7 @@ impl Workspace {
                     this.child(
                         div()
                             .absolute()
-                            .left_0()
+                            .left(-gpui_kit::px(1.5))
                             .top_1p5()
                             .bottom_1p5()
                             .w_px()

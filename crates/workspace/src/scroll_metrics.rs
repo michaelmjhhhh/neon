@@ -151,7 +151,7 @@ impl Render for ScrollMetrics {
             .tooltip(move |window, cx| {
                 Tooltip::new(format!("Scrolled through {percent}% of the note")).build(window, cx)
             })
-            .min_w(gpui_kit::rems(4.75))
+            .min_w(gpui_kit::rems(5.75))
             .flex()
             .justify_end()
             .child(format!("{percent}% scrolled"));

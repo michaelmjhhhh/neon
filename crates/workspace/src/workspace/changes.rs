@@ -814,7 +814,7 @@ impl Workspace {
                     this.set_sidebar_view(view, window, cx);
                 }))
         };
-        let divider_color = cx.theme().sidebar_border;
+        let divider_color = crate::chrome::divider_color(cx);
         div()
             .flex()
             .items_center()
