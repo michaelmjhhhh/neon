@@ -94,4 +94,10 @@ pub(crate) fn apply_appearance(window: &mut Window, cx: &mut App) {
         Appearance::Light => Theme::change(ThemeMode::Light, Some(window), cx),
         Appearance::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
     }
+    #[cfg(target_os = "macos")]
+    window.set_background_appearance(if Theme::global(cx).is_dark() {
+        gpui_kit::WindowBackgroundAppearance::Blurred
+    } else {
+        gpui_kit::WindowBackgroundAppearance::Opaque
+    });
 }

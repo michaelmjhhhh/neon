@@ -31,6 +31,8 @@ Groups, in this order:
 
 ### Changed
 
+- Lighten window borders and distinguish the selected note from hovered rows, with subtle translucency in dark mode on macOS.
+
 - Footnotes in the preview read as in a book: references are superscript numbers (¹ ²) instead of `[label]`, counted in the order notes first appear, as in the HTML and PDF exports, and the notes are set smaller and closer, under a short rule, each number in a column of its own.
 - Word export numbers footnotes the same way, in place of `[label]`.
 - The sidebar's folder name, Outline headings and Settings sections start on the same line as the other sidebar views, and Settings keeps the sidebar's width, so the page no longer shifts as it opens.

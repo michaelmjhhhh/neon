@@ -249,20 +249,32 @@ fn open_window_with_focus(paths: Vec<PathBuf>, kind: WindowKind, focus: bool, cx
         focus,
         ..workspace::window_options()
     };
-    let opened = gpui_kit::open_window(options, cx, |window, cx| {
-        cx.new(|cx| {
+    let mut built = None;
+    let opened = cx.open_window(options, |window, cx| {
+        let view = cx.new(|cx| {
             let mut workspace = Workspace::new(window, cx);
             for path in paths {
                 workspace.open_path(path, window, cx);
             }
             workspace
+        });
+        built = Some(view.clone());
+        cx.new(|cx| {
+            let root = gpui_kit::base::Root::new(view, window, cx);
+            // The workspace paints the shell once, over the native material.
+            #[cfg(target_os = "macos")]
+            let root = {
+                use gpui_kit::Styled as _;
+                root.bg(gpui_kit::transparent_black())
+            };
+            root
         })
     });
     match opened {
-        Ok((window, workspace)) => cx
+        Ok(window) => cx
             .global_mut::<OpenWorkspaces>()
             .0
-            .push((window, workspace.downgrade())),
+            .push((window.into(), built.expect("window built").downgrade())),
         Err(error) => eprintln!("Couldn’t open a window: {error}"),
     }
 }
