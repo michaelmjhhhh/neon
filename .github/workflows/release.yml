@@ -2,16 +2,20 @@
 # Running it by hand from the Actions tab builds the same packages and keeps
 # them as a workflow artifact, without publishing anything.
 #
-# The app and DMG are signed with Developer ID and notarized. The signing
-# secrets live in the "release" environment, which only tags and main may use:
+# Compilation and tests run in parallel jobs with no signing secrets attached.
+# The package job runs only after both succeed, combines the prebuilt arm64 and
+# x86_64 binaries into a universal app, signs with Developer ID and notarizes.
 #
-#   MACOS_CERTIFICATE_P12     base64 of the exported Developer ID .p12
+# The signing secrets live in the "release" environment, which only tags and
+# main may use:
+#
+#   MACOS_CERTIFICATE_P12       base64 of the exported Developer ID .p12
 #   MACOS_CERTIFICATE_PASSWORD  password of that .p12
-#   NOTARY_KEY_P8             base64 of the App Store Connect API key .p8
-#   NOTARY_KEY_ID             its key ID
-#   NOTARY_ISSUER_ID          its issuer ID
-#   SPARKLE_ED_PRIVATE_KEY    the EdDSA key that signs updates, as
-#                             `generate_keys -x` exports it
+#   NOTARY_KEY_P8               base64 of the App Store Connect API key .p8
+#   NOTARY_KEY_ID               its key ID
+#   NOTARY_ISSUER_ID            its issuer ID
+#   SPARKLE_ED_PRIVATE_KEY      the EdDSA key that signs updates, as
+#                               `generate_keys -x` exports it
 name: Release
 
 on:
@@ -20,20 +24,17 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  macos:
-    name: macOS universal
+  test:
+    name: Test
     runs-on: macos-15
-    environment: release
-    timeout-minutes: 180
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -60,16 +61,98 @@ jobs:
       - name: Make sure the Metal compiler is available
         run: xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
 
+      # Tag runs inherit caches warmed on main; skip saving unreachable tag-scoped caches.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # Override Cargo.toml's local dev opt-level=3 for dependencies so CI tests
+      # do not spend minutes optimizing crates just to run unit tests.
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --config 'profile.dev.package."*".opt-level=0'
 
-      # Compile before any secret is on the runner, so dependency build
-      # scripts never run next to the signing key. The signed run below
-      # reuses these binaries without compiling again.
-      - name: Build Neon.app unsigned
-        run: script/bundle-mac
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: macos-15
+    timeout-minutes: 90
+    strategy:
+      fail-fast: true
+      matrix:
+        target:
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Check the tag matches the version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+
+      - name: Check CHANGELOG.md has notes for this version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: script/release-notes "${GITHUB_REF_NAME#v}" > /dev/null
+
+      - name: Install Rust from rust-toolchain.toml
+        run: |
+          rustup --version
+          rustup toolchain install
+          rustc --version
+
+      # GPUI compiles its Metal shaders at build time.
+      - name: Make sure the Metal compiler is available
+        run: xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+
+      # Match script/bundle-mac's path remapping before rust-cache hashes RUSTFLAGS
+      # so this job shares the exact cache key and Cargo fingerprints warmed on main.
+      - name: Set build flags
+        run: echo "RUSTFLAGS=--remap-path-prefix=$HOME=~ --remap-path-prefix=$GITHUB_WORKSPACE=." >> "$GITHUB_ENV"
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: release-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build Neon (${{ matrix.target }})
+        run: cargo build --release --locked -p neon --target "${{ matrix.target }}"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: neon-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/neon
+          if-no-files-found: error
+          retention-days: 1
+
+  package:
+    name: Package and release
+    needs: [test, build]
+    runs-on: macos-15
+    environment: release
+    timeout-minutes: 150
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: neon-aarch64-apple-darwin
+          path: target/aarch64-apple-darwin/release
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: neon-x86_64-apple-darwin
+          path: target/x86_64-apple-darwin/release
+
+      - name: Restore executable permissions
+        run: chmod +x target/aarch64-apple-darwin/release/neon target/x86_64-apple-darwin/release/neon
 
       - name: Import the signing certificate and notary key
         id: signing
@@ -107,7 +190,7 @@ jobs:
           NEON_NOTARY_KEY: ${{ runner.temp }}/notary.p8
           NEON_NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
           NEON_NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER_ID }}
-        run: script/bundle-mac
+        run: script/bundle-mac --prebuilt
 
       # Runs before any action's post step, so nothing later sees the key.
       - name: Remove the signing keychain and notary key

@@ -3,6 +3,8 @@
 #
 #   script/bundle-mac            universal binary (Apple Silicon + Intel)
 #   script/bundle-mac --native   this machine's architecture only, faster
+#   script/bundle-mac --prebuilt package already-built target binaries without
+#                                invoking cargo
 #
 # By default the app is ad-hoc signed, which lets it run but is not a Developer
 # ID signature: on another Mac, Gatekeeper asks the user to approve it once.
@@ -29,9 +31,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 native=false
+prebuilt=false
 for arg in "$@"; do
     case "$arg" in
         --native) native=true ;;
+        --prebuilt) prebuilt=true ;;
         *) echo "unknown option: $arg" >&2; exit 2 ;;
     esac
 done
@@ -60,17 +64,32 @@ rm -rf "$dist"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
 if $native; then
-    cargo build --release --locked -p neon
-    cp target/release/neon "$app/Contents/MacOS/neon"
+    if ! $prebuilt; then
+        cargo build --release --locked -p neon
+    fi
+    bin="target/release/neon"
+    if [ ! -f "$bin" ]; then
+        echo "missing prebuilt binary: $bin" >&2
+        exit 1
+    fi
+    cp "$bin" "$app/Contents/MacOS/neon"
 else
     for target in aarch64-apple-darwin x86_64-apple-darwin; do
-        cargo build --release --locked -p neon --target "$target"
+        if ! $prebuilt; then
+            cargo build --release --locked -p neon --target "$target"
+        fi
+        bin="target/$target/release/neon"
+        if [ ! -f "$bin" ]; then
+            echo "missing prebuilt binary: $bin" >&2
+            exit 1
+        fi
     done
     lipo -create \
         target/aarch64-apple-darwin/release/neon \
         target/x86_64-apple-darwin/release/neon \
         -output "$app/Contents/MacOS/neon"
 fi
+chmod +x "$app/Contents/MacOS/neon"
 
 cp assets/icon/Neon.icns "$app/Contents/Resources/Neon.icns"
 
