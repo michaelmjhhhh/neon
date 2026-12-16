@@ -1607,7 +1607,14 @@ fn render_row(
                     content()
                         .children(guides(*depth))
                         // Names line up with folder names beside them.
-                        .child(super::icon_slot())
+                        .child(
+                            super::icon_slot().child(
+                                gpui_kit::img(crate::file_icons::for_path(Path::new(
+                                    path.as_ref(),
+                                )))
+                                .size_4(),
+                            ),
+                        )
                         .child(
                             div()
                                 .flex_1()

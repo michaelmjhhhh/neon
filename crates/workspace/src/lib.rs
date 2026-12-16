@@ -6,6 +6,7 @@ mod commit_graph;
 mod default_app;
 mod document_file;
 mod editor_pane;
+mod file_icons;
 mod find_bar;
 mod folder;
 mod folder_search;
@@ -103,6 +104,9 @@ pub struct Assets;
 
 impl gpui_kit::AssetSource for Assets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if let Some(bytes) = file_icons::asset(path) {
+            return Ok(Some(bytes.into()));
+        }
         match ExtraIcons.load(path)? {
             Some(data) => Ok(Some(data)),
             None => gpui_kit::assets::Assets.load(path),
@@ -112,6 +116,12 @@ impl gpui_kit::AssetSource for Assets {
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<gpui_kit::SharedString>> {
         let mut paths = gpui_kit::assets::Assets.list(path)?;
         paths.extend(ExtraIcons.list(path)?);
+        paths.extend(
+            file_icons::ICONS
+                .iter()
+                .filter(|(name, _)| name.starts_with(path))
+                .map(|(name, _)| (*name).into()),
+        );
         Ok(paths)
     }
 }

@@ -31,6 +31,7 @@ Groups, in this order:
 
 ### Changed
 
+- Distinguish notes, folders, images, PDFs and media by their icons in the sidebar.
 - Make sidebar navigation, file names, tabs and status bars more compact while keeping document text at your chosen size.
 - Keep tabs, the sidebar toggle and view controls in one title bar that stays put when you edit or save.
 - Lighten window borders and distinguish the selected note from hovered rows, with subtle translucency in dark mode on macOS.

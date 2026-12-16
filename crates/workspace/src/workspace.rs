@@ -2740,7 +2740,7 @@ impl Workspace {
             let muted = theme.muted_foreground;
             // Row icons sit a step below muted text, so the names lead and
             // the column of icons stays in the background.
-            let faint = muted.opacity(0.75);
+
             let guide = theme.sidebar_border;
             let row_radius = theme.radius;
             // A press on a row marks itself here before the press reaches
@@ -2789,7 +2789,7 @@ impl Workspace {
                     })
                 })
                 .child(
-                    Tree::new(&self.tree, move |_, entry, selected, window, _| {
+                    Tree::new(&self.tree, move |_, entry, _, window, _| {
                         let item = entry.item();
                         let rem = window.rem_size();
                         let is_active = active.as_deref() == Some(item.id.as_ref());
@@ -2811,11 +2811,13 @@ impl Workspace {
                         let kind_icon = if entry.is_disabled() {
                             None
                         } else if entry.is_folder() {
-                            Some(AssetIcon::Folder)
-                        } else if is_markdown(Path::new(item.id.as_ref())) {
-                            Some(AssetIcon::FileText)
+                            Some(if entry.is_expanded() {
+                                crate::file_icons::OPEN
+                            } else {
+                                crate::file_icons::FOLDER
+                            })
                         } else {
-                            Some(AssetIcon::File)
+                            Some(crate::file_icons::for_path(Path::new(item.id.as_ref())))
                         };
                         // Notes go without `.md`. An attachment keeps its
                         // extension, muted, so `photo.png` reads apart from
@@ -2978,16 +2980,7 @@ impl Workspace {
                                                 }),
                                             ))
                                             .children(kind_icon.map(|icon| {
-                                                icon_slot()
-                                                    .text_color(if selected {
-                                                        muted
-                                                    } else {
-                                                        faint
-                                                    })
-                                                    .child(
-                                                        gpui_kit::component::Icon::new(icon)
-                                                            .small(),
-                                                    )
+                                                icon_slot().child(gpui_kit::img(icon).size_4())
                                             }))
                                             .child(
                                                 div()
