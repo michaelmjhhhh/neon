@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use markdown_preview::MarkdownPreview;
 
-use super::{ExitZen, LayoutMode, SHEET_HEADER_REMS, ToggleZen, Workspace};
+use super::{ExitZen, LayoutMode, TITLE_BAR_REMS, ToggleZen, Workspace};
 use crate::KEY_CONTEXT;
 use crate::zen::{self, Zen, ZenFocus, ZenView};
 
@@ -402,7 +402,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let rem = window.rem_size();
-        let band = rem * SHEET_HEADER_REMS;
+        let band = rem * TITLE_BAR_REMS;
         let column = self.zen_column_width(window, cx);
         let view = self.zen_view().unwrap_or(ZenView::Editor);
         let vim = self.tab().editor_pane.read(cx).vim_status();

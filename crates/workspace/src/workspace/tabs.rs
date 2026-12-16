@@ -610,14 +610,14 @@ impl Workspace {
                                 )
                             }),
                     )
-                    .when(edited, |this| {
+                    .when(is_split, |this| {
                         this.child(
                             div()
                                 .flex_none()
                                 .ml_1p5()
                                 .size_1p5()
                                 .rounded_full()
-                                .bg(theme.primary),
+                                .when(edited, |dot| dot.bg(theme.primary)),
                         )
                     })
             });

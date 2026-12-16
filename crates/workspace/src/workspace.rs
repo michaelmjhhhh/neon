@@ -157,7 +157,7 @@ const MIN_EAGER_PRESENT_INTERVAL: Duration = Duration::from_micros(16_600);
 /// The chrome margin around the document sheet, in rems.
 pub(crate) const SHEET_INSET_REMS: f32 = 0.375;
 /// The window title bar height, in rems.
-pub(crate) const SHEET_HEADER_REMS: f32 = 2.5;
+pub(crate) const TITLE_BAR_REMS: f32 = 2.5;
 /// The narrowest a document pane gets beside another, in rems. In the
 /// Split layout its editor and preview get half each.
 const SPLIT_PANE_MIN_REMS: f32 = 20.;
@@ -211,7 +211,7 @@ impl LayoutMode {
         }
     }
 
-    /// The layout's button in the sheet header.
+    /// The layout button in the window title bar.
     fn id(self) -> &'static str {
         match self {
             Self::Editor => "layout-editor",
@@ -506,6 +506,10 @@ impl Workspace {
                     this.relint(cx);
                 }
             }),
+            #[cfg(target_os = "macos")]
+            cx.observe_global_in::<gpui_kit::component::Theme>(window, |_, window, cx| {
+                theme::sync_material(window, cx);
+            }),
             cx.observe_window_appearance(window, |_, window, cx| {
                 theme::apply_appearance(window, cx);
             }),
@@ -616,6 +620,8 @@ impl Workspace {
             _subscriptions: subscriptions,
         };
         theme::apply_appearance(window, cx);
+        #[cfg(target_os = "macos")]
+        theme::sync_material(window, cx);
         // A window that opens without its preview leaves it idle.
         workspace.sync_previews(cx);
         workspace.install_close_guard(window, cx);
@@ -3350,7 +3356,7 @@ impl Workspace {
                 .on_click(cx.listener(|this, _, window, cx| this.save(&Save, window, cx)))
         });
         TitleBar::new()
-            .h(rem * SHEET_HEADER_REMS)
+            .h(rem * TITLE_BAR_REMS)
             .pl(leading)
             .pr_2()
             .bg(gpui_kit::transparent_black())
@@ -3429,7 +3435,7 @@ impl Workspace {
     /// bounds.
     fn sidebar_width(&self, window: &Window, cx: &App) -> Pixels {
         let rem = window.rem_size();
-        let min = window.rem_size() * SIDEBAR_MIN_WIDTH_REMS;
+        let min = rem * SIDEBAR_MIN_WIDTH_REMS;
         let max = (rem * SIDEBAR_MAX_WIDTH_REMS).max(min);
         // The group fits its panels to its width as it lays out, so a window
         // resized while the sidebar was hidden scales the width it returns
@@ -3781,8 +3787,7 @@ impl Workspace {
         }
     }
 
-    /// The document as one sheet: its header, the document panes, and a
-    /// footer with facts about the text.
+    /// The sheet holds the document panes or a Git view and its own footer.
     fn render_sheet(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         // A change or commit picked in the sidebar takes the document's
         // place; the document's panes are then not built at all.
