@@ -164,7 +164,7 @@ const SPLIT_PANE_MIN_REMS: f32 = 20.;
 /// The sidebar's default width, in rems.
 pub(crate) const SIDEBAR_WIDTH_REMS: f32 = 15.;
 /// Five 24-point buttons, gaps and insets fit within the minimum.
-const SIDEBAR_MIN_WIDTH_REMS: f32 = 12.;
+pub(crate) const SIDEBAR_MIN_WIDTH_REMS: f32 = 12.;
 const SIDEBAR_MAX_WIDTH_REMS: f32 = 22.;
 /// How the sidebar slides open and closed: critically damped, so the sheet
 /// never pushes past its resting edge, and settled within about half a
