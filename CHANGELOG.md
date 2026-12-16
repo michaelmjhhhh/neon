@@ -29,6 +29,8 @@ Groups, in this order:
 
 ## [Unreleased]
 
+## [0.27.2] - 2026-12-17
+
 ### Changed
 
 - Scale the Settings column, padding, choice-card thumbnails, font pickers, and vertical rhythm smoothly with window size while matching Settings typography and row heights to the desktop sidebar.
