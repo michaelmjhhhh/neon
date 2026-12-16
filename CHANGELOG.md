@@ -29,6 +29,8 @@ Groups, in this order:
 
 ## [Unreleased]
 
+## [0.27.1] - 2026-12-17
+
 ### Changed
 
 - Left-align Settings sections with consistent bottom scroll padding, raise contrast on choice cards and shortcut keycaps, remove dense row dividers in Shortcuts, show an explicit default-app status and clearer Editor descriptions, align Typography previews and outline Reset buttons, and show centered empty states with cleaner spacing in the folder Search sidebar.
