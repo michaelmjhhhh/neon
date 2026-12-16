@@ -20,7 +20,6 @@ use gpui_kit::{
 use markdown_preview::{MarkdownPreview, MarkdownPreviewEvent};
 
 use super::{CloseTab, NewTab, Workspace, file_name, home_dir, split_extension};
-use crate::KEY_CONTEXT;
 use crate::document_file::DocumentFile;
 use crate::editor_pane::{EditorPane, PasteHandler, VimChanged};
 use crate::slash_commands::SlashMenu;
@@ -485,7 +484,7 @@ impl Workspace {
             let locations: Vec<String> = entry
                 .iter()
                 .zip(&names)
-                .map(|(ix, name)| {
+                .filter_map(|(ix, name)| {
                     let document = &self.tabs[*ix].document;
                     let mut location = match document.path() {
                         Some(path) => match home
@@ -495,15 +494,15 @@ impl Workspace {
                             Some(relative) => format!("~/{}", relative.display()),
                             None => path.display().to_string(),
                         },
-                        None => name.clone(),
+                        None if is_split || document.is_dirty() => name.clone(),
+                        None => return None,
                     };
                     if document.is_dirty() {
                         location.push_str(" (unsaved)");
                     }
-                    location
+                    Some(location)
                 })
                 .collect();
-            let locations = SharedString::from(locations.join("\n"));
             let id = self.tabs[entry[0]].id;
             let group = SharedString::from(format!("document-tab-{id}"));
             let label = names.join(" and ");
@@ -647,7 +646,12 @@ impl Workspace {
                         this.hover(|style| style.bg(theme.list_hover).text_color(theme.foreground))
                     }
                 })
-                .tooltip(move |window, cx| Tooltip::new(locations.clone()).build(window, cx))
+                .when(!locations.is_empty(), |this| {
+                    let locations = SharedString::from(locations.join("\n"));
+                    this.tooltip(move |window, cx| {
+                        Tooltip::new(locations.clone()).build(window, cx)
+                    })
+                })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.activate_entry(id, window, cx);
                 }))
@@ -699,16 +703,16 @@ impl Workspace {
                     .children(tabs),
             )
             .child(
-                Button::new("new-tab")
-                    .small()
-                    .ghost()
-                    .size_6()
-                    .text_color(theme.muted_foreground)
-                    .icon(IconName::Plus)
-                    .accessibility_label("New tab")
-                    .tooltip_with_action("New tab", &NewTab, Some(KEY_CONTEXT))
-                    .disabled(self.is_busy())
-                    .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx))),
+                crate::chrome::icon_button(
+                    "new-tab",
+                    IconName::Plus,
+                    "New tab",
+                    &NewTab,
+                    false,
+                    cx,
+                )
+                .disabled(self.is_busy())
+                .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx))),
             )
     }
 }

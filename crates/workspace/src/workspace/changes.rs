@@ -1511,18 +1511,6 @@ fn render_row(
     let theme = cx.theme();
     let muted = theme.muted_foreground;
     let guide = theme.sidebar_border;
-    // One slot per enclosing folder, with a hairline under that folder's
-    // chevron.
-    let guides = |depth: usize| {
-        (0..depth).map(move |_| {
-            div()
-                .flex_none()
-                .w(rem * 1.25)
-                .h_7()
-                .pl(rem * 0.5)
-                .child(div().w(gpui_kit::px(1.)).h_full().bg(guide))
-        })
-    };
     let item = |id: String| {
         ListItem::new(SharedString::from(id))
             .h_7()
@@ -1534,7 +1522,22 @@ fn render_row(
             .rounded(theme.radius)
             .text_size(crate::chrome::label_size())
     };
-    let content = || div().flex().items_center().gap_1().w_full().min_w_0();
+    let content = |depth, disclosure: gpui_kit::Div| {
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .min_w_0()
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .children(super::tree_guides(depth, guide))
+                    .child(disclosure),
+            )
+    };
     let element = match row {
         ListRow::Folder {
             path,
@@ -1554,45 +1557,51 @@ fn render_row(
                         .ok();
                 })
                 .child(
-                    content()
-                        .children(guides(*depth))
-                        .child(
-                            super::icon_slot().text_color(muted).child(
-                                Icon::new(if *expanded {
-                                    IconName::ChevronDown
-                                } else {
-                                    IconName::ChevronRight
-                                })
-                                .xsmall(),
-                            ),
-                        )
-                        .child(
-                            super::icon_slot().child(
-                                gpui_kit::img(if *expanded {
-                                    crate::file_icons::OPEN
-                                } else {
-                                    crate::file_icons::FOLDER
-                                })
-                                .size_4(),
-                            ),
-                        )
-                        .child(div().flex_1().min_w_0().truncate().child(label.clone()))
-                        .child(stage_ring(
-                            format!("stage-folder-{path}"),
-                            included,
-                            format!("everything in {path}"),
-                            busy,
-                            rem,
-                            workspace,
-                            {
-                                let path = path.clone();
-                                move |this, window, cx| {
-                                    let stage = included != Included::All;
-                                    this.stage_folder(&path, stage, window, cx);
-                                }
-                            },
-                            cx,
-                        )),
+                    content(
+                        *depth,
+                        super::disclosure_slot().text_color(muted).child(
+                            Icon::new(if *expanded {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .xsmall(),
+                        ),
+                    )
+                    .child(
+                        super::icon_slot().child(
+                            gpui_kit::img(if *expanded {
+                                crate::file_icons::OPEN
+                            } else {
+                                crate::file_icons::FOLDER
+                            })
+                            .size_4(),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .pl_0p5()
+                            .truncate()
+                            .child(label.clone()),
+                    )
+                    .child(stage_ring(
+                        format!("stage-folder-{path}"),
+                        included,
+                        format!("everything in {path}"),
+                        busy,
+                        rem,
+                        workspace,
+                        {
+                            let path = path.clone();
+                            move |this, window, cx| {
+                                let stage = included != Included::All;
+                                this.stage_folder(&path, stage, window, cx);
+                            }
+                        },
+                        cx,
+                    )),
                 )
         }
         ListRow::File {
@@ -1617,10 +1626,7 @@ fn render_row(
                         .ok();
                 })
                 .child(
-                    content()
-                        .children(guides(*depth))
-                        // Reserve the disclosure lane used by folders.
-                        .child(super::icon_slot())
+                    content(*depth, super::disclosure_slot())
                         .child(
                             super::icon_slot().child(
                                 gpui_kit::img(crate::file_icons::for_path(Path::new(
@@ -1633,6 +1639,7 @@ fn render_row(
                             div()
                                 .flex_1()
                                 .min_w_0()
+                                .pl_0p5()
                                 .truncate()
                                 .when(is_selected, |this| this.font_weight(FontWeight::MEDIUM))
                                 .when(*mark == Mark::Deleted, |this| {

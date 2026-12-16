@@ -336,7 +336,7 @@ impl Workspace {
             let on = shown && (tab.id == active || Some(tab.id) == other);
             tab.preview.update(cx, |preview, cx| {
                 if on {
-                    preview.set_split_view(split, cx);
+                    preview.set_compact(split, cx);
                 }
                 preview.set_active(on, cx);
             });

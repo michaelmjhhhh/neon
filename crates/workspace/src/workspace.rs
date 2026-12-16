@@ -2639,41 +2639,43 @@ impl Workspace {
                     this.child(Spinner::new().xsmall().color(theme.muted_foreground))
                 })
                 .child(
-                    Button::new("new-file")
-                        .small()
-                        .ghost()
-                        .size_6()
-                        .text_color(theme.muted_foreground)
-                        .icon(AssetIcon::FilePlus)
-                        .accessibility_label("New file…")
-                        .tooltip_with_action("New file…", &NewFile, Some(KEY_CONTEXT))
-                        .disabled(self.is_busy())
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.new_file(&NewFile, window, cx)),
-                        ),
+                    crate::chrome::icon_button(
+                        "new-file",
+                        AssetIcon::FilePlus,
+                        "New file…",
+                        &NewFile,
+                        false,
+                        cx,
+                    )
+                    .disabled(self.is_busy())
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.new_file(&NewFile, window, cx)),
+                    ),
                 )
                 .child(
-                    Button::new("new-folder")
-                        .small()
-                        .ghost()
-                        .size_6()
-                        .text_color(theme.muted_foreground)
-                        .icon(AssetIcon::FolderPlus)
-                        .accessibility_label("New folder…")
-                        .tooltip_with_action("New folder…", &NewFolder, Some(KEY_CONTEXT))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.new_folder(&NewFolder, window, cx)
-                        })),
+                    crate::chrome::icon_button(
+                        "new-folder",
+                        AssetIcon::FolderPlus,
+                        "New folder…",
+                        &NewFolder,
+                        false,
+                        cx,
+                    )
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.new_folder(&NewFolder, window, cx)),
+                    ),
                 )
                 .child(
-                    Button::new("folder-actions")
-                        .small()
-                        .ghost()
-                        .size_6()
-                        .text_color(theme.muted_foreground)
-                        .icon(IconName::Ellipsis)
-                        .accessibility_label("Folder actions")
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    crate::chrome::icon_control(
+                        "folder-actions",
+                        IconName::Ellipsis,
+                        "Folder actions",
+                        false,
+                        cx,
+                    )
+                    .dropdown_menu_with_anchor(
+                        Anchor::TopRight,
+                        move |menu, _, _| {
                             menu.menu("New Folder…", Box::new(NewFolder))
                                 .menu_with_disabled("Paste", Box::new(PasteEntry), !can_paste)
                                 .separator()
@@ -2688,7 +2690,8 @@ impl Workspace {
                                     Box::new(RefreshFolder),
                                     reading,
                                 )
-                        }),
+                        },
+                    ),
                 )
         });
 
@@ -2853,16 +2856,7 @@ impl Workspace {
                             Some(extension) => format!("{name}{extension}"),
                             None => name.clone(),
                         };
-                        // One slot per ancestor, each with a hairline under that
-                        // ancestor's chevron, so a nested row reads as a branch.
-                        let guides = (0..entry.depth()).map(|_| {
-                            div()
-                                .flex_none()
-                                .w_4()
-                                .h_7()
-                                .pl_1p5()
-                                .child(div().w(gpui_kit::px(1.)).h_full().bg(guide))
-                        });
+                        let guides = tree_guides(entry.depth(), guide);
                         // A folder's placeholder row, such as "Empty", cannot be
                         // selected; a press on it selects the folder, where a new
                         // file would go.
@@ -2982,7 +2976,7 @@ impl Workspace {
                                             .min_w_0()
                                             // Fixed slots keep labels on one spine
                                             // whether or not a row has a chevron.
-                                            .child(icon_slot().w_3().text_color(muted).children(
+                                            .child(disclosure_slot().text_color(muted).children(
                                                 chevron.map(|chevron| {
                                                     gpui_kit::component::Icon::new(chevron).xsmall()
                                                 }),
@@ -3001,7 +2995,7 @@ impl Workspace {
                                                     .when(kind_icon.is_some(), |row| {
                                                         row.pl(rem * 0.125)
                                                     })
-                                                    .when(is_active || entry.is_folder(), |row| {
+                                                    .when(is_active, |row| {
                                                         row.font_weight(FontWeight::MEDIUM)
                                                     })
                                                     .when(entry.is_disabled(), |row| {
@@ -4189,6 +4183,28 @@ fn scroll_editor(
         let offset = editor.scroll_offset();
         editor.set_scroll_offset(gpui_kit::point(offset.x, offset.y + delta.y), cx);
     });
+}
+
+/// Each level advances one disclosure slot plus the gap before its icon.
+fn tree_guides(depth: usize, color: gpui_kit::Hsla) -> impl Iterator<Item = gpui_kit::Div> {
+    (0..depth).map(move |_| {
+        div()
+            .flex_none()
+            .w_4()
+            .h_7()
+            .pl_1p5()
+            .child(div().w_px().h_full().bg(color))
+    })
+}
+
+fn disclosure_slot() -> gpui_kit::Div {
+    div()
+        .flex_none()
+        .w_3()
+        .h_4()
+        .flex()
+        .items_center()
+        .justify_center()
 }
 
 /// A one-rem square that centers a tree row's chevron or icon.
