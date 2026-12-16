@@ -81,9 +81,16 @@ if [ -n "$sparkle_public_key" ]; then
     sparkle_dir=$(script/fetch-sparkle)
     mkdir -p "$app/Contents/Frameworks"
     ditto "$sparkle_dir/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
-    # The XPC services exist for sandboxed apps; Neon is not sandboxed.
+    # The XPC services exist for sandboxed apps (Neon is not sandboxed), and
+    # Headers/PrivateHeaders/Modules are only needed when compiling against Sparkle.
     rm -rf "$app/Contents/Frameworks/Sparkle.framework/XPCServices" \
-        "$app/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices"
+        "$app/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices" \
+        "$app/Contents/Frameworks/Sparkle.framework/Headers" \
+        "$app/Contents/Frameworks/Sparkle.framework/Versions/B/Headers" \
+        "$app/Contents/Frameworks/Sparkle.framework/PrivateHeaders" \
+        "$app/Contents/Frameworks/Sparkle.framework/Versions/B/PrivateHeaders" \
+        "$app/Contents/Frameworks/Sparkle.framework/Modules" \
+        "$app/Contents/Frameworks/Sparkle.framework/Versions/B/Modules"
     # Sparkle checks the feed's signature as well as the update's, so a
     # tampered feed can't change the release notes or point at an old
     # version, and checks the update before unpacking it.

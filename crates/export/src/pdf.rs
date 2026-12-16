@@ -184,18 +184,18 @@ mod macos {
     use std::time::Instant;
 
     use anyhow::{Context as _, Result, anyhow, bail};
-    use objc2::rc::Retained;
-    use objc2::runtime::{Bool, NSObject, NSObjectProtocol};
+    use objc2::rc::{Allocated, Retained};
+    use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject, NSObjectProtocol};
     use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
     use objc2_app_kit::{
         NSAppearance, NSAppearanceNameAqua, NSApplication, NSApplicationActivationPolicy,
         NSBackingStoreType, NSPrintInfo, NSPrintJobSavingURL, NSPrintOperation, NSPrintSaveJob,
-        NSPrintingPaginationMode, NSWindow, NSWindowStyleMask,
+        NSPrintingPaginationMode, NSView, NSWindow, NSWindowStyleMask,
     };
     use objc2_foundation::{
-        NSDate, NSDefaultRunLoopMode, NSError, NSPoint, NSRect, NSRunLoop, NSSize, NSString, NSURL,
+        NSBundle, NSDate, NSDefaultRunLoopMode, NSError, NSPoint, NSRect, NSRunLoop, NSSize,
+        NSString, NSURL,
     };
-    use objc2_web_kit::{WKNavigation, WKNavigationDelegate, WKWebView, WKWebViewConfiguration};
 
     use super::{MARGIN_PT, TIMEOUT};
 
@@ -232,36 +232,34 @@ mod macos {
             ) {
                 self.ivars().borrow_mut().printed = Some(success.as_bool());
             }
-        }
 
-        unsafe impl NSObjectProtocol for NavigationDelegate {}
-
-        unsafe impl WKNavigationDelegate for NavigationDelegate {
             #[unsafe(method(webView:didFinishNavigation:))]
-            fn did_finish(&self, _: &WKWebView, _: Option<&WKNavigation>) {
+            fn did_finish(&self, _: &AnyObject, _: Option<&AnyObject>) {
                 self.finish(Ok(()));
             }
 
             #[unsafe(method(webView:didFailNavigation:withError:))]
-            fn did_fail(&self, _: &WKWebView, _: Option<&WKNavigation>, error: &NSError) {
+            fn did_fail(&self, _: &AnyObject, _: Option<&AnyObject>, error: &NSError) {
                 self.finish(Err(error.localizedDescription().to_string()));
             }
 
             #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
             fn did_fail_provisional(
                 &self,
-                _: &WKWebView,
-                _: Option<&WKNavigation>,
+                _: &AnyObject,
+                _: Option<&AnyObject>,
                 error: &NSError,
             ) {
                 self.finish(Err(error.localizedDescription().to_string()));
             }
 
             #[unsafe(method(webViewWebContentProcessDidTerminate:))]
-            fn content_process_terminated(&self, _: &WKWebView) {
+            fn content_process_terminated(&self, _: &AnyObject) {
                 self.finish(Err("WebKit stopped while laying out the document".into()));
             }
         }
+
+        unsafe impl NSObjectProtocol for NavigationDelegate {}
     );
 
     impl NavigationDelegate {
@@ -283,10 +281,26 @@ mod macos {
         }
     }
 
+    /// Load WebKit only in the PDF worker so normal app launches do not link or
+    /// initialize WebKit and JavaScriptCore at startup.
+    fn load_webkit() -> Result<(&'static AnyClass, &'static AnyClass)> {
+        let path = NSString::from_str("/System/Library/Frameworks/WebKit.framework");
+        let bundle = NSBundle::bundleWithPath(&path).context("WebKit framework not found")?;
+        // SAFETY: system framework path; loading registers WKWebView classes.
+        if !unsafe { bundle.load() } {
+            bail!("couldn’t load WebKit");
+        }
+        let config_class =
+            AnyClass::get(c"WKWebViewConfiguration").context("WKWebViewConfiguration not found")?;
+        let web_view_class = AnyClass::get(c"WKWebView").context("WKWebView not found")?;
+        Ok((config_class, web_view_class))
+    }
+
     pub(super) fn print_html_to_pdf(html: &[u8], paper: (f64, f64), output: &Path) -> Result<()> {
         let mtm =
             MainThreadMarker::new().context("the PDF exporter must run on the main thread")?;
         let html = std::str::from_utf8(html).context("the document isn’t valid UTF-8")?;
+        let (config_class, web_view_class) = load_webkit()?;
         // A background process: no Dock icon or menu bar, and the light
         // appearance whatever the system uses.
         let app = NSApplication::sharedApplication(mtm);
@@ -298,21 +312,29 @@ mod macos {
         let margin = MARGIN_PT as f64;
         let page = NSSize::new(paper.0 - 2. * margin, paper.1 - 2. * margin);
         let frame = NSRect::new(NSPoint::new(0., 0.), page);
-        let configuration = unsafe { WKWebViewConfiguration::new(mtm) };
-        let preferences = unsafe { configuration.preferences() };
+        // SAFETY: `WKWebViewConfiguration` and `WKWebView` are loaded from
+        // system WebKit and invoked on the main thread per their Objective-C
+        // signatures.
+        let configuration: Retained<AnyObject> = unsafe { msg_send![config_class, new] };
+        let preferences: Retained<AnyObject> = unsafe { msg_send![&configuration, preferences] };
         // Code blocks and table headers keep their shading. The setting is
         // new in macOS 13.3; the stylesheet asks for the same on older ones.
-        if preferences.respondsToSelector(sel!(setShouldPrintBackgrounds:)) {
-            unsafe { preferences.setShouldPrintBackgrounds(true) };
+        let responds: Bool = unsafe {
+            msg_send![&preferences, respondsToSelector: sel!(setShouldPrintBackgrounds:)]
+        };
+        if responds.as_bool() {
+            unsafe {
+                let _: () = msg_send![&preferences, setShouldPrintBackgrounds: Bool::YES];
+            }
         }
-        let web_view = unsafe {
-            WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), frame, &configuration)
+        let web_view: Retained<NSView> = unsafe {
+            let alloc: Allocated<NSView> = msg_send![web_view_class, alloc];
+            msg_send![alloc, initWithFrame: frame, configuration: &*configuration]
         };
         let delegate = NavigationDelegate::new(mtm);
         unsafe {
-            web_view
-                .setNavigationDelegate(Some(objc2::runtime::ProtocolObject::from_ref(&*delegate)))
-        };
+            let _: () = msg_send![&web_view, setNavigationDelegate: Some(&*delegate)];
+        }
         // The print operation runs against a window. It is never shown.
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
@@ -326,7 +348,12 @@ mod macos {
         unsafe { window.setReleasedWhenClosed(false) };
         window.setContentView(Some(&web_view));
 
-        unsafe { web_view.loadHTMLString_baseURL(&NSString::from_str(html), None) };
+        let html_str = NSString::from_str(html);
+        let base_url: Option<&NSURL> = None;
+        unsafe {
+            let _: *mut AnyObject =
+                msg_send![&web_view, loadHTMLString: &*html_str, baseURL: base_url];
+        }
         let deadline = Instant::now() + TIMEOUT;
         run_until(deadline, || delegate.loaded())
             .context("loading the document took too long")?
@@ -346,7 +373,8 @@ mod macos {
         let url = NSURL::fileURLWithPath(&NSString::from_str(&output.to_string_lossy()));
         unsafe { info.dictionary().insert(NSPrintJobSavingURL, &*url) };
 
-        let operation = unsafe { web_view.printOperationWithPrintInfo(&info) };
+        let operation: Retained<NSPrintOperation> =
+            unsafe { msg_send![&web_view, printOperationWithPrintInfo: &*info] };
         operation.setShowsPrintPanel(false);
         operation.setShowsProgressPanel(false);
         // WebKit lays out print pages asynchronously; the synchronous

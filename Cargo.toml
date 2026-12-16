@@ -61,13 +61,36 @@ debug = "limited"
 opt-level = 3
 
 [profile.release]
-# Fat LTO, aborting on panic and stripping symbols take the arm64 binary from
-# 30.1 to 16.2 MB. Aborting changes no behavior: GPUI runs every callback and
-# task through extern "C" functions, so a panic already ends the process.
+# Optimize for binary size (`z`) with fat LTO, aborting on panic and stripped
+# symbols; hot parsing, linting and layout crates stay at opt-level 3 below.
+# Aborting changes no behavior: GPUI runs every callback and task through
+# extern "C" functions, so a panic already ends the process.
+opt-level = "z"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Keep latency-critical Markdown parsing, linting, layout and tree-sitter
+# runtime at full speed while cold UI, export, decoder and grammar crates
+# optimize for size.
+[profile.release.package.markdown]
+opt-level = 3
+
+[profile.release.package.markdown_preview]
+opt-level = 3
+
+[profile.release.package.lint]
+opt-level = 3
+
+[profile.release.package.pulldown-cmark]
+opt-level = 3
+
+[profile.release.package.taffy]
+opt-level = 3
+
+[profile.release.package.tree-sitter]
+opt-level = 3
 
 # block 0.1.6, the last release, declares a static of an empty enum, which a
 # future Rust will reject (rust#74840). GPUI pulls it in through cocoa and
@@ -86,7 +109,16 @@ strip = true
 # `set_relative_line_number` and `set_caret_hidden` (for the Vim block
 # caret) added, its tests and benches left out. A
 # GPUI Kit upgrade needs this patch moved to the new gpui-base version.
+# gpui-kit turns on `runtime_shaders`, which compiles 65 KB of Metal source at
+# launch instead of loading a precompiled metallib, gpui-pre-macos enables
+# unused image decoders (exr, dds, ff, hdr, qoi, tga) that add ~800 KB, and
+# AppleTextSystem::all_font_names materializes every font descriptor (~75 ms
+# during theme init). patches/gpui-pre-macos keeps `runtime_shaders` a no-op so
+# Metal shaders compile at build time, trims `image` to the formats Neon
+# supports, and queries family names via CTFontManagerCopyAvailableFontFamilyNames
+# (~13 ms). A GPUI Kit upgrade needs this patch moved to the new gpui-pre-macos.
 [patch.crates-io]
 block = { path = "patches/block" }
 gpui-base = { path = "patches/gpui-base" }
+gpui-pre-macos = { path = "patches/gpui-pre-macos" }
 taffy = { path = "patches/taffy" }

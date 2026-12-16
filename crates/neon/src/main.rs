@@ -67,8 +67,6 @@ fn main() {
         workspace::init(cx);
         workspace::load_settings(cx);
         let can_update = updater::init(cx);
-        // Bindings are registered above, so the menus show their shortcuts.
-        set_menus(can_update, cx);
         cx.set_global(OpenWorkspaces::default());
         cx.on_action(|_: &Quit, cx| cx.quit());
         // Deferred: the action arrives while its window is still handling
@@ -79,6 +77,7 @@ fn main() {
         });
         #[cfg(feature = "memory-bench")]
         if let Some(bench) = workspace::MemoryBench::from_env() {
+            set_menus(can_update, cx);
             open_window_with_focus(Vec::new(), WindowKind::Normal, false, cx);
             let (window, workspace) = cx.global::<OpenWorkspaces>().0.last().cloned().unwrap();
             window
@@ -91,6 +90,7 @@ fn main() {
 
         #[cfg(feature = "diagnostics")]
         if let Some(bench) = LatencyBench::from_env() {
+            set_menus(can_update, cx);
             start_latency_bench(bench, cx);
             return;
         }
@@ -98,7 +98,6 @@ fn main() {
         // After the benchmarks, as the session: a benchmark's folders are
         // not the user's.
         workspace::load_recent_folders(cx);
-        set_menus(can_update, cx);
         workspace::observe_recent_folders(cx, move |cx| set_menus(can_update, cx)).detach();
         // A file opened from Finder arrives before launch finishes; it takes
         // the place of the last session, which would otherwise open beside it.
@@ -111,6 +110,26 @@ fn main() {
             open_window(paths, WindowKind::Normal, cx);
         } else {
             open_paths(requested, cx);
+        }
+        // Build the native menu bar after the first frame paints so NSMenu
+        // construction does not delay the launch window.
+        let deferred_menus = cx
+            .global::<OpenWorkspaces>()
+            .0
+            .last()
+            .map(|(window, _)| *window)
+            .and_then(|window| {
+                window
+                    .update(cx, |_, window, _| {
+                        window.on_next_frame(move |_, cx| {
+                            cx.defer(move |cx| set_menus(can_update, cx));
+                        });
+                    })
+                    .ok()
+            })
+            .is_some();
+        if !deferred_menus {
+            set_menus(can_update, cx);
         }
 
         cx.spawn(async move |cx| {

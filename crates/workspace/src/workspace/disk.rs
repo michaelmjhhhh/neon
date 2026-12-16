@@ -58,13 +58,13 @@ struct Diff {
 }
 
 impl Workspace {
-    /// Start following the open files. Call once, as the window opens.
+    /// Start following the open files lazily once a tab holds a file on disk.
     /// Without a watcher, the files are still checked each time the window
     /// becomes active.
-    pub(super) fn watch_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn ensure_file_watcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The test scheduler fails a test woken from the watcher's thread;
         // tests check files through the window's activation instead.
-        if cx.is_test() {
+        if cx.is_test() || self.file_watcher.is_some() {
             return;
         }
         let (sender, mut events) = mpsc::unbounded::<()>();
@@ -91,20 +91,22 @@ impl Workspace {
                 }
             }
         }));
-        self.watch_open_files();
     }
 
     /// Watch exactly the folders that hold an open file. Call after a tab
     /// opens, closes or moves to another file.
-    pub(super) fn watch_open_files(&mut self) {
-        let Some(file_watcher) = &mut self.file_watcher else {
-            return;
-        };
+    pub(super) fn watch_open_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let folders: HashSet<PathBuf> = self
             .tabs
             .iter()
             .filter_map(|tab| Some(tab.document.path()?.parent()?.to_path_buf()))
             .collect();
+        if !folders.is_empty() {
+            self.ensure_file_watcher(window, cx);
+        }
+        let Some(file_watcher) = &mut self.file_watcher else {
+            return;
+        };
         for folder in file_watcher.folders.difference(&folders) {
             file_watcher.watcher.unwatch(folder).ok();
         }

@@ -36,6 +36,11 @@ Groups, in this order:
 - Keep all sidebar view buttons in one compact row, label the folder note count and status bar scroll progress, and mute sidebar file-type icon colors to stay within the graphite palette.
 - Deepen the light theme accent for accessible primary button contrast, align slash-menu and Settings navigation highlights with the theme palette, separate inactive tabs with hairlines while hiding `.md` extensions to match the sidebar, and group related Editor settings rows inside shared cards.
 
+### Performance
+
+- Speed up app launch by about 28% (around 163 ms to first window on Apple Silicon, down from 230 ms) by precompiling Metal shaders at build time, enumerating font families directly through CoreText, loading WebKit only in the PDF export worker, and deferring Sparkle, menus, syntax highlighters, shortcuts, and file watchers off the startup path.
+- Shrink the release binary by about 27% (20.1 MiB vs 27.5 MiB on arm64) by optimizing cold UI and dependency crates for size while keeping parsing, linting, and layout at full speed, removing unused image decoders (EXR, DDS, HDR, QOI, TGA, Farbfeld), and stripping build-time headers from Sparkle.framework.
+
 ## [0.26.0] - 2026-12-16
 
 ### Added

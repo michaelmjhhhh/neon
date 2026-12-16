@@ -439,7 +439,7 @@ impl Workspace {
         });
         self.unpair(removed);
         self.tabs.remove(ix);
-        self.watch_open_files();
+        self.watch_open_files(window, cx);
         if let Some(ix) = partner
             .filter(|_| was_active)
             .and_then(|id| self.tabs.iter().position(|tab| tab.id == id))
