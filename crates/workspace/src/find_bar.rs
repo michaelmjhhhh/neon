@@ -326,6 +326,7 @@ impl Render for FindBar {
                             .ghost()
                             .icon(IconName::CaseSensitive)
                             .selected(self.match_case)
+                            .toggled(self.match_case)
                             .accessibility_label("Match case")
                             .tooltip("Match case")
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -370,7 +371,8 @@ impl Render for FindBar {
                             .xsmall()
                             .ghost()
                             .icon(IconName::Close)
-                            .accessibility_label("Close")
+                            .accessibility_label("Close find")
+                            .tooltip_with_action("Close find", &Escape, Some(INPUT_KEY_CONTEXT))
                             .on_click(cx.listener(|this, _, window, cx| this.hide(window, cx))),
                     ),
             );

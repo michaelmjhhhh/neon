@@ -672,7 +672,8 @@ impl Workspace {
     /// Settings while they cover the window.
     pub fn focus_content(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
-            self.settings.read(cx).focus_handle(cx).focus(window, cx);
+            self.settings
+                .update(cx, |settings, cx| settings.focus_current(window, cx));
         } else if self.shows_editor_now() {
             self.tab()
                 .editor
@@ -1821,16 +1822,25 @@ impl Workspace {
                             // The field's 3 px focus ring is drawn outside its
                             // border, and the dialog body clips at its top edge.
                             .pt_1()
-                            .child(Input::new(&input))
+                            .child(Input::new(&input).aria_label("Folder name"))
                             .child(
                                 div()
+                                    .id("folder-destination")
                                     .min_w_0()
-                                    // A long path may shorten; an error may not.
-                                    .when(error.is_none(), |this| this.truncate())
+                                    .truncate()
                                     .text_xs()
-                                    .text_color(if error.is_some() { danger } else { muted })
-                                    .child(error.unwrap_or_else(|| location.clone())),
-                            ),
+                                    .text_color(muted)
+                                    .tooltip({
+                                        let location = location.clone();
+                                        move |window, cx| {
+                                            Tooltip::new(location.clone()).build(window, cx)
+                                        }
+                                    })
+                                    .child(location.clone()),
+                            )
+                            .when_some(error, |this, error| {
+                                this.child(div().text_xs().text_color(danger).child(error))
+                            }),
                     )
                     .footer(
                         DialogFooter::new()

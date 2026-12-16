@@ -67,7 +67,7 @@ pub(crate) fn render(
                     .whitespace_nowrap()
                     .map(|row| {
                         if ix == selected {
-                            row.bg(theme.accent).text_color(theme.accent_foreground)
+                            row.bg(theme.list_active).text_color(theme.foreground)
                         } else {
                             row.hover(|row| row.bg(theme.list_hover))
                         }
@@ -98,7 +98,7 @@ pub(crate) fn render(
                             .overflow_hidden()
                             .text_ellipsis()
                             .text_color(if ix == selected {
-                                theme.accent_foreground.opacity(0.75)
+                                theme.foreground.opacity(0.75)
                             } else {
                                 theme.muted_foreground
                             })

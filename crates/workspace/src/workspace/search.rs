@@ -23,14 +23,14 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, Focusable as _, FontWeight,
-    HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, ScrollStrategy,
-    SharedString, Styled as _, StyledText, Subscription, Task, UniformListScrollHandle, Window,
-    div, prelude::FluentBuilder as _, uniform_list,
+    AnyElement, AppContext as _, Context, Entity, Focusable as _, FontWeight, HighlightStyle,
+    InteractiveElement as _, IntoElement, ParentElement as _, ScrollStrategy, SharedString,
+    Styled as _, StyledText, Subscription, Task, UniformListScrollHandle, Window, div,
+    prelude::FluentBuilder as _, uniform_list,
 };
 
 use super::{
-    NewTab, OpenFolder, SidebarView, Workspace, ZenView, file_name, format_count, icon_slot,
+    NewTab, OpenFolder, SidebarView, Workspace, ZenView, disclosure_slot, file_name, format_count,
     sentence, sidebar_empty_state, split_extension,
 };
 use crate::KEY_CONTEXT;
@@ -657,6 +657,7 @@ impl Workspace {
                 .ghost()
                 .icon(icon)
                 .selected(on)
+                .toggled(on)
                 .accessibility_label(label)
                 .tooltip(label)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -731,7 +732,7 @@ impl Workspace {
             if searching {
                 "Searching…".into()
             } else {
-                format!("No results for “{text}”.").into()
+                "No matches in this folder.".into()
             }
         } else {
             let results = match search.match_count {
@@ -745,7 +746,6 @@ impl Workspace {
             };
             format!("{results} in {files}").into()
         };
-        let theme = cx.theme();
         let tnum = super::tabular_nums();
         // Where the picked match is among them all, as Find counts.
         let position = search.selected_index().map(|(file_ix, match_ix)| {
@@ -778,7 +778,8 @@ impl Workspace {
             .flex_none()
             .items_center()
             .gap_1()
-            .h_7()
+            .min_h_7()
+            .py_1()
             .mx_2()
             .pl_1()
             .text_xs()
@@ -910,7 +911,7 @@ fn render_row(
                 .child(
                     content()
                         .child(
-                            icon_slot().text_color(muted).child(
+                            disclosure_slot().text_color(muted).child(
                                 Icon::new(if expanded {
                                     IconName::ChevronDown
                                 } else {
@@ -1004,7 +1005,7 @@ fn render_row(
             .child(
                 content()
                     // The line starts under the file's name.
-                    .child(icon_slot())
+                    .child(disclosure_slot())
                     .child(div().flex_1().min_w_0().truncate().child(preview)),
             )
         }
