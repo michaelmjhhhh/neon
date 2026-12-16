@@ -29,8 +29,13 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Added
+
+- Copy a code block from the Markdown preview with one click.
+
 ### Changed
 
+- Refine heading spacing, line height, list indentation and code blocks in the preview, and scale the reading column with your preview font.
 - Distinguish notes, folders, images, PDFs and media by their icons in the sidebar.
 - Make sidebar navigation, file names, tabs and status bars more compact while keeping document text at your chosen size.
 - Keep tabs, the sidebar toggle and view controls in one title bar that stays put when you edit or save.
