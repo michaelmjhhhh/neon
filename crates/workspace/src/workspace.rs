@@ -34,7 +34,7 @@ use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::tree::{Tree, TreeEntry, TreeEvent, TreeState};
 use gpui_kit::component::{ActiveTheme as _, TitleBar, WindowExt as _};
-use gpui_kit::component::{Disableable as _, Icon, IconName, Selectable as _, Sizable as _};
+use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle,
     Focusable, FontFeatures, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
@@ -163,14 +163,9 @@ pub(crate) const SHEET_HEADER_REMS: f32 = 2.5;
 const SPLIT_PANE_MIN_REMS: f32 = 20.;
 /// The sidebar's default width, in rems.
 pub(crate) const SIDEBAR_WIDTH_REMS: f32 = 15.;
-/// The sidebar's narrowest and widest, in rems. It is wider than the
-/// narrowest when its top row needs more; see
-/// [`Workspace::sidebar_min_width`].
+/// Five 24-point buttons, gaps and insets fit within the minimum.
 const SIDEBAR_MIN_WIDTH_REMS: f32 = 12.;
 const SIDEBAR_MAX_WIDTH_REMS: f32 = 22.;
-/// The space between the sidebar's top-row controls and what is beside
-/// them: the window controls on one side, the sheet on the other.
-const SIDEBAR_CONTROLS_INSET_REMS: f32 = 0.5;
 /// How the sidebar slides open and closed: critically damped, so the sheet
 /// never pushes past its resting edge, and settled within about half a
 /// pixel of the sidebar.
@@ -322,8 +317,6 @@ pub struct Workspace {
     search: Search,
     /// The active document's headings; see [`outline`].
     outline: Entity<OutlineView>,
-    /// The width the sidebar's view switch last laid out at.
-    sidebar_controls_width: Rc<Cell<Pixels>>,
     /// A heading a link to another note named, shown once the note is read.
     pending_heading: Option<String>,
     /// The sidebar and sheet widths, and the split between editor and
@@ -586,7 +579,6 @@ impl Workspace {
             history,
             search,
             outline,
-            sidebar_controls_width: Rc::default(),
             pending_heading: None,
             panes: cx.new(|_| ResizableState::default()),
             split: cx.new(|_| ResizableState::default()),
@@ -2535,12 +2527,13 @@ impl Workspace {
         let can_open_folder = !reading && !self.is_busy();
         let can_paste = self.copied_entry.is_some();
 
-        let controls_row = div().flex().flex_none().items_center().h_10().px_2().child(
-            div()
-                .relative()
-                .child(switch)
-                .child(self.measure_sidebar_controls(cx)),
-        );
+        let controls_row = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h_10()
+            .px_2()
+            .child(switch);
         if let Some(view) = git_view {
             return div()
                 .flex()
@@ -2574,7 +2567,7 @@ impl Workspace {
                         .items_center()
                         .gap_1p5()
                         .min_w_0()
-                        .text_sm()
+                        .text_size(crate::chrome::label_size())
                         .child(
                             // The folder's name opens the others, as the
                             // vault name does in Obsidian. Not a Button: a
@@ -2955,7 +2948,7 @@ impl Workspace {
                             .pl(rem * 0.25)
                             .pr_2()
                             .rounded(row_radius)
-                            .text_sm()
+                            .text_size(crate::chrome::label_size())
                             .accessibility_label(item.label.clone())
                             .child(
                                 div()
@@ -3403,7 +3396,7 @@ impl Workspace {
                             .gap_1()
                             .children(LayoutMode::ALL.map(|mode| {
                                 let current = !self.showing_diff() && mode == self.layout;
-                                header_icon_button(
+                                crate::chrome::icon_button(
                                     mode.id(),
                                     mode.icon(),
                                     mode.label(),
@@ -3421,7 +3414,7 @@ impl Workspace {
                             .child(div().w_px().h_4().mx_1().bg(theme.border))
                             .child(zen_mode::enter_zen_button(cx))
                             .child(
-                                header_icon_button(
+                                crate::chrome::icon_button(
                                     "settings",
                                     IconName::Settings,
                                     "Settings…",
@@ -3439,44 +3432,11 @@ impl Workspace {
             )
     }
 
-    /// Records the width of the sidebar's switch as they lay
-    /// out, so the sidebar never gets narrower than they need; see
-    /// [`Self::sidebar_min_width`]. A change redraws the panes with the new
-    /// minimum.
-    fn measure_sidebar_controls(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let measured = self.sidebar_controls_width.clone();
-        let workspace = cx.weak_entity();
-        gpui_kit::canvas(
-            move |bounds, _, cx| {
-                if measured.replace(bounds.size.width) != bounds.size.width {
-                    // Not while laying out: the panes take it next frame.
-                    cx.defer(move |cx| {
-                        workspace.update(cx, |_, cx| cx.notify()).ok();
-                    });
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0()
-    }
-
-    /// The narrowest the sidebar gets: its usual minimum, or wider when its
-    /// view switch needs more room, as
-    /// with every view of a folder in a Git repository.
-    fn sidebar_min_width(&self, window: &Window) -> Pixels {
-        let rem = window.rem_size();
-        let controls = rem * SIDEBAR_CONTROLS_INSET_REMS
-            + self.sidebar_controls_width.get()
-            + rem * SIDEBAR_CONTROLS_INSET_REMS;
-        controls.max(rem * SIDEBAR_MIN_WIDTH_REMS)
-    }
-
     /// The sidebar's width when open: the one it was left at, within its
     /// bounds.
     fn sidebar_width(&self, window: &Window, cx: &App) -> Pixels {
         let rem = window.rem_size();
-        let min = self.sidebar_min_width(window);
+        let min = window.rem_size() * SIDEBAR_MIN_WIDTH_REMS;
         let max = (rem * SIDEBAR_MAX_WIDTH_REMS).max(min);
         // The group fits its panels to its width as it lays out, so a window
         // resized while the sidebar was hidden scales the width it returns
@@ -3512,7 +3472,7 @@ impl Workspace {
                 resizable_panel()
                     .size(window.rem_size() * SIDEBAR_WIDTH_REMS)
                     .size_range({
-                        let min = self.sidebar_min_width(window);
+                        let min = window.rem_size() * SIDEBAR_MIN_WIDTH_REMS;
                         min..(window.rem_size() * SIDEBAR_MAX_WIDTH_REMS).max(min)
                     })
                     .child(
@@ -3882,7 +3842,8 @@ impl Workspace {
         StatusBar::new()
             .bg(gpui_kit::transparent_black())
             .border_color(theme.border)
-            .h_7()
+            .h_6()
+            .text_size(crate::chrome::status_size())
             .py_0()
             .px_4()
             .gap_4()
@@ -4179,28 +4140,6 @@ fn fullscreen_corners() -> [gpui_kit::Div; 4] {
     ]
 }
 
-/// One of the sheet header's icon buttons: quiet, in the muted color unless
-/// `current` marks it as the layout in use.
-fn header_icon_button(
-    id: &'static str,
-    icon: impl Into<Icon>,
-    label: &'static str,
-    action: &dyn gpui_kit::Action,
-    current: bool,
-    cx: &Context<Workspace>,
-) -> Button {
-    Button::new(id)
-        .small()
-        .ghost()
-        .icon(icon)
-        .selected(current)
-        .when(!current, |this| {
-            this.text_color(cx.theme().muted_foreground)
-        })
-        .accessibility_label(label)
-        .tooltip_with_action(label, action, Some(KEY_CONTEXT))
-}
-
 /// The title bar keeps the toggle in the same position in both states.
 fn sidebar_toggle(sidebar_visible: bool, cx: &Context<Workspace>) -> Button {
     let (id, icon, label) = if sidebar_visible {
@@ -4208,15 +4147,9 @@ fn sidebar_toggle(sidebar_visible: bool, cx: &Context<Workspace>) -> Button {
     } else {
         ("show-sidebar", IconName::PanelLeftOpen, "Show sidebar")
     };
-    Button::new(id)
-        .small()
-        .ghost()
-        .icon(icon)
-        .accessibility_label(label)
-        .tooltip_with_action(label, &ToggleSidebar, Some(KEY_CONTEXT))
-        .on_click(
-            cx.listener(|this, _, window, cx| this.toggle_sidebar(&ToggleSidebar, window, cx)),
-        )
+    crate::chrome::icon_button(id, icon, label, &ToggleSidebar, false, cx).on_click(
+        cx.listener(|this, _, window, cx| this.toggle_sidebar(&ToggleSidebar, window, cx)),
+    )
 }
 
 /// Scroll `editor` by a wheel turned over the margins beside it.

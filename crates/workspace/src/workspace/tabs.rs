@@ -635,7 +635,7 @@ impl Workspace {
                 .pl_2p5()
                 .pr_0p5()
                 .rounded(theme.radius)
-                .text_sm()
+                .text_size(crate::chrome::label_size())
                 .text_color(theme.muted_foreground)
                 .map(|this| {
                     if is_active {

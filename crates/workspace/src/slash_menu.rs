@@ -45,6 +45,7 @@ pub(crate) fn render(
         let theme = cx.theme();
         let list = div()
             .popover_style(cx)
+            .rounded(theme.radius_lg)
             .occlude()
             .min_w(size * LIST_WIDTH.0)
             .max_w(size * LIST_WIDTH.1)
@@ -62,7 +63,7 @@ pub(crate) fn render(
                     .gap(size * 0.5)
                     .px(size * 0.5)
                     .py(size * 0.25)
-                    .rounded(theme.radius / 2.)
+                    .rounded(theme.radius)
                     .whitespace_nowrap()
                     .map(|row| {
                         if ix == selected {
@@ -109,6 +110,7 @@ pub(crate) fn render(
         let code_size = size * 0.9;
         let preview = div()
             .popover_style(cx)
+            .rounded(theme.radius_lg)
             .occlude()
             .min_w(size * PREVIEW_WIDTH.0)
             .max_w(size * PREVIEW_WIDTH.1)

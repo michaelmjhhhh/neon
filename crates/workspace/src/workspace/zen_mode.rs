@@ -584,7 +584,7 @@ impl Workspace {
 /// The header's Zen control: a small icon button like the layouts beside it,
 /// in their unselected color.
 pub(super) fn enter_zen_button(cx: &Context<Workspace>) -> Button {
-    super::header_icon_button(
+    crate::chrome::icon_button(
         "enter-zen",
         AssetIcon::ScanText,
         "Enter Zen Mode",

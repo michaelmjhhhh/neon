@@ -365,7 +365,7 @@ impl Workspace {
                                                 .gap_2()
                                                 .h(rem * 1.25)
                                                 .min_w_0()
-                                                .text_sm()
+                                                .text_size(crate::chrome::label_size())
                                                 .child(
                                                     div()
                                                         .flex_1()
@@ -450,7 +450,7 @@ impl Workspace {
                     .min_w_0()
                     .pr_4()
                     .truncate()
-                    .text_sm()
+                    .text_size(crate::chrome::label_size())
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(commit.map_or_else(String::new, |c| c.subject().to_string())),
             )
@@ -523,7 +523,7 @@ impl Workspace {
             .size_full()
             .child(
                 div()
-                    .text_sm()
+                    .text_size(crate::chrome::label_size())
                     .text_color(cx.theme().muted_foreground)
                     .child(error.clone()),
             )
@@ -583,7 +583,8 @@ impl Workspace {
         StatusBar::new()
             .bg(gpui_kit::transparent_black())
             .border_color(theme.border)
-            .h_7()
+            .h_6()
+            .text_size(crate::chrome::status_size())
             .py_0()
             .px_4()
             .left(

@@ -27,7 +27,7 @@ use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::tab::{Tab, TabBar};
+
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _,
@@ -795,7 +795,7 @@ impl Workspace {
 
     /// The switch between the sidebar's views. Changes and History join
     /// Files, Outline and Search for a folder in a Git repository.
-    pub(super) fn render_sidebar_switch(&self, cx: &mut Context<Self>) -> TabBar {
+    pub(super) fn render_sidebar_switch(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let mut views = vec![
             SidebarView::Files,
             SidebarView::Outline,
@@ -804,10 +804,6 @@ impl Workspace {
         if self.has_repository() {
             views.extend([SidebarView::Changes, SidebarView::History]);
         }
-        let selected = views
-            .iter()
-            .position(|view| *view == self.sidebar_view)
-            .unwrap_or_default();
         let tab = |view: SidebarView| {
             let (icon, label, action): (Icon, &'static str, &'static dyn gpui_kit::Action) =
                 match view {
@@ -819,25 +815,14 @@ impl Workspace {
                     SidebarView::Changes => (AssetIcon::GitCompare.into(), "Changes", &ShowChanges),
                     SidebarView::History => (AssetIcon::GitGraph.into(), "History", &ShowHistory),
                 };
-            Tab::new()
-                .icon(icon)
-                .aria_label(label)
-                .tooltip(move |window, cx| {
-                    Tooltip::new(label)
-                        .action(action, Some(KEY_CONTEXT))
-                        .build(window, cx)
-                })
+            let selected = view == self.sidebar_view;
+            crate::chrome::icon_button(label, icon, label, action, selected, cx)
+                .toggled(selected)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_sidebar_view(view, window, cx);
+                }))
         };
-        TabBar::new("sidebar-view")
-            .segmented()
-            .small()
-            .children(views.iter().map(|view| tab(*view)))
-            .selected_index(selected)
-            .on_click(cx.listener(move |this, ix: &usize, window, cx| {
-                if let Some(view) = views.get(*ix) {
-                    this.set_sidebar_view(*view, window, cx);
-                }
-            }))
+        div().flex().gap_1().children(views.into_iter().map(tab))
     }
 
     /// The branch, how far it is from its upstream, and pushing, where the
@@ -882,7 +867,7 @@ impl Workspace {
                         .items_center()
                         .gap_1p5()
                         .min_w_0()
-                        .text_sm()
+                        .text_size(crate::chrome::label_size())
                         .child(Icon::new(AssetIcon::GitBranch).xsmall().text_color(muted))
                         .child(
                             div()
@@ -1198,7 +1183,7 @@ impl Workspace {
                     .items_center()
                     .gap_2()
                     .min_w_0()
-                    .text_sm()
+                    .text_size(crate::chrome::label_size())
                     .child(
                         div()
                             .flex()
@@ -1400,7 +1385,8 @@ impl Workspace {
         StatusBar::new()
             .bg(gpui_kit::transparent_black())
             .border_color(theme.border)
-            .h_7()
+            .h_6()
+            .text_size(crate::chrome::status_size())
             .py_0()
             .px_4()
             .left(div().child(note))
@@ -1543,7 +1529,7 @@ fn render_row(
             // The ring's center lines up with the ⋯ button above it.
             .pr(rem * 0.125)
             .rounded(theme.radius)
-            .text_sm()
+            .text_size(crate::chrome::label_size())
     };
     let content = || div().flex().items_center().gap_1().w_full().min_w_0();
     let element = match row {

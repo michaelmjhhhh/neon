@@ -1,0 +1,33 @@
+//! Shared sizing for window controls and navigation.
+use crate::{KEY_CONTEXT, workspace::Workspace};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _};
+use gpui_kit::{Context, Rems, Styled as _, prelude::FluentBuilder as _, rems};
+
+pub(crate) fn label_size() -> Rems {
+    rems(13. / 16.)
+}
+pub(crate) fn status_size() -> Rems {
+    rems(11. / 16.)
+}
+
+pub(crate) fn icon_button(
+    id: &'static str,
+    icon: impl Into<Icon>,
+    label: &'static str,
+    action: &dyn gpui_kit::Action,
+    current: bool,
+    cx: &Context<Workspace>,
+) -> Button {
+    Button::new(id)
+        .small()
+        .ghost()
+        .size_6()
+        .icon(icon.into().small())
+        .selected(current)
+        .when(!current, |this| {
+            this.text_color(cx.theme().muted_foreground)
+        })
+        .accessibility_label(label)
+        .tooltip_with_action(label, action, Some(KEY_CONTEXT))
+}

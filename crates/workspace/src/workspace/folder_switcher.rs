@@ -358,7 +358,7 @@ impl Switcher {
                             .items_center()
                             .gap_1()
                             .py_6()
-                            .text_sm()
+                            .text_size(crate::chrome::label_size())
                             .child(if has_folders {
                                 "No matching folders"
                             } else {
@@ -458,7 +458,7 @@ impl Workspace {
                 .pl(rem * 0.5)
                 .pr(rem * 0.5)
                 .rounded(radius)
-                .text_sm()
+                .text_size(crate::chrome::label_size())
                 .disabled(!enabled)
                 .accessibility_label(label.to_string())
                 .child(

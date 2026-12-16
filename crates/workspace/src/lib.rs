@@ -1,6 +1,7 @@
 //! The document window: a Markdown editor beside its live preview.
 
 mod change_tree;
+mod chrome;
 mod commit_graph;
 mod default_app;
 mod document_file;
