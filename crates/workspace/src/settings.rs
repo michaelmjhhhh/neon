@@ -150,7 +150,8 @@ impl SettingsView {
             markdown_handler: None,
             asking_default_app: false,
             shortcut_query,
-            shortcuts: shortcuts::all(cx),
+            // Built on first open so launching a window does not walk every keybinding.
+            shortcuts: Vec::new(),
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -167,6 +168,9 @@ impl SettingsView {
     pub(crate) fn set_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Another window may have changed the saved settings since this opened.
         if open {
+            if self.shortcuts.is_empty() {
+                self.shortcuts = shortcuts::all(cx);
+            }
             let saved = settings_file::saved(cx);
             self.line_numbers = saved.line_numbers;
             self.relative_line_numbers = saved.relative_line_numbers;
@@ -1149,6 +1153,9 @@ impl Focusable for SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.shortcuts.is_empty() {
+            self.shortcuts = shortcuts::all(cx);
+        }
         div()
             .id("settings")
             .key_context(SETTINGS_KEY_CONTEXT)

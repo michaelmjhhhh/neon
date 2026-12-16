@@ -552,7 +552,7 @@ impl Workspace {
             }),
         ];
 
-        let mut workspace = Self {
+        let workspace = Self {
             tabs: vec![tab],
             active_tab: 0,
             splits: Vec::new(),
@@ -619,7 +619,6 @@ impl Workspace {
         // A window that opens without its preview leaves it idle.
         workspace.sync_previews(cx);
         workspace.install_close_guard(window, cx);
-        workspace.watch_files(window, cx);
         workspace.update_window_title(window);
         // Focus can only land on an element that has been rendered.
         cx.on_next_frame(window, |this, window, cx| this.focus_content(window, cx));
@@ -814,7 +813,7 @@ impl Workspace {
         tab.external_edit = None;
         tab.revealed_cursor = None;
         tab.text_version += 1;
-        self.watch_open_files();
+        self.watch_open_files(window, cx);
         self.lint_visible_tabs(cx);
         self.remember_session(cx);
         self.sync_tree_selection(cx);
@@ -1372,7 +1371,7 @@ impl Workspace {
                         {
                             this.remove_tab(ix, window, cx);
                         }
-                        this.watch_open_files();
+                        this.watch_open_files(window, cx);
                         this.remember_session(cx);
                         this.update_window_title(window);
                         this.refresh_folder(&RefreshFolder, window, cx);
@@ -2145,7 +2144,7 @@ impl Workspace {
         if let Some(path) = self.copied_entry.as_deref().and_then(moved) {
             self.copied_entry = Some(path);
         }
-        self.watch_open_files();
+        self.watch_open_files(window, cx);
         self.remember_session(cx);
         self.update_window_title(window);
         if let Some(folder) = self.folder.clone() {

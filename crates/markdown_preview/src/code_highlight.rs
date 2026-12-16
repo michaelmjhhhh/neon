@@ -72,7 +72,7 @@ const SHORT_NAMES: &[&str] = &["sh", "js", "ts", "py", "rs", "yml", "jsonc"];
 /// capitalized forms of every grammar. The editor's Markdown highlighter
 /// resolves fences through the same registry, so both panes agree on which
 /// fences get colors. Runs once; later calls return at once.
-pub(crate) fn register_languages() {
+pub fn register_languages() {
     static REGISTER: Once = Once::new();
     REGISTER.call_once(|| {
         let registry = LanguageRegistry::singleton();

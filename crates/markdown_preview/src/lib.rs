@@ -13,6 +13,7 @@ mod rows;
 
 use gpui_kit::{App, KeyBinding};
 
+pub use code_highlight::register_languages;
 pub use image_cache::PreviewImageCache;
 pub use preview::{
     MarkdownPreview, MarkdownPreviewEvent, OpenLinkedFile, ScrollDown, ScrollPageDown,
@@ -21,10 +22,10 @@ pub use preview::{
 
 const KEY_CONTEXT: &str = "MarkdownPreview";
 
-/// Register the preview's keyboard scrolling and the code block language
-/// names the editor and preview share. Call once at startup.
+/// Register the preview's keyboard scrolling. Call once at startup.
+/// Code block language aliases register lazily on first highlight so startup
+/// does not eagerly initialize the global language registry.
 pub fn init(cx: &mut App) {
-    code_highlight::register_languages();
     cx.bind_keys([
         KeyBinding::new("up", ScrollUp, Some(KEY_CONTEXT)),
         KeyBinding::new("down", ScrollDown, Some(KEY_CONTEXT)),

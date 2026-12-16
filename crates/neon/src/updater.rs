@@ -25,6 +25,9 @@ pub fn init(cx: &mut App) -> bool {
 
 #[cfg(target_os = "macos")]
 mod sparkle {
+    use std::path::Path;
+    use std::time::Duration;
+
     use gpui_kit::{App, Global};
     use objc2::msg_send;
     use objc2::rc::{Allocated, Retained};
@@ -37,20 +40,49 @@ mod sparkle {
 
     impl Global for Updater {}
 
+    /// Wait until the launch window has painted before loading Sparkle.framework.
+    const DEFER_START: Duration = Duration::from_millis(500);
+
     pub(super) fn init(cx: &mut App) -> bool {
-        let Some(controller) = start_sparkle() else {
+        if !sparkle_framework_exists() {
             return false;
-        };
-        cx.set_global(Updater(controller));
+        }
         cx.on_action(|_: &super::CheckForUpdates, cx| {
-            let controller = &cx.global::<Updater>().0;
+            ensure_started(cx);
+            let Some(updater) = cx.try_global::<Updater>() else {
+                return;
+            };
+            let controller = &updater.0;
             let sender: Option<&AnyObject> = None;
             // Shows Sparkle's window, or brings it forward if a check is running.
             unsafe {
                 let _: () = msg_send![controller, checkForUpdates: sender];
             }
         });
+        // Load Sparkle after the first window is on screen so dlopen and
+        // SPUStandardUpdaterController setup stay off the launch path.
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(DEFER_START).await;
+            cx.update(ensure_started);
+        })
+        .detach();
         true
+    }
+
+    fn sparkle_framework_exists() -> bool {
+        let Some(frameworks) = NSBundle::mainBundle().privateFrameworksPath() else {
+            return false;
+        };
+        Path::new(&format!("{frameworks}/Sparkle.framework")).is_dir()
+    }
+
+    fn ensure_started(cx: &mut App) {
+        if cx.has_global::<Updater>() {
+            return;
+        }
+        if let Some(controller) = start_sparkle() {
+            cx.set_global(Updater(controller));
+        }
     }
 
     fn start_sparkle() -> Option<Retained<AnyObject>> {

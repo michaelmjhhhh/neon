@@ -65,7 +65,11 @@ struct DeferredHighlighter {
 }
 
 struct State {
-    highlighter: SyntaxHighlighter,
+    /// Lazily initialized on the background thread on first non-empty parse so
+    /// opening a window does not compile tree-sitter queries on the UI thread.
+    highlighter: Option<SyntaxHighlighter>,
+    /// Latest rope while `highlighter` has not completed its first build yet.
+    pending_text: Rope,
     /// Second highlighter swapped with `highlighter` after each background
     /// parse so queries, trees, and unchanged injection layers are reused.
     bg_highlighter: Option<SyntaxHighlighter>,
@@ -100,6 +104,13 @@ impl State {
             None => self.bg_edits = None,
         }
     }
+
+    fn current_text(&self) -> Rope {
+        match &self.highlighter {
+            Some(highlighter) => highlighter.text().clone(),
+            None => self.pending_text.clone(),
+        }
+    }
 }
 
 impl DeferredHighlighter {
@@ -107,7 +118,8 @@ impl DeferredHighlighter {
         Self {
             language: language.to_string().into(),
             state: Rc::new(RefCell::new(State {
-                highlighter: SyntaxHighlighter::new(language),
+                highlighter: None,
+                pending_text: Rope::new(),
                 bg_highlighter: None,
                 bg_edits: Some(Vec::new()),
                 reparse: None,
@@ -130,14 +142,19 @@ impl DeferredHighlighter {
             let mut state_ref = self.state.borrow_mut();
             state_ref.edits_since_reparse.clear();
             state_ref.full_reset_since_reparse = false;
+            if state_ref.highlighter.is_none() {
+                state_ref.pending_text = text.clone();
+            }
             (
                 state_ref.bg_highlighter.take(),
                 state_ref.bg_edits.replace(Vec::new()),
             )
         };
         let parse = cx.background_spawn(async move {
-            let mut highlighter =
-                bg_highlighter.unwrap_or_else(|| SyntaxHighlighter::new(&language));
+            let mut highlighter = bg_highlighter.unwrap_or_else(|| {
+                markdown_preview::register_languages();
+                SyntaxHighlighter::new(&language)
+            });
             let incremental = highlighter.tree().is_some() && text.len() > 0;
             match (incremental, bg_edits) {
                 (true, Some(edits)) => {
@@ -178,7 +195,7 @@ impl DeferredHighlighter {
             };
             let caught_up = {
                 let mut state = state.borrow_mut();
-                let text = state.highlighter.text().clone();
+                let text = state.current_text();
                 let edits = std::mem::take(&mut state.edits_since_reparse);
                 let reset = std::mem::take(&mut state.full_reset_since_reparse);
                 if !reset {
@@ -193,8 +210,10 @@ impl DeferredHighlighter {
                 // The old foreground highlighter already received every edit via
                 // `edit_tree`, so its tree is aligned with `text` for the next
                 // background parse.
-                let previous = std::mem::replace(&mut state.highlighter, parsed);
-                state.bg_highlighter = Some(previous);
+                if let Some(previous) = state.highlighter.replace(parsed) {
+                    state.bg_highlighter = Some(previous);
+                }
+                state.pending_text = Rope::new();
                 state.bg_edits = if reset { None } else { Some(Vec::new()) };
                 state.reparse = None;
                 edits.is_empty() && !reset
@@ -203,7 +222,7 @@ impl DeferredHighlighter {
             editor
                 .update_in(cx, |editor, window, cx| {
                     if !caught_up {
-                        let text = this.state.borrow().highlighter.text().clone();
+                        let text = this.state.borrow().current_text();
                         this.start_reparse(&text, folding, window, cx);
                         cx.notify();
                     } else {
@@ -234,7 +253,11 @@ impl InputHighlighter for DeferredHighlighter {
         let needs_reparse = {
             let mut state = self.state.borrow_mut();
             if state.reparse.is_some() {
-                state.highlighter.edit_tree(edit, text);
+                if let Some(highlighter) = &mut state.highlighter {
+                    highlighter.edit_tree(edit, text);
+                } else {
+                    state.pending_text = text.clone();
+                }
                 match edit {
                     Some(edit) => {
                         state.edits_since_reparse.push(edit);
@@ -246,13 +269,20 @@ impl InputHighlighter for DeferredHighlighter {
                         true
                     }
                 }
+            } else if state.highlighter.is_none() {
+                state.pending_text = text.clone();
+                text.len() > 0
             } else if text.len() > SYNC_MAX_BYTES {
-                state.highlighter.edit_tree(edit, text);
+                state.highlighter.as_mut().unwrap().edit_tree(edit, text);
                 state.record_bg_edit(edit);
                 true
             } else {
                 state.record_bg_edit(edit);
-                !state.highlighter.update(edit, text, Some(SYNC_BUDGET))
+                !state
+                    .highlighter
+                    .as_mut()
+                    .unwrap()
+                    .update(edit, text, Some(SYNC_BUDGET))
             }
         };
         if needs_reparse {
@@ -265,7 +295,11 @@ impl InputHighlighter for DeferredHighlighter {
         range: &Range<usize>,
         resolver: &dyn HighlightStyleResolver,
     ) -> Vec<(Range<usize>, HighlightStyle)> {
-        self.state.borrow().highlighter.styles(range, resolver)
+        let state = self.state.borrow();
+        match &state.highlighter {
+            Some(highlighter) => highlighter.styles(range, resolver),
+            None => Vec::new(),
+        }
     }
 
     fn fold_ranges(&self, _: &Rope) -> Vec<FoldRange> {
@@ -277,7 +311,8 @@ impl InputHighlighter for DeferredHighlighter {
         self.state
             .borrow()
             .highlighter
-            .tree()
+            .as_ref()
+            .and_then(|highlighter| highlighter.tree())
             .map(|tree| fold_ranges_in(tree, range))
             .unwrap_or_default()
     }
@@ -404,7 +439,7 @@ mod tests {
         cx.run_until_parked();
         let state = highlighter.state.borrow();
         assert!(state.reparse.is_none());
-        assert_eq!(state.highlighter.text().to_string(), text);
+        assert_eq!(state.current_text().to_string(), text);
         drop(state);
         assert!(styled(&highlighter, &text, "# Title"));
         assert!(styled(&highlighter, &text, "**bold**"));
