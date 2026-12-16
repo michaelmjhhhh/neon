@@ -162,6 +162,8 @@ pub(crate) struct RelativeLineNumbersChanged(pub(crate) bool);
 pub(crate) struct SettingsView {
     /// Whether Settings is currently shown, so resize updates skip work while closed.
     open: bool,
+    /// Last seen window viewport size, so moving the window without resizing does not redraw.
+    viewport_size: Option<gpui_kit::Size<gpui_kit::Pixels>>,
     /// The workspace sidebar's width, so the sheet's edge stays put as
     /// Settings opens. Unset, the sidebar's default.
     sidebar_width: Option<gpui_kit::Pixels>,
@@ -216,8 +218,10 @@ impl SettingsView {
                 }
             }),
             // Recompute responsive column, padding and card proportions on resize.
-            cx.observe_window_bounds(window, |this, _, cx| {
-                if this.open {
+            cx.observe_window_bounds(window, |this, window, cx| {
+                let size = window.viewport_size();
+                if this.open && this.viewport_size != Some(size) {
+                    this.viewport_size = Some(size);
                     cx.notify();
                 }
             }),
@@ -225,6 +229,7 @@ impl SettingsView {
         let saved = settings_file::saved(cx);
         Self {
             open: false,
+            viewport_size: None,
             sidebar_width: None,
             section: Section::Appearance,
             typography,
@@ -260,6 +265,9 @@ impl SettingsView {
     /// Keep picker entities only while their settings section is visible.
     pub(crate) fn set_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.open = open;
+        if open {
+            self.viewport_size = Some(window.viewport_size());
+        }
         // Another window may have changed the saved settings since this opened.
         if open {
             if self.shortcuts.is_empty() {
