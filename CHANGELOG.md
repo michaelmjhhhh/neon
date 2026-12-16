@@ -31,6 +31,7 @@ Groups, in this order:
 
 ### Changed
 
+- Left-align Settings sections with consistent bottom scroll padding, raise contrast on choice cards and shortcut keycaps, remove dense row dividers in Shortcuts, show an explicit default-app status and disabled relative line numbers state in Editor, align Typography previews and outline Reset buttons, and show centered empty states with cleaner spacing in the folder Search sidebar.
 - Parallelize the macOS release workflow across test, Apple Silicon and Intel build jobs, skip redundant unsigned packaging, disable dependency optimization during CI tests and warm Rust dependency caches on `main`.
 
 ## [0.27.0] - 2026-12-16

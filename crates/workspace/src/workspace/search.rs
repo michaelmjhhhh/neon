@@ -688,6 +688,7 @@ impl Workspace {
                         div()
                             .flex()
                             .items_center()
+                            .gap_0p5()
                             .child(option(
                                 "search-match-case",
                                 IconName::CaseSensitive.into(),
@@ -724,16 +725,41 @@ impl Workspace {
         let searching = search.task.is_some() || search.stale;
         let text = search.query.read(cx).value();
         let empty_query = text.is_empty();
+        let has_matches = search.match_count > 0;
+        let empty_state = if search.problem.is_some() {
+            None
+        } else if empty_query {
+            Some(sidebar_empty_state(
+                IconName::Search,
+                "Search in folder",
+                "Search every Markdown file in this folder.",
+            ))
+        } else if !searching && !has_matches {
+            Some(sidebar_empty_state(
+                IconName::Search,
+                "No matches",
+                "No Markdown files in this folder match this search.",
+            ))
+        } else {
+            None
+        };
+
+        let container = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .pt_2()
+            .child(field);
+
+        if let Some(empty) = empty_state {
+            return container.child(empty).into_any_element();
+        }
+
         let summary: SharedString = if let Some(problem) = &search.problem {
             problem.clone()
-        } else if empty_query {
-            "Search every Markdown file in this folder.".into()
-        } else if search.match_count == 0 {
-            if searching {
-                "Searching…".into()
-            } else {
-                "No matches in this folder.".into()
-            }
+        } else if !has_matches {
+            "Searching…".into()
         } else {
             let results = match search.match_count {
                 1 => "1 result".to_string(),
@@ -759,7 +785,6 @@ impl Workspace {
                 format_count(search.match_count)
             )
         });
-        let has_matches = search.match_count > 0;
         let step = |id: &'static str, icon: IconName, label: &'static str, forward: bool| {
             let action: &dyn gpui_kit::Action = if forward {
                 &SelectNextMatch
@@ -779,9 +804,10 @@ impl Workspace {
             .items_center()
             .gap_1()
             .min_h_7()
+            .mt_1()
             .py_1()
             .mx_2()
-            .pl_1()
+            .px_1()
             .text_xs()
             .text_color(if search.problem.is_some() {
                 theme.danger
@@ -792,8 +818,8 @@ impl Workspace {
                 div()
                     .flex_1()
                     .min_w_0()
-                    // The count fits on the line beside the arrows; a hint
-                    // or a problem wraps rather than lose its end.
+                    // The count fits on the line beside the arrows; a problem
+                    // wraps rather than lose its end.
                     .when(has_matches, |this| this.truncate())
                     .child(summary),
             )
@@ -850,16 +876,7 @@ impl Workspace {
         .flex_1()
         .min_h_0();
 
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .pt_1()
-            .child(field)
-            .child(status)
-            .child(list)
-            .into_any_element()
+        container.child(status).child(list).into_any_element()
     }
 }
 
