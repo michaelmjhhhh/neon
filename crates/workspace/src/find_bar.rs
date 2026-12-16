@@ -264,7 +264,7 @@ impl FindBar {
 }
 
 impl Render for FindBar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.open {
             return div().into_any_element();
         }
@@ -272,6 +272,8 @@ impl Render for FindBar {
         let replacing = self.replacing && can_replace;
         let has_matches = !self.editor.read(cx).search_session().matcher.is_empty();
         let count = self.count(cx);
+        let query_focused =
+            self.vim_search.is_none() && self.query.focus_handle(cx).is_focused(window);
         let theme = cx.theme();
         // The controls beside each field share one column, so the replace
         // buttons line up under the count and the arrows.
@@ -326,6 +328,7 @@ impl Render for FindBar {
                             .ghost()
                             .icon(IconName::CaseSensitive)
                             .selected(self.match_case)
+                            .toggled(self.match_case)
                             .accessibility_label("Match case")
                             .tooltip("Match case")
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -352,7 +355,11 @@ impl Render for FindBar {
                             .icon(IconName::ChevronUp)
                             .disabled(!has_matches)
                             .accessibility_label("Previous match")
-                            .tooltip("Previous match")
+                            .tooltip(if query_focused {
+                                "Previous match (Shift+Enter)"
+                            } else {
+                                "Previous match"
+                            })
                             .on_click(cx.listener(|this, _, _, cx| this.previous(cx))),
                     )
                     .child(
@@ -362,7 +369,11 @@ impl Render for FindBar {
                             .icon(IconName::ChevronDown)
                             .disabled(!has_matches)
                             .accessibility_label("Next match")
-                            .tooltip("Next match")
+                            .tooltip(if query_focused {
+                                "Next match (Enter)"
+                            } else {
+                                "Next match"
+                            })
                             .on_click(cx.listener(|this, _, _, cx| this.next(cx))),
                     )
                     .child(
@@ -370,7 +381,8 @@ impl Render for FindBar {
                             .xsmall()
                             .ghost()
                             .icon(IconName::Close)
-                            .accessibility_label("Close")
+                            .accessibility_label("Close find")
+                            .tooltip("Close find (Esc)")
                             .on_click(cx.listener(|this, _, window, cx| this.hide(window, cx))),
                     ),
             );

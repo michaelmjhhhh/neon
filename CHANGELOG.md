@@ -35,6 +35,10 @@ Groups, in this order:
 
 ### Changed
 
+- Keep the Settings section title and shortcut filter visible while you scroll, and focus the filter when you select Shortcuts.
+- Let folder search hints and errors wrap, align results with the file tree, and show keyboard hints in Find.
+- Keep the destination visible when a new folder name is invalid, and use the sidebar selection highlight in the slash menu.
+
 - Give the Markdown preview more room beside the editor in Split, with narrower margins and less space above the first line.
 - Show which files have unsaved changes when you hover over a tab, including both sides of a split tab.
 - Separate Git views from Files, Outline and Search in the sidebar and leave more room for nested file names.

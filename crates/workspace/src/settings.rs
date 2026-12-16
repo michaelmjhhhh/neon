@@ -209,6 +209,8 @@ impl SettingsView {
                     .h_10()
                     .mx_2()
                     .pl_1()
+                    .border_b_1()
+                    .border_color(theme.sidebar_border)
                     .text_size(crate::chrome::label_size())
                     .font_weight(FontWeight::MEDIUM)
                     .child("Settings"),
@@ -218,6 +220,7 @@ impl SettingsView {
                     .flex()
                     .flex_col()
                     .gap_0p5()
+                    .pt_1()
                     .px_2()
                     .children(Section::ALL.map(|section| {
                         let selected = section == self.section;
@@ -256,9 +259,12 @@ impl SettingsView {
                             )
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.section = section;
-                                // The search field may have focus, and it is
-                                // not drawn in other sections.
-                                this.focus_handle.focus(window, cx);
+                                if section == Section::Shortcuts {
+                                    this.shortcut_query
+                                        .update(cx, |query, cx| query.focus(window, cx));
+                                } else {
+                                    this.focus_handle.focus(window, cx);
+                                }
                                 this.set_open(true, window, cx);
                                 cx.notify();
                             }))
@@ -272,7 +278,17 @@ impl SettingsView {
             Section::Appearance => self.render_appearance(cx).into_any_element(),
             Section::Typography => self.render_typography(cx).into_any_element(),
             Section::Editor => self.render_editor(cx).into_any_element(),
-            Section::Shortcuts => self.render_shortcuts(cx).into_any_element(),
+            Section::Shortcuts => self.render_shortcuts(cx),
+        };
+        let search = (self.section == Section::Shortcuts).then(|| self.shortcut_filter(cx));
+        let column = || {
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .max_w(rems(COLUMN_REMS))
+                .mx_auto()
+                .px_6()
         };
         let theme = cx.theme();
         let inset = window.rem_size() * SHEET_INSET_REMS;
@@ -287,29 +303,26 @@ impl SettingsView {
                 .bg(theme.background)
                 .overflow_hidden()
                 .child(
+                    column()
+                        .flex_none()
+                        .pt_5()
+                        .pb_4()
+                        .gap_3()
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(self.section.title()),
+                        )
+                        .children(search),
+                )
+                .child(
                     div().flex_1().min_h_0().child(
                         div()
-                            .id("settings-scroll")
+                            .id(("settings-scroll", self.section as usize))
                             .size_full()
                             .overflow_y_scrollbar()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_8()
-                                    .child(
-                                        div()
-                                            .text_lg()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(self.section.title()),
-                                    )
-                                    .w_full()
-                                    .max_w(rems(COLUMN_REMS))
-                                    .mx_auto()
-                                    .px_6()
-                                    .py_8()
-                                    .child(body),
-                            ),
+                            .child(column().pt_1().pb_6().child(body)),
                     ),
                 ),
         )
@@ -605,7 +618,7 @@ impl SettingsView {
         div()
             .flex()
             .flex_col()
-            .gap_8()
+            .gap_6()
             .children(default_app)
             .child(default_view)
             .child(line_numbers)
@@ -642,13 +655,11 @@ impl SettingsView {
             .find(|shortcut| shortcut.label == label)
     }
 
-    /// A search field, then each group of commands as a card of rows with
-    /// the command's name and its keys.
-    fn render_shortcuts(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let query = self.shortcut_query.read(cx).value().to_string();
-        let groups = shortcuts::filter(&self.shortcuts, &query);
+    /// Keep the filter above the scrolling list so it stays available in every group.
+    fn shortcut_filter(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let theme = cx.theme();
         let search = Input::new(&self.shortcut_query)
+            .small()
             .prefix(
                 Icon::new(IconName::Search)
                     .small()
@@ -657,7 +668,7 @@ impl SettingsView {
             .cleanable(true)
             .aria_label("Search shortcuts");
         // Escape clears the search first, then closes Settings.
-        let search = div()
+        div()
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
                 if this.shortcut_query.read(cx).value().is_empty() {
                     cx.propagate();
@@ -667,8 +678,14 @@ impl SettingsView {
                     .update(cx, |query, cx| query.set_value("", window, cx));
                 cx.notify();
             }))
-            .child(search);
-        let body = if groups.is_empty() {
+            .child(search)
+    }
+
+    fn render_shortcuts(&self, cx: &mut Context<Self>) -> AnyElement {
+        let query = self.shortcut_query.read(cx).value().to_string();
+        let groups = shortcuts::filter(&self.shortcuts, &query);
+        let theme = cx.theme();
+        if groups.is_empty() {
             div()
                 .py_8()
                 .text_center()
@@ -680,7 +697,7 @@ impl SettingsView {
             div()
                 .flex()
                 .flex_col()
-                .gap_8()
+                .gap_6()
                 .children(groups.into_iter().map(|(group, shortcuts)| {
                     let rows = shortcuts.into_iter().enumerate().map(|(ix, shortcut)| {
                         div()
@@ -691,7 +708,13 @@ impl SettingsView {
                             .h_8()
                             .px_4()
                             .when(ix > 0, |this| this.border_t_1().border_color(theme.border))
-                            .child(div().min_w_0().truncate().text_sm().child(shortcut.label))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(crate::chrome::label_size())
+                                    .child(shortcut.label),
+                            )
                             .child(shortcut_keys(shortcut))
                     });
                     section(
@@ -710,12 +733,11 @@ impl SettingsView {
                     )
                 }))
                 .into_any_element()
-        };
-        div().flex().flex_col().gap_8().child(search).child(body)
+        }
     }
 
     fn render_typography(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div().flex().flex_col().gap_8().children(
+        div().flex().flex_col().gap_6().children(
             Pane::ALL
                 .into_iter()
                 .filter_map(|pane| self.render_pane(pane, cx)),
