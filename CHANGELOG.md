@@ -31,6 +31,7 @@ Groups, in this order:
 
 ### Changed
 
+- Keep tabs, the sidebar toggle and view controls in one title bar that stays put when you edit or save.
 - Lighten window borders and distinguish the selected note from hovered rows, with subtle translucency in dark mode on macOS.
 
 - Footnotes in the preview read as in a book: references are superscript numbers (¹ ²) instead of `[label]`, counted in the order notes first appear, as in the HTML and PDF exports, and the notes are set smaller and closer, under a short rule, each number in a column of its own.

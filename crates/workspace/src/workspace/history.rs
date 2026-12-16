@@ -14,7 +14,7 @@ use gpui_kit::component::empty::{Empty, EmptyHeader, EmptyMedia, EmptyTitle};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, TitleBar};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
 use gpui_kit::{
     AnyElement, AppContext as _, BorderStyle, Bounds, ContentMask, Context, Entity, FontFeatures,
     FontWeight, Hsla, IntoElement, ParentElement as _, PathBuilder, Pixels, SharedString,
@@ -23,7 +23,7 @@ use gpui_kit::{
 };
 
 use super::changes::SidebarView;
-use super::{SHEET_HEADER_REMS, Workspace, format_count, sentence, sidebar_empty_state};
+use super::{Workspace, format_count, sentence, sidebar_empty_state};
 use crate::commit_graph::{self, Edge, GraphRow, Height};
 use crate::git::{CommitInfo, GitError, RefLabel};
 
@@ -434,8 +434,12 @@ impl Workspace {
         });
         let tnum = FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]));
 
-        TitleBar::new()
-            .h(window.rem_size() * SHEET_HEADER_REMS)
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .border_b_1()
+            .h(window.rem_size() * 1.875)
             .pl_4()
             .pr_2()
             .bg(gpui_kit::transparent_black())

@@ -201,14 +201,7 @@ impl SettingsView {
                 .sidebar_width
                 .unwrap_or_else(|| window.rem_size() * SIDEBAR_WIDTH_REMS))
             .h_full()
-            .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
-            .child(
-                TitleBar::new()
-                    .h(window.rem_size() * (2. * SHEET_INSET_REMS + SHEET_HEADER_REMS))
-                    .bg(theme.sidebar)
-                    .border_color(gpui_kit::transparent_black()),
-            )
             .child(
                 // Lines up with the folder name the sidebar shows otherwise.
                 div()
@@ -284,7 +277,7 @@ impl SettingsView {
         };
         let theme = cx.theme();
         let inset = window.rem_size() * SHEET_INSET_REMS;
-        div().flex_1().min_w_0().h_full().p(inset).pl_0().child(
+        div().flex_1().min_w_0().h_full().pr(inset).pb(inset).child(
             div()
                 .flex()
                 .flex_col()
@@ -295,8 +288,12 @@ impl SettingsView {
                 .bg(theme.background)
                 .overflow_hidden()
                 .child(
-                    TitleBar::new()
-                        .h(window.rem_size() * SHEET_HEADER_REMS)
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_none()
+                        .border_b_1()
+                        .h_10()
                         .pl_4()
                         .pr_2()
                         .bg(gpui_kit::transparent_black())
@@ -1165,7 +1162,20 @@ impl Render for SettingsView {
             .track_focus(&self.focus_handle)
             .flex()
             .size_full()
-            .child(self.render_sidebar(window, cx))
-            .child(self.render_sheet(window, cx))
+            .flex_col()
+            .child(
+                TitleBar::new()
+                    .h(window.rem_size() * SHEET_HEADER_REMS)
+                    .bg(gpui_kit::transparent_black())
+                    .border_color(gpui_kit::transparent_black()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_sidebar(window, cx))
+                    .child(self.render_sheet(window, cx)),
+            )
     }
 }

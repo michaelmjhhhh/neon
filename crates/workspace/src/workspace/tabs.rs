@@ -193,6 +193,9 @@ impl Workspace {
         if self.is_busy() {
             return;
         }
+        if self.showing_diff() {
+            self.close_diff(window, cx);
+        }
         let ix = self.push_tab(window, cx);
         if self.zen.is_some() {
             self.show_zen_in_editors(window, cx);
@@ -250,6 +253,9 @@ impl Workspace {
     /// Show the strip tab holding the document with `id`. A split tab
     /// returns to the pane that had focus last.
     fn activate_entry(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.showing_diff() {
+            self.close_diff(window, cx);
+        }
         let id = match self.split_index_of(id) {
             Some(ix) => self.splits[ix].id(self.splits[ix].focused),
             None => id,
@@ -452,10 +458,7 @@ impl Workspace {
         }
     }
 
-    /// The document tabs, shown in the sheet header once a window has more
-    /// than one. Each reads like the single title it replaces: the name
-    /// leads and the extension recedes. The shown tab is filled; the others
-    /// are names only until hovered.
+    /// The title bar always shows the strip, including for a single document.
     pub(super) fn render_tab_strip(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let rem = window.rem_size();
@@ -470,7 +473,7 @@ impl Workspace {
         let entries = self.tab_entries();
         let count = entries.len();
         let tabs = entries.iter().enumerate().map(|(position, entry)| {
-            let is_active = entry.contains(&self.active_tab);
+            let is_active = !self.showing_diff() && entry.contains(&self.active_tab);
             let is_dirty = entry.iter().any(|ix| self.tabs[*ix].document.is_dirty());
             let is_split = entry.len() > 1;
             let names: Vec<String> = entry
@@ -626,7 +629,7 @@ impl Workspace {
                 .set_position(position + 1, count)
                 .justify_start()
                 .gap_1()
-                .h_6()
+                .h(rem * 1.6875)
                 .min_w(rem * if is_split { 12. } else { 8. })
                 .max_w(rem * if is_split { 24. } else { 14. })
                 .pl_2p5()
@@ -636,9 +639,11 @@ impl Workspace {
                 .text_color(theme.muted_foreground)
                 .map(|this| {
                     if is_active {
-                        this.bg(theme.secondary_active).text_color(theme.foreground)
+                        this.bg(theme.tab_active)
+                            .text_color(theme.tab_active_foreground)
+                            .when(!theme.is_dark(), |this| this.shadow_sm())
                     } else {
-                        this.hover(|style| style.bg(theme.muted).text_color(theme.foreground))
+                        this.hover(|style| style.bg(theme.list_hover).text_color(theme.foreground))
                     }
                 })
                 .when(!locations.is_empty(), |this| {

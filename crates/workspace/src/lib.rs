@@ -120,14 +120,11 @@ const INPUT_KEY_CONTEXT: &str = "Input";
 /// The sidebar's search field.
 const SEARCH_FIELD_KEY_CONTEXT: &str = "SearchField > Input";
 
-/// The base options for a document window. The workspace draws its own title
-/// bar, and macOS centers its window controls on the document sheet's header
-/// row. The 16 px controls center at 20 + 8 = 28 px: one sheet inset plus
-/// half the header height at the default rem size.
+/// The traffic lights sit on the midline of the 40-point title bar.
 pub fn window_options() -> WindowOptions {
     WindowOptions {
         titlebar: Some(TitlebarOptions {
-            traffic_light_position: Some(point(px(20.), px(20.))),
+            traffic_light_position: Some(point(px(12.), px(13.))),
             ..TitleBar::title_bar_options()
         }),
         ..TitleBar::window_options()

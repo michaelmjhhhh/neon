@@ -30,7 +30,7 @@ use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, TitleBar, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
     Anchor, AnyElement, AppContext as _, Context, Entity, Focusable as _, FontFeatures, FontWeight,
@@ -40,8 +40,8 @@ use gpui_kit::{
 };
 
 use super::{
-    RefreshFolder, SHEET_HEADER_REMS, ShowSearch, Workspace, format_count, sentence,
-    sidebar_empty_state, split_extension,
+    RefreshFolder, ShowSearch, Workspace, format_count, sentence, sidebar_empty_state,
+    split_extension,
 };
 use crate::KEY_CONTEXT;
 use crate::change_tree::{ChangeRow, change_rows, paths_inside};
@@ -1181,8 +1181,12 @@ impl Workspace {
         let can_edit = change.is_some_and(|change| change.kind() != ChangeKind::Deleted);
         let tnum = FontFeatures(Arc::new(vec![("tnum".into(), 1)]));
 
-        TitleBar::new()
-            .h(window.rem_size() * SHEET_HEADER_REMS)
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .border_b_1()
+            .h(window.rem_size() * 1.875)
             .pl_4()
             .pr_2()
             .bg(gpui_kit::transparent_black())
