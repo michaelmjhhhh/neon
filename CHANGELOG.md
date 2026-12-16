@@ -29,6 +29,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Changed
+
+- Narrow the contrast between the sidebar and the document sheet in light and dark themes, soften sheet borders, and use an opaque window surface in dark mode.
+
 ## [0.26.0] - 2026-12-16
 
 ### Added

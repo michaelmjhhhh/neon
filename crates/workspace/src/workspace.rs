@@ -506,10 +506,6 @@ impl Workspace {
                     this.relint(cx);
                 }
             }),
-            #[cfg(target_os = "macos")]
-            cx.observe_global_in::<gpui_kit::component::Theme>(window, |_, window, cx| {
-                theme::sync_material(window, cx);
-            }),
             cx.observe_window_appearance(window, |_, window, cx| {
                 theme::apply_appearance(window, cx);
             }),
@@ -620,8 +616,6 @@ impl Workspace {
             _subscriptions: subscriptions,
         };
         theme::apply_appearance(window, cx);
-        #[cfg(target_os = "macos")]
-        theme::sync_material(window, cx);
         // A window that opens without its preview leaves it idle.
         workspace.sync_previews(cx);
         workspace.install_close_guard(window, cx);
