@@ -30,8 +30,8 @@ use crate::workspace::{
     CloseSettings, LayoutMode, SHEET_INSET_REMS, SIDEBAR_WIDTH_REMS, TITLE_BAR_REMS,
 };
 
-/// The reading column's width: wide enough for a label and a font picker.
-const COLUMN_REMS: f32 = 36.;
+/// The reading column's maximum width: wide enough for labels, controls, and choice cards.
+const COLUMN_REMS: f32 = 42.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -293,8 +293,7 @@ impl SettingsView {
                 .flex_col()
                 .w_full()
                 .max_w(rems(COLUMN_REMS))
-                .mx_auto()
-                .px_6()
+                .px_8()
         };
         let theme = cx.theme();
         let inset = window.rem_size() * SHEET_INSET_REMS;
@@ -315,7 +314,7 @@ impl SettingsView {
                         .border_color(theme.border)
                         .child(
                             column()
-                                .pt_5()
+                                .pt_6()
                                 .pb_4()
                                 .gap_3()
                                 .child(
@@ -333,7 +332,7 @@ impl SettingsView {
                             .id(("settings-scroll", self.section as usize))
                             .size_full()
                             .overflow_y_scrollbar()
-                            .child(column().pt_4().pb_6().child(body)),
+                            .child(column().pt_6().pb_12().child(body)),
                     ),
                 ),
         )
@@ -401,37 +400,54 @@ impl SettingsView {
                 .rounded(theme.radius_lg)
                 .border_1()
                 .border_color(theme.border)
-                .bg(theme.sidebar.opacity(0.4))
+                .bg(theme.muted)
                 .overflow_hidden()
                 .children(rows.into_iter().enumerate().map(|(ix, row)| {
                     div()
-                        .when(ix > 0, |this| this.border_t_1().border_color(theme.border))
+                        .flex()
+                        .flex_col()
+                        .when(ix > 0, |this| {
+                            this.child(div().mx_4().h_px().bg(theme.border))
+                        })
                         .child(row)
                 }))
         };
-        let switch_row = |label: &'static str, switch: Switch| {
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_4()
-                .h_12()
-                .px_4()
-                .child(div().text_sm().child(label))
-                .child(switch.accessibility_label(label))
-                .into_any_element()
-        };
+        let muted = theme.muted_foreground;
+        let switch_row =
+            |label: &'static str, description: Option<&'static str>, switch: Switch| {
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .min_h_12()
+                    .px_4()
+                    .py_2p5()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(div().text_sm().child(label))
+                            .when_some(description, |this, description| {
+                                this.child(div().text_xs().text_color(muted).child(description))
+                            }),
+                    )
+                    .child(switch.accessibility_label(label))
+                    .into_any_element()
+            };
         let line_numbers = section(
             "Line numbers",
             Some(
-                "⇧⌘L shows or hides them in the current window until it closes. \
-                 Relative numbers count lines from the cursor's line, as Vim's \
-                 relativenumber does, so 5j moves to the line marked 5.",
+                "Show line numbers in the editor gutter. ⇧⌘L toggles them for the current window.",
             ),
             None,
             card(vec![
                 switch_row(
                     "Show line numbers",
+                    None,
                     Switch::new("line-numbers")
                         .checked(self.line_numbers)
                         .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -443,6 +459,10 @@ impl SettingsView {
                 ),
                 switch_row(
                     "Relative line numbers",
+                    Some(
+                        "Count lines from the cursor when line numbers are shown, so motions like \
+                         5j land on line 5.",
+                    ),
                     Switch::new("relative-line-numbers")
                         .checked(self.relative_line_numbers)
                         .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -458,10 +478,13 @@ impl SettingsView {
         );
         let line_length = section(
             "Line length",
-            None,
+            Some(
+                "Center notes in a comfortable reading column instead of spanning the full window width.",
+            ),
             None,
             card(vec![switch_row(
                 "Readable line length",
+                None,
                 Switch::new("readable-line-length")
                     .checked(self.readable_line_length)
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -476,6 +499,7 @@ impl SettingsView {
         );
         let mut vim_rows = vec![switch_row(
             "Use Vim keys in the editor",
+            None,
             Switch::new("vim-mode")
                 .checked(self.vim_mode)
                 .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -489,6 +513,7 @@ impl SettingsView {
         if self.vim_mode {
             vim_rows.push(switch_row(
                 "Absolute line numbers in Insert mode",
+                None,
                 Switch::new("absolute-line-numbers-in-insert")
                     .checked(self.absolute_line_numbers_in_insert)
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -504,9 +529,8 @@ impl SettingsView {
         let vim_mode = section(
             "Vim keys",
             Some(
-                "Normal mode moves and edits with letter keys; i, a or o switch to \
-                 Insert mode to type, v or V select, and Esc switches back. The \
-                 status bar shows the mode. ⌃⌘V turns Vim keys on or off.",
+                "Navigate and edit with Vim motions (i to insert, v to select, Esc for Normal). \
+                 Toggle with ⌃⌘V.",
             ),
             None,
             card(vim_rows),
@@ -520,6 +544,7 @@ impl SettingsView {
             None,
             card(vec![switch_row(
                 "Save in an assets folder beside the note",
+                None,
                 Switch::new("attachments-in-assets")
                     .checked(self.attachments_in_assets)
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -533,6 +558,7 @@ impl SettingsView {
         );
         let mut lint_rows = vec![switch_row(
             "Lint notes",
+            None,
             Switch::new("linting")
                 .checked(self.linting)
                 .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -545,6 +571,7 @@ impl SettingsView {
         if self.linting {
             lint_rows.push(switch_row(
                 "Mark issues in the editor",
+                None,
                 Switch::new("lint-issues")
                     .checked(self.lint_issues)
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -555,6 +582,7 @@ impl SettingsView {
             ));
             lint_rows.push(switch_row(
                 "Fix spacing on save",
+                None,
                 Switch::new("lint-on-save")
                     .checked(self.lint_on_save)
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -570,10 +598,17 @@ impl SettingsView {
                         .items_center()
                         .justify_between()
                         .gap_4()
-                        .h_12()
+                        .min_h_12()
                         .px_4()
-                        .child(div().text_sm().child("Fix lint issues in the note"))
-                        .child(shortcut_keys(shortcut))
+                        .py_2p5()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .child("Fix lint issues in the note"),
+                        )
+                        .child(shortcut_keys(shortcut, cx))
                         .into_any_element(),
                 );
             }
@@ -587,18 +622,19 @@ impl SettingsView {
             None,
             card(lint_rows),
         );
+        let success = theme.success;
         let default_app = self.markdown_handler.clone().map(|handler| {
             let (label, is_neon) = match handler {
-                Handler::Neon => ("Neon opens Markdown files".into(), true),
+                Handler::Neon => ("Neon is the default app for Markdown files".into(), true),
                 Handler::Other(Some(app)) => (
                     SharedString::from(format!("Markdown files open in {app}")),
                     false,
                 ),
-                Handler::Other(None) => ("No app opens Markdown files".into(), false),
+                Handler::Other(None) => ("No default app set for Markdown files".into(), false),
             };
             section(
                 "Default app",
-                Some("Finder opens Markdown files in this app."),
+                Some("Choose which app opens Markdown files from Finder."),
                 None,
                 card(vec![
                     div()
@@ -606,23 +642,41 @@ impl SettingsView {
                         .items_center()
                         .justify_between()
                         .gap_4()
-                        .h_12()
+                        .min_h_12()
                         .px_4()
-                        .child(div().text_sm().child(label))
-                        .when(!is_neon, |this| {
-                            this.child(
-                                Button::new("make-default-app")
-                                    .small()
-                                    .outline()
-                                    .label("Make Default")
-                                    .accessibility_label(
-                                        "Make Neon the default app for Markdown files",
-                                    )
-                                    .loading(self.asking_default_app)
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.make_default_app(cx)),
-                                    ),
-                            )
+                        .py_2p5()
+                        .child(div().flex_1().min_w_0().text_sm().child(label))
+                        .map(|this| {
+                            if is_neon {
+                                this.child(
+                                    div()
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .gap_1()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(muted)
+                                        .child(
+                                            Icon::new(IconName::Check).small().text_color(success),
+                                        )
+                                        .child("Default"),
+                                )
+                            } else {
+                                this.child(
+                                    Button::new("make-default-app")
+                                        .small()
+                                        .outline()
+                                        .label("Make Default")
+                                        .accessibility_label(
+                                            "Make Neon the default app for Markdown files",
+                                        )
+                                        .loading(self.asking_default_app)
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.make_default_app(cx)),
+                                        ),
+                                )
+                            }
                         })
                         .into_any_element(),
                 ]),
@@ -707,22 +761,25 @@ impl SettingsView {
                 .child(format!("No shortcuts match “{}”.", query.trim()))
                 .into_any_element()
         } else {
+            let row_hover = theme.list_hover;
             div()
                 .flex()
                 .flex_col()
                 .gap_6()
                 .children(groups.into_iter().map(|(group, shortcuts)| {
-                    let rows = shortcuts.into_iter().enumerate().map(|(ix, shortcut)| {
+                    let rows = shortcuts.into_iter().map(|shortcut| {
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
                             .gap_4()
                             .h_8()
-                            .px_4()
-                            .when(ix > 0, |this| this.border_t_1().border_color(theme.border))
+                            .mx_1()
+                            .px_3()
+                            .rounded(theme.radius)
+                            .hover(move |style| style.bg(row_hover))
                             .child(div().min_w_0().truncate().text_sm().child(shortcut.label))
-                            .child(shortcut_keys(shortcut))
+                            .child(shortcut_keys(shortcut, cx))
                     });
                     section(
                         group.title,
@@ -731,10 +788,11 @@ impl SettingsView {
                         div()
                             .flex()
                             .flex_col()
+                            .py_1()
                             .rounded(theme.radius_lg)
                             .border_1()
                             .border_color(theme.border)
-                            .bg(theme.sidebar.opacity(0.4))
+                            .bg(theme.muted)
                             .overflow_hidden()
                             .children(rows),
                     )
@@ -770,7 +828,7 @@ impl SettingsView {
         let reset = (!is_default).then(|| {
             Button::new(SharedString::from(format!("reset-{title}")))
                 .xsmall()
-                .ghost()
+                .outline()
                 .label("Reset")
                 .accessibility_label(format!("Reset {title} typography"))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -811,7 +869,7 @@ impl SettingsView {
                         .flex()
                         .items_center()
                         .min_h_20()
-                        .px_5()
+                        .px_4()
                         .py_4()
                         .bg(theme.background)
                         .border_b_1()
@@ -824,7 +882,7 @@ impl SettingsView {
                     div()
                         .flex()
                         .flex_col()
-                        .bg(theme.sidebar.opacity(0.4))
+                        .bg(theme.muted)
                         .child(row(
                             "Font",
                             Select::new(&font_state)
@@ -851,7 +909,10 @@ impl SettingsView {
 }
 
 /// Every key bound to `shortcut`, each drawn as outlined keycaps.
-fn shortcut_keys(shortcut: &shortcuts::Shortcut) -> impl IntoElement {
+fn shortcut_keys(shortcut: &shortcuts::Shortcut, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let border = theme.input;
+    let text = theme.foreground.opacity(0.88);
     div()
         .flex()
         .flex_none()
@@ -862,7 +923,13 @@ fn shortcut_keys(shortcut: &shortcuts::Shortcut) -> impl IntoElement {
                 .flex()
                 .items_center()
                 .gap_0p5()
-                .children(chord.iter().map(|key| Kbd::new(key.clone()).outline()))
+                .children(chord.iter().map(|key| {
+                    Kbd::new(key.clone())
+                        .outline()
+                        .border_color(border)
+                        .text_color(text)
+                        .px_1p5()
+                }))
         }))
 }
 
@@ -881,7 +948,7 @@ fn section(
         .child(
             div()
                 .flex()
-                .items_end()
+                .items_start()
                 .justify_between()
                 .gap_4()
                 .child(
@@ -917,10 +984,19 @@ fn choice_card(
     let theme = cx.theme();
     Button::new(label)
         .ghost()
+        .selected(selected)
+        .toggled(selected)
         .flex_1()
         .h_auto()
         .p_1p5()
         .rounded(theme.radius_lg)
+        .border_1()
+        .border_color(if selected {
+            theme.border
+        } else {
+            gpui_kit::transparent_black()
+        })
+        .when(selected, |this| this.bg(theme.muted))
         .accessibility_label(accessibility_label)
         .child(
             div()
@@ -938,7 +1014,7 @@ fn choice_card(
                             if selected {
                                 this.border_2().border_color(theme.primary)
                             } else {
-                                this.border_1().border_color(theme.border)
+                                this.border_1().border_color(theme.input)
                             }
                         })
                         .child(thumbnail),
@@ -948,7 +1024,10 @@ fn choice_card(
                         .w_full()
                         .text_center()
                         .text_sm()
-                        .when(selected, |this| this.font_weight(FontWeight::MEDIUM))
+                        .when(selected, |this| {
+                            this.font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                        })
                         .when(!selected, |this| this.text_color(theme.muted_foreground))
                         .child(label),
                 ),
@@ -1034,7 +1113,13 @@ impl Palette {
                 LayoutMode::Preview => this.child(preview()),
                 LayoutMode::Split => this
                     .child(source())
-                    .child(div().flex_none().w_px().h_full().bg(self.border))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w_px()
+                            .h_full()
+                            .bg(self.faint.opacity(0.45)),
+                    )
                     .child(preview()),
             })
             .into_any_element()
@@ -1168,7 +1253,7 @@ impl Render for SettingsView {
                     .h(window.rem_size() * TITLE_BAR_REMS)
                     .bg(gpui_kit::transparent_black())
                     .border_color(gpui_kit::transparent_black())
-                    .pr_2()
+                    .pr(window.rem_size() * SHEET_INSET_REMS)
                     .child(
                         div().flex().flex_1().justify_end().child(
                             Button::new("close-settings")
