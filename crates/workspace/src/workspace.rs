@@ -2539,10 +2539,8 @@ impl Workspace {
             .flex()
             .flex_none()
             .items_center()
-            .h_10()
+            .h_8()
             .mx_2()
-            .border_b_1()
-            .border_color(theme.sidebar_border)
             .child(switch);
         if let Some(view) = git_view {
             return div()
@@ -2557,12 +2555,17 @@ impl Workspace {
         }
 
         let hover_bg = theme.sidebar_accent;
+        let folder_total = self.folder.as_deref().and_then(|folder| {
+            (!reading)
+                .then(|| {
+                    self.folder_file_counts
+                        .get(folder.to_string_lossy().as_ref())
+                        .copied()
+                        .unwrap_or_default()
+                })
+                .filter(|&count| count > 0)
+        });
         let header = self.folder.as_deref().map(|folder| {
-            let total = self
-                .folder_file_counts
-                .get(folder.to_string_lossy().as_ref())
-                .copied()
-                .unwrap_or_default();
             div()
                 .flex()
                 .flex_none()
@@ -2575,7 +2578,6 @@ impl Workspace {
                         .flex()
                         .flex_1()
                         .items_center()
-                        .gap_1p5()
                         .min_w_0()
                         .text_size(crate::chrome::label_size())
                         .child(
@@ -2593,7 +2595,6 @@ impl Workspace {
                                 .h_6()
                                 .px_1()
                                 .rounded(theme.radius)
-                                .cursor_pointer()
                                 .hover(move |style| style.bg(hover_bg))
                                 .role(gpui_kit::Role::Button)
                                 .aria_label(format!("{}, Switch folder…", file_name(folder)))
@@ -2618,26 +2619,7 @@ impl Workspace {
                                         .flex_none()
                                         .text_color(theme.muted_foreground),
                                 ),
-                        )
-                        .when(total > 0 && !reading, |this| {
-                            let label = SharedString::from(format!(
-                                "{} Markdown {}",
-                                format_count(total),
-                                if total == 1 { "file" } else { "files" }
-                            ));
-                            this.child(
-                                div()
-                                    .id("folder-file-count")
-                                    .flex_none()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .aria_label(label.clone())
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(label.clone()).build(window, cx)
-                                    })
-                                    .child(format_count(total)),
-                            )
-                        }),
+                        ),
                 )
                 .when(reading, |this| {
                     this.child(Spinner::new().xsmall().color(theme.muted_foreground))
@@ -3128,6 +3110,39 @@ impl Workspace {
                 .into_any_element()
         };
 
+        // Aligns on the same baseline as the document sheet's status bar,
+        // leaving the folder header free for the folder's full name.
+        let footer = folder_total.map(|total| {
+            let count = format_count(total);
+            let short = if total == 1 {
+                format!("{count} note")
+            } else {
+                format!("{count} notes")
+            };
+            let label = SharedString::from(format!(
+                "{count} Markdown {}",
+                if total == 1 { "file" } else { "files" }
+            ));
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h_6()
+                .mx_2()
+                .pl_1()
+                .mb(window.rem_size() * SHEET_INSET_REMS)
+                .child(
+                    div()
+                        .id("folder-file-count")
+                        .text_size(crate::chrome::status_size())
+                        .text_color(theme.muted_foreground)
+                        .font_features(tabular_nums())
+                        .aria_label(label.clone())
+                        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+                        .child(short),
+                )
+        });
+
         div()
             .flex()
             .flex_col()
@@ -3137,6 +3152,7 @@ impl Workspace {
             .child(controls_row)
             .children(header)
             .child(body)
+            .children(footer)
             .into_any_element()
     }
 
@@ -3667,12 +3683,21 @@ impl Workspace {
                         } else {
                             cx.theme().muted_foreground
                         })
-                        .child(
+                        .child({
+                            let name = tab.document.display_name();
+                            let (stem, extension) = match split_extension(&name) {
+                                (stem, Some(_)) if is_markdown(Path::new(&name)) => (stem, None),
+                                other => other,
+                            };
+                            let muted = cx.theme().muted_foreground;
                             div()
+                                .flex()
                                 .min_w_0()
-                                .truncate()
-                                .child(tab.document.display_name()),
-                        )
+                                .child(div().min_w_0().truncate().child(stem))
+                                .when_some(extension, |this, extension| {
+                                    this.child(div().flex_none().text_color(muted).child(extension))
+                                })
+                        })
                         .when(tab.document.is_dirty(), |header| {
                             header.child(
                                 div()

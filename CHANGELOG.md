@@ -32,6 +32,9 @@ Groups, in this order:
 ### Changed
 
 - Narrow the contrast between the sidebar and the document sheet in light and dark themes, soften sheet borders, and use an opaque window surface in dark mode.
+- Quiet read-only task markers in the Markdown preview, render code-block language labels in the UI font with balanced padding, and strengthen table header weight.
+- Keep all sidebar view buttons in one compact row, label the folder note count and status bar scroll progress, and mute sidebar file-type icon colors to stay within the graphite palette.
+- Deepen the light theme accent for accessible primary button contrast, align slash-menu and Settings navigation highlights with the theme palette, separate inactive tabs with hairlines while hiding `.md` extensions to match the sidebar, and group related Editor settings rows inside shared cards.
 
 ## [0.26.0] - 2026-12-16
 

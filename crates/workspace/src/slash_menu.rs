@@ -9,10 +9,11 @@ use std::rc::Rc;
 use gpui_kit::component::input::{EditorState, Enter};
 use gpui_kit::component::{ActiveTheme as _, ThemeStyled as _};
 use gpui_kit::{
-    AnyElement, App, AvailableSpace, Bounds, Element, ElementId, Entity, GlobalElementId,
-    HighlightStyle, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId,
-    MouseButton, ParentElement as _, Pixels, SharedString, Size, Style, Styled as _, StyledText,
-    TextRun, WeakEntity, Window, deferred, div, point, prelude::FluentBuilder as _, relative,
+    AnyElement, App, AvailableSpace, Bounds, Element, ElementId, Entity, FontWeight,
+    GlobalElementId, HighlightStyle, InspectorElementId, InteractiveElement as _, IntoElement,
+    LayoutId, MouseButton, ParentElement as _, Pixels, SharedString, Size, Style, Styled as _,
+    StyledText, TextRun, WeakEntity, Window, deferred, div, point, prelude::FluentBuilder as _,
+    relative,
 };
 
 use crate::slash_commands::{MenuItem, SlashMenu};
@@ -86,7 +87,8 @@ pub(crate) fn render(
                     .child(StyledText::new(item.label.clone()).with_highlights(
                         (item.matched > 0).then(|| {
                             let style = HighlightStyle {
-                                color: Some(theme.blue),
+                                color: Some(theme.primary),
+                                font_weight: Some(FontWeight::SEMIBOLD),
                                 ..Default::default()
                             };
                             (0..item.matched, style)

@@ -142,19 +142,19 @@ impl Render for ScrollMetrics {
         let fps = self
             .fps
             .map_or_else(|| "— FPS".to_string(), |fps| format!("{fps} FPS"));
-        // The number keeps a slot as wide as "100%", so the word count
-        // beside it stays put while it changes. A bare percentage could be
-        // the zoom, so the tooltip says what it counts.
+        // The label names what the percentage counts so it never reads as zoom,
+        // and keeps a fixed slot wide enough for "100% scrolled" so the word
+        // count beside it stays put while scrolling.
         let percent = self.viewed_percent;
         let progress = div()
             .id("viewed-percent")
             .tooltip(move |window, cx| {
                 Tooltip::new(format!("Scrolled through {percent}% of the note")).build(window, cx)
             })
-            .min_w_8()
+            .min_w(gpui_kit::rems(4.75))
             .flex()
             .justify_end()
-            .child(format!("{}%", self.viewed_percent));
+            .child(format!("{percent}% scrolled"));
         let metrics = div().flex().items_center().gap_4();
         #[cfg(feature = "diagnostics")]
         let metrics = metrics.child(div().min_w_16().child(fps));

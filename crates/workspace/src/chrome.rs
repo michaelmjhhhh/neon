@@ -11,7 +11,7 @@ pub(crate) fn label_size() -> Rems {
     rems(13. / 16.)
 }
 pub(crate) fn status_size() -> Rems {
-    rems(11. / 16.)
+    rems(12. / 16.)
 }
 
 pub(crate) fn icon_button(

@@ -215,11 +215,9 @@ impl SettingsView {
                 div()
                     .flex()
                     .items_center()
-                    .h_10()
+                    .h_8()
                     .mx_2()
                     .pl_1()
-                    .border_b_1()
-                    .border_color(theme.sidebar_border)
                     .text_size(crate::chrome::label_size())
                     .font_weight(FontWeight::MEDIUM)
                     .child("Settings"),
@@ -234,7 +232,7 @@ impl SettingsView {
                     .children(Section::ALL.map(|section| {
                         let selected = section == self.section;
                         let muted = cx.theme().muted_foreground;
-                        let accent = cx.theme().primary;
+                        let foreground = cx.theme().sidebar_foreground;
                         Button::new(section.title())
                             .ghost()
                             .small()
@@ -253,7 +251,7 @@ impl SettingsView {
                                     .text_size(crate::chrome::label_size())
                                     .child(
                                         Icon::new(section.icon()).small().text_color(if selected {
-                                            accent
+                                            foreground
                                         } else {
                                             muted
                                         }),
@@ -391,7 +389,22 @@ impl SettingsView {
                 }))
             })),
         );
-        // A labeled switch in a quiet card.
+        // One row inside a shared settings card, matching Typography and Shortcuts.
+        let card = |rows: Vec<AnyElement>| {
+            div()
+                .flex()
+                .flex_col()
+                .rounded(theme.radius_lg)
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.sidebar.opacity(0.4))
+                .overflow_hidden()
+                .children(rows.into_iter().enumerate().map(|(ix, row)| {
+                    div()
+                        .when(ix > 0, |this| this.border_t_1().border_color(theme.border))
+                        .child(row)
+                }))
+        };
         let switch_row = |label: &'static str, switch: Switch| {
             div()
                 .flex()
@@ -400,12 +413,9 @@ impl SettingsView {
                 .gap_4()
                 .h_12()
                 .px_4()
-                .rounded(theme.radius_lg)
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.sidebar.opacity(0.4))
                 .child(div().text_sm().child(label))
                 .child(switch.accessibility_label(label))
+                .into_any_element()
         };
         let line_numbers = section(
             "Line numbers",
@@ -415,11 +425,8 @@ impl SettingsView {
                  relativenumber does, so 5j moves to the line marked 5.",
             ),
             None,
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(switch_row(
+            card(vec![
+                switch_row(
                     "Show line numbers",
                     Switch::new("line-numbers")
                         .checked(self.line_numbers)
@@ -429,8 +436,8 @@ impl SettingsView {
                             cx.emit(LineNumbersChanged(*checked));
                             cx.notify();
                         })),
-                ))
-                .child(switch_row(
+                ),
+                switch_row(
                     "Relative line numbers",
                     Switch::new("relative-line-numbers")
                         .checked(self.relative_line_numbers)
@@ -442,13 +449,14 @@ impl SettingsView {
                             cx.emit(RelativeLineNumbersChanged(*checked));
                             cx.notify();
                         })),
-                )),
+                ),
+            ]),
         );
         let line_length = section(
             "Line length",
             None,
             None,
-            switch_row(
+            card(vec![switch_row(
                 "Readable line length",
                 Switch::new("readable-line-length")
                     .checked(self.readable_line_length)
@@ -460,8 +468,35 @@ impl SettingsView {
                         });
                         cx.notify();
                     })),
-            ),
+            )]),
         );
+        let mut vim_rows = vec![switch_row(
+            "Use Vim keys in the editor",
+            Switch::new("vim-mode")
+                .checked(self.vim_mode)
+                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                    this.vim_mode = *checked;
+                    // Every window follows the saved setting.
+                    settings_file::update(cx, |settings| settings.vim_mode = *checked);
+                    cx.notify();
+                })),
+        )];
+        // Off, there is no Insert mode for the option to follow.
+        if self.vim_mode {
+            vim_rows.push(switch_row(
+                "Absolute line numbers in Insert mode",
+                Switch::new("absolute-line-numbers-in-insert")
+                    .checked(self.absolute_line_numbers_in_insert)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.absolute_line_numbers_in_insert = *checked;
+                        // Every window follows the saved setting.
+                        settings_file::update(cx, |settings| {
+                            settings.absolute_line_numbers_in_insert = *checked
+                        });
+                        cx.notify();
+                    })),
+            ));
+        }
         let vim_mode = section(
             "Vim keys",
             Some(
@@ -470,37 +505,7 @@ impl SettingsView {
                  status bar shows the mode. ⌃⌘V turns Vim keys on or off.",
             ),
             None,
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(switch_row(
-                    "Use Vim keys in the editor",
-                    Switch::new("vim-mode")
-                        .checked(self.vim_mode)
-                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                            this.vim_mode = *checked;
-                            // Every window follows the saved setting.
-                            settings_file::update(cx, |settings| settings.vim_mode = *checked);
-                            cx.notify();
-                        })),
-                ))
-                // Off, there is no Insert mode for the option to follow.
-                .when(self.vim_mode, |this| {
-                    this.child(switch_row(
-                        "Absolute line numbers in Insert mode",
-                        Switch::new("absolute-line-numbers-in-insert")
-                            .checked(self.absolute_line_numbers_in_insert)
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                this.absolute_line_numbers_in_insert = *checked;
-                                // Every window follows the saved setting.
-                                settings_file::update(cx, |settings| {
-                                    settings.absolute_line_numbers_in_insert = *checked
-                                });
-                                cx.notify();
-                            })),
-                    ))
-                }),
+            card(vim_rows),
         );
         let attachments = section(
             "Attachments",
@@ -509,7 +514,7 @@ impl SettingsView {
                  and the note links to them.",
             ),
             None,
-            switch_row(
+            card(vec![switch_row(
                 "Save in an assets folder beside the note",
                 Switch::new("attachments-in-assets")
                     .checked(self.attachments_in_assets)
@@ -520,8 +525,55 @@ impl SettingsView {
                         });
                         cx.notify();
                     })),
-            ),
+            )]),
         );
+        let mut lint_rows = vec![switch_row(
+            "Lint notes",
+            Switch::new("linting")
+                .checked(self.linting)
+                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                    this.linting = *checked;
+                    settings_file::update(cx, |settings| settings.linting = *checked);
+                    cx.notify();
+                })),
+        )];
+        // Off, nothing is linted, so the options below would do nothing.
+        if self.linting {
+            lint_rows.push(switch_row(
+                "Mark issues in the editor",
+                Switch::new("lint-issues")
+                    .checked(self.lint_issues)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.lint_issues = *checked;
+                        settings_file::update(cx, |settings| settings.lint_issues = *checked);
+                        cx.notify();
+                    })),
+            ));
+            lint_rows.push(switch_row(
+                "Fix spacing on save",
+                Switch::new("lint-on-save")
+                    .checked(self.lint_on_save)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.lint_on_save = *checked;
+                        settings_file::update(cx, |settings| settings.lint_on_save = *checked);
+                        cx.notify();
+                    })),
+            ));
+            if let Some(shortcut) = self.shortcut("Fix lint issues") {
+                lint_rows.push(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_4()
+                        .h_12()
+                        .px_4()
+                        .child(div().text_sm().child("Fix lint issues in the note"))
+                        .child(shortcut_keys(shortcut))
+                        .into_any_element(),
+                );
+            }
+        }
         let linting = section(
             "Linting",
             Some(
@@ -529,62 +581,7 @@ impl SettingsView {
                  or from lint.toml beside Neon’s settings.",
             ),
             None,
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(switch_row(
-                    "Lint notes",
-                    Switch::new("linting")
-                        .checked(self.linting)
-                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                            this.linting = *checked;
-                            settings_file::update(cx, |settings| settings.linting = *checked);
-                            cx.notify();
-                        })),
-                ))
-                // Off, nothing is linted, so the options below would do nothing.
-                .when(self.linting, |this| {
-                    this.child(switch_row(
-                        "Mark issues in the editor",
-                        Switch::new("lint-issues")
-                            .checked(self.lint_issues)
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                this.lint_issues = *checked;
-                                settings_file::update(cx, |settings| {
-                                    settings.lint_issues = *checked
-                                });
-                                cx.notify();
-                            })),
-                    ))
-                    .child(switch_row(
-                        "Fix spacing on save",
-                        Switch::new("lint-on-save")
-                            .checked(self.lint_on_save)
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                this.lint_on_save = *checked;
-                                settings_file::update(cx, |settings| {
-                                    settings.lint_on_save = *checked
-                                });
-                                cx.notify();
-                            })),
-                    ))
-                    .children(self.shortcut("Fix lint issues").map(|shortcut| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_4()
-                            .h_12()
-                            .px_4()
-                            .rounded(theme.radius_lg)
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.sidebar.opacity(0.4))
-                            .child(div().text_sm().child("Fix lint issues in the note"))
-                            .child(shortcut_keys(shortcut))
-                    }))
-                }),
+            card(lint_rows),
         );
         let default_app = self.markdown_handler.clone().map(|handler| {
             let (label, is_neon) = match handler {
@@ -599,29 +596,32 @@ impl SettingsView {
                 "Default app",
                 Some("Finder opens Markdown files in this app."),
                 None,
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_4()
-                    .h_12()
-                    .px_4()
-                    .rounded(theme.radius_lg)
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.sidebar.opacity(0.4))
-                    .child(div().text_sm().child(label))
-                    .when(!is_neon, |this| {
-                        this.child(
-                            Button::new("make-default-app")
-                                .small()
-                                .outline()
-                                .label("Make Default")
-                                .accessibility_label("Make Neon the default app for Markdown files")
-                                .loading(self.asking_default_app)
-                                .on_click(cx.listener(|this, _, _, cx| this.make_default_app(cx))),
-                        )
-                    }),
+                card(vec![
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_4()
+                        .h_12()
+                        .px_4()
+                        .child(div().text_sm().child(label))
+                        .when(!is_neon, |this| {
+                            this.child(
+                                Button::new("make-default-app")
+                                    .small()
+                                    .outline()
+                                    .label("Make Default")
+                                    .accessibility_label(
+                                        "Make Neon the default app for Markdown files",
+                                    )
+                                    .loading(self.asking_default_app)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.make_default_app(cx)),
+                                    ),
+                            )
+                        })
+                        .into_any_element(),
+                ]),
             )
         });
         div()

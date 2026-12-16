@@ -471,9 +471,19 @@ impl Workspace {
 
         let entries = self.tab_entries();
         let count = entries.len();
+        let active_entry = (!self.showing_diff())
+            .then(|| {
+                entries
+                    .iter()
+                    .position(|entry| entry.contains(&self.active_tab))
+            })
+            .flatten();
+        let tab_divider = theme.muted_foreground.opacity(0.2);
         let home = home_dir();
         let tabs = entries.iter().enumerate().map(|(position, entry)| {
-            let is_active = !self.showing_diff() && entry.contains(&self.active_tab);
+            let is_active = active_entry == Some(position);
+            let show_leading_divider =
+                position > 0 && !is_active && active_entry != Some(position - 1);
             let is_dirty = entry.iter().any(|ix| self.tabs[*ix].document.is_dirty());
             let is_split = entry.len() > 1;
             let names: Vec<String> = entry
@@ -566,7 +576,10 @@ impl Workspace {
             let documents = entry.iter().enumerate().map(|(n, ix)| {
                 let tab = &self.tabs[*ix];
                 let name = tab.document.display_name();
-                let (stem, extension) = split_extension(&name);
+                let (stem, extension) = match split_extension(&name) {
+                    (stem, Some(_)) if crate::folder::is_markdown(Path::new(&name)) => (stem, None),
+                    other => other,
+                };
                 let parent = tab
                     .document
                     .path()
@@ -623,6 +636,7 @@ impl Workspace {
             });
 
             Tab::new(group.clone())
+                .relative()
                 .group(group.clone())
                 .selected(is_active)
                 .accessibility_label(label)
@@ -633,10 +647,22 @@ impl Workspace {
                 .min_w(rem * if is_split { 12. } else { 6. })
                 .max_w(rem * if is_split { 24. } else { 14. })
                 .pl_2p5()
-                .pr_0p5()
+                .pr_1()
                 .rounded(theme.radius)
                 .text_size(crate::chrome::label_size())
                 .text_color(theme.muted_foreground)
+                .when(show_leading_divider, |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_1p5()
+                            .bottom_1p5()
+                            .w_px()
+                            .bg(tab_divider)
+                            .group_hover(group.clone(), |style| style.opacity(0.)),
+                    )
+                })
                 .map(|this| {
                     if is_active {
                         this.bg(theme.tab_active)
