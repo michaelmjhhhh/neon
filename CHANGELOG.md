@@ -29,6 +29,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Changed
+
+- Parallelize the macOS release workflow across test, Apple Silicon and Intel build jobs, skip redundant unsigned packaging, disable dependency optimization during CI tests and warm Rust dependency caches on `main`.
+
 ## [0.27.0] - 2026-12-16
 
 ### Changed

@@ -1,0 +1,92 @@
+# Warm and keep alive the Rust dependency caches on main so tag-triggered
+# release builds inherit precompiled dependencies instead of compiling from
+# scratch on every release.
+name: Warm Rust Cache
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/*/Cargo.toml"
+      - "patches/**"
+      - "rust-toolchain.toml"
+      - ".github/workflows/cache.yml"
+  schedule:
+    # GitHub Actions evicts caches unused for 7 days; touch them every 5 days.
+    - cron: "0 4 */5 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cache-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Warm test cache
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust from rust-toolchain.toml
+        run: |
+          rustup --version
+          rustup toolchain install
+          rustc --version
+
+      # GPUI compiles its Metal shaders at build time.
+      - name: Make sure the Metal compiler is available
+        run: xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+
+      - id: rust-cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compile workspace tests
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        run: cargo test --workspace --locked --no-run --config 'profile.dev.package."*".opt-level=0'
+
+  build:
+    name: Warm release cache (${{ matrix.target }})
+    runs-on: macos-15
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust from rust-toolchain.toml
+        run: |
+          rustup --version
+          rustup toolchain install
+          rustc --version
+
+      # GPUI compiles its Metal shaders at build time.
+      - name: Make sure the Metal compiler is available
+        run: xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+
+      # Match release.yml's RUSTFLAGS before rust-cache runs so the environment
+      # hash and Cargo fingerprints match exactly.
+      - name: Set build flags
+        run: echo "RUSTFLAGS=--remap-path-prefix=$HOME=~ --remap-path-prefix=$GITHUB_WORKSPACE=." >> "$GITHUB_ENV"
+
+      - id: rust-cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: release-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build Neon (${{ matrix.target }})
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        run: cargo build --release --locked -p neon --target "${{ matrix.target }}"
