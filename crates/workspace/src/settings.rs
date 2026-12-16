@@ -190,6 +190,15 @@ impl SettingsView {
         });
     }
 
+    pub(crate) fn focus_current(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.section == Section::Shortcuts {
+            self.shortcut_query
+                .update(cx, |query, cx| query.focus(window, cx));
+        } else {
+            self.focus_handle.focus(window, cx);
+        }
+    }
+
     /// The settings navigation keeps the file sidebar's width.
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -259,12 +268,7 @@ impl SettingsView {
                             )
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.section = section;
-                                if section == Section::Shortcuts {
-                                    this.shortcut_query
-                                        .update(cx, |query, cx| query.focus(window, cx));
-                                } else {
-                                    this.focus_handle.focus(window, cx);
-                                }
+                                this.focus_current(window, cx);
                                 this.set_open(true, window, cx);
                                 cx.notify();
                             }))
@@ -303,18 +307,23 @@ impl SettingsView {
                 .bg(theme.background)
                 .overflow_hidden()
                 .child(
-                    column()
+                    div()
                         .flex_none()
-                        .pt_5()
-                        .pb_4()
-                        .gap_3()
+                        .border_b_1()
+                        .border_color(theme.border)
                         .child(
-                            div()
-                                .text_lg()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(self.section.title()),
-                        )
-                        .children(search),
+                            column()
+                                .pt_5()
+                                .pb_4()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .text_lg()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(self.section.title()),
+                                )
+                                .children(search),
+                        ),
                 )
                 .child(
                     div().flex_1().min_h_0().child(
@@ -322,7 +331,7 @@ impl SettingsView {
                             .id(("settings-scroll", self.section as usize))
                             .size_full()
                             .overflow_y_scrollbar()
-                            .child(column().pt_1().pb_6().child(body)),
+                            .child(column().pt_4().pb_6().child(body)),
                     ),
                 ),
         )
@@ -708,13 +717,7 @@ impl SettingsView {
                             .h_8()
                             .px_4()
                             .when(ix > 0, |this| this.border_t_1().border_color(theme.border))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(crate::chrome::label_size())
-                                    .child(shortcut.label),
-                            )
+                            .child(div().min_w_0().truncate().text_sm().child(shortcut.label))
                             .child(shortcut_keys(shortcut))
                     });
                     section(

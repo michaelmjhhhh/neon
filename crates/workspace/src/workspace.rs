@@ -672,7 +672,8 @@ impl Workspace {
     /// Settings while they cover the window.
     pub fn focus_content(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
-            self.settings.read(cx).focus_handle(cx).focus(window, cx);
+            self.settings
+                .update(cx, |settings, cx| settings.focus_current(window, cx));
         } else if self.shows_editor_now() {
             self.tab()
                 .editor
