@@ -2505,9 +2505,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The folder sidebar. It runs the full height of the window on the
-    /// chrome surface, with the window controls in its top row, so the
-    /// document sheet beside it is the only raised region.
+    /// The sidebar below the title bar. All views share the navigation row.
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let switch = self.render_sidebar_switch(cx);
         let recent_folders = self
@@ -2538,7 +2536,9 @@ impl Workspace {
             .flex_none()
             .items_center()
             .h_10()
-            .px_2()
+            .mx_2()
+            .border_b_1()
+            .border_color(theme.sidebar_border)
             .child(switch);
         if let Some(view) = git_view {
             return div()
@@ -2587,7 +2587,6 @@ impl Workspace {
                                 .items_center()
                                 .gap_0p5()
                                 .h_6()
-                                // The name starts where rows' icons do.
                                 .px_1()
                                 .rounded(theme.radius)
                                 .cursor_pointer()
@@ -2640,35 +2639,43 @@ impl Workspace {
                     this.child(Spinner::new().xsmall().color(theme.muted_foreground))
                 })
                 .child(
-                    Button::new("new-file")
-                        .small()
-                        .ghost()
-                        .icon(AssetIcon::FilePlus)
-                        .accessibility_label("New file…")
-                        .tooltip_with_action("New file…", &NewFile, Some(KEY_CONTEXT))
-                        .disabled(self.is_busy())
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.new_file(&NewFile, window, cx)),
-                        ),
+                    crate::chrome::icon_button(
+                        "new-file",
+                        AssetIcon::FilePlus,
+                        "New file…",
+                        &NewFile,
+                        false,
+                        cx,
+                    )
+                    .disabled(self.is_busy())
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.new_file(&NewFile, window, cx)),
+                    ),
                 )
                 .child(
-                    Button::new("new-folder")
-                        .small()
-                        .ghost()
-                        .icon(AssetIcon::FolderPlus)
-                        .accessibility_label("New folder…")
-                        .tooltip_with_action("New folder…", &NewFolder, Some(KEY_CONTEXT))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.new_folder(&NewFolder, window, cx)
-                        })),
+                    crate::chrome::icon_button(
+                        "new-folder",
+                        AssetIcon::FolderPlus,
+                        "New folder…",
+                        &NewFolder,
+                        false,
+                        cx,
+                    )
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.new_folder(&NewFolder, window, cx)),
+                    ),
                 )
                 .child(
-                    Button::new("folder-actions")
-                        .small()
-                        .ghost()
-                        .icon(IconName::Ellipsis)
-                        .accessibility_label("Folder actions")
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    crate::chrome::icon_control(
+                        "folder-actions",
+                        IconName::Ellipsis,
+                        "Folder actions",
+                        false,
+                        cx,
+                    )
+                    .dropdown_menu_with_anchor(
+                        Anchor::TopRight,
+                        move |menu, _, _| {
                             menu.menu("New Folder…", Box::new(NewFolder))
                                 .menu_with_disabled("Paste", Box::new(PasteEntry), !can_paste)
                                 .separator()
@@ -2683,7 +2690,8 @@ impl Workspace {
                                     Box::new(RefreshFolder),
                                     reading,
                                 )
-                        }),
+                        },
+                    ),
                 )
         });
 
@@ -2848,16 +2856,7 @@ impl Workspace {
                             Some(extension) => format!("{name}{extension}"),
                             None => name.clone(),
                         };
-                        // One slot per ancestor, each with a hairline under that
-                        // ancestor's chevron, so a nested row reads as a branch.
-                        let guides = (0..entry.depth()).map(|_| {
-                            div()
-                                .flex_none()
-                                .w(rem * 1.25)
-                                .h_7()
-                                .pl(rem * 0.5)
-                                .child(div().w(gpui_kit::px(1.)).h_full().bg(guide))
-                        });
+                        let guides = tree_guides(entry.depth(), guide);
                         // A folder's placeholder row, such as "Empty", cannot be
                         // selected; a press on it selects the folder, where a new
                         // file would go.
@@ -2977,7 +2976,7 @@ impl Workspace {
                                             .min_w_0()
                                             // Fixed slots keep labels on one spine
                                             // whether or not a row has a chevron.
-                                            .child(icon_slot().text_color(muted).children(
+                                            .child(disclosure_slot().text_color(muted).children(
                                                 chevron.map(|chevron| {
                                                     gpui_kit::component::Icon::new(chevron).xsmall()
                                                 }),
@@ -4184,6 +4183,28 @@ fn scroll_editor(
         let offset = editor.scroll_offset();
         editor.set_scroll_offset(gpui_kit::point(offset.x, offset.y + delta.y), cx);
     });
+}
+
+/// Each level advances one disclosure slot plus the gap before its icon.
+fn tree_guides(depth: usize, color: gpui_kit::Hsla) -> impl Iterator<Item = gpui_kit::Div> {
+    (0..depth).map(move |_| {
+        div()
+            .flex_none()
+            .w_4()
+            .h_7()
+            .pl_1p5()
+            .child(div().w_px().h_full().bg(color))
+    })
+}
+
+fn disclosure_slot() -> gpui_kit::Div {
+    div()
+        .flex_none()
+        .w_3()
+        .h_4()
+        .flex()
+        .items_center()
+        .justify_center()
 }
 
 /// A one-rem square that centers a tree row's chevron or icon.

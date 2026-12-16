@@ -334,8 +334,12 @@ impl Workspace {
         let other = self.other_pane_tab().map(|tab| tab.id);
         for tab in &self.tabs {
             let on = shown && (tab.id == active || Some(tab.id) == other);
-            tab.preview
-                .update(cx, |preview, cx| preview.set_active(on, cx));
+            tab.preview.update(cx, |preview, cx| {
+                if on {
+                    preview.set_compact(split, cx);
+                }
+                preview.set_active(on, cx);
+            });
             tab.editor_pane
                 .update(cx, |pane, cx| pane.set_sync_preview(on && split, cx));
         }

@@ -20,7 +20,6 @@ use gpui_kit::{
 use markdown_preview::{MarkdownPreview, MarkdownPreviewEvent};
 
 use super::{CloseTab, NewTab, Workspace, file_name, home_dir, split_extension};
-use crate::KEY_CONTEXT;
 use crate::document_file::DocumentFile;
 use crate::editor_pane::{EditorPane, PasteHandler, VimChanged};
 use crate::slash_commands::SlashMenu;
@@ -472,6 +471,7 @@ impl Workspace {
 
         let entries = self.tab_entries();
         let count = entries.len();
+        let home = home_dir();
         let tabs = entries.iter().enumerate().map(|(position, entry)| {
             let is_active = !self.showing_diff() && entry.contains(&self.active_tab);
             let is_dirty = entry.iter().any(|ix| self.tabs[*ix].document.is_dirty());
@@ -480,19 +480,27 @@ impl Workspace {
                 .iter()
                 .map(|ix| self.tabs[*ix].document.display_name())
                 .collect();
-            // The tooltip says where each file lives.
+            // A split tab has one dot. Identify which document needs saving.
             let locations: Vec<String> = entry
                 .iter()
-                .filter_map(|ix| self.tabs[*ix].document.path())
-                .map(|path| {
-                    let home = home_dir();
-                    match home
-                        .as_deref()
-                        .and_then(|home| path.strip_prefix(home).ok())
-                    {
-                        Some(relative) => format!("~/{}", relative.display()),
-                        None => path.display().to_string(),
+                .zip(&names)
+                .filter_map(|(ix, name)| {
+                    let document = &self.tabs[*ix].document;
+                    let mut location = match document.path() {
+                        Some(path) => match home
+                            .as_deref()
+                            .and_then(|home| path.strip_prefix(home).ok())
+                        {
+                            Some(relative) => format!("~/{}", relative.display()),
+                            None => path.display().to_string(),
+                        },
+                        None if is_split || document.is_dirty() => name.clone(),
+                        None => return None,
+                    };
+                    if document.is_dirty() {
+                        location.push_str(" (unsaved)");
                     }
+                    Some(location)
                 })
                 .collect();
             let id = self.tabs[entry[0]].id;
@@ -512,6 +520,11 @@ impl Workspace {
                 .ghost()
                 .icon(IconName::Close)
                 .accessibility_label(format!("Close “{}”", names.join("” and “")))
+                .tooltip(if is_split {
+                    "Close both panes"
+                } else {
+                    "Close tab"
+                })
                 .disabled(self.is_busy())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
@@ -690,14 +703,16 @@ impl Workspace {
                     .children(tabs),
             )
             .child(
-                Button::new("new-tab")
-                    .small()
-                    .ghost()
-                    .icon(IconName::Plus)
-                    .accessibility_label("New tab")
-                    .tooltip_with_action("New tab", &NewTab, Some(KEY_CONTEXT))
-                    .disabled(self.is_busy())
-                    .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx))),
+                crate::chrome::icon_button(
+                    "new-tab",
+                    IconName::Plus,
+                    "New tab",
+                    &NewTab,
+                    false,
+                    cx,
+                )
+                .disabled(self.is_busy())
+                .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx))),
             )
     }
 }

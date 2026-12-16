@@ -139,6 +139,7 @@ pub struct MarkdownPreview {
     column_insets: Option<(Pixels, Pixels)>,
     /// Whether blocks keep to the reading column's width or fill the pane.
     readable_line_length: bool,
+    compact: bool,
     list_state: ListState,
     scrollbar: Entity<PreviewScrollbar>,
     focus_handle: FocusHandle,
@@ -206,6 +207,7 @@ impl MarkdownPreview {
             font_scale: 1.,
             column_insets: None,
             readable_line_length: false,
+            compact: false,
             list_state,
             scrollbar,
             focus_handle: cx.focus_handle(),
@@ -290,6 +292,19 @@ impl MarkdownPreview {
         self.list_state
             .remeasure_items(0..self.rows.len(&self.document));
         cx.notify();
+    }
+
+    /// Reduce the top and side margins without changing the reading width.
+    pub fn set_compact(&mut self, compact: bool, cx: &mut Context<Self>) {
+        if self.compact == compact {
+            return;
+        }
+        self.compact = compact;
+        if self.active {
+            self.list_state
+                .remeasure_items(0..self.rows.len(&self.document));
+            cx.notify();
+        }
     }
 
     /// Keep blocks to a readable line length, centered in a wide pane, or
@@ -984,7 +999,12 @@ impl Render for MarkdownPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Track the rem size so unmeasured blocks get a proportional hint.
         self.estimated_block_height = window.rem_size() * 3.;
-        self.top_padding = window.rem_size() * TOP_PADDING_REMS;
+        let (top, side) = if self.compact {
+            (0.5, 1.25)
+        } else {
+            (TOP_PADDING_REMS, 2.)
+        };
+        self.top_padding = window.rem_size() * top;
         self.bottom_padding = window.rem_size() * BOTTOM_PADDING_REMS;
         let (top_padding, bottom_padding) = (self.top_padding, self.bottom_padding);
 
@@ -1014,6 +1034,7 @@ impl Render for MarkdownPreview {
             note_reference_family: inline_families.note,
             font_scale: self.font_scale,
             column_insets: self.column_insets,
+            side_padding: window.rem_size() * side,
             readable_line_length: self.readable_line_length,
             code_highlights: self.code_highlights.clone(),
             preview: cx.weak_entity(),

@@ -22,6 +22,16 @@ pub(crate) fn icon_button(
     current: bool,
     cx: &Context<Workspace>,
 ) -> Button {
+    icon_control(id, icon, label, current, cx).tooltip_with_action(label, action, Some(KEY_CONTEXT))
+}
+
+pub(crate) fn icon_control(
+    id: &'static str,
+    icon: impl Into<Icon>,
+    label: &'static str,
+    current: bool,
+    cx: &Context<Workspace>,
+) -> Button {
     Button::new(id)
         .small()
         .ghost()
@@ -32,5 +42,4 @@ pub(crate) fn icon_button(
             this.text_color(cx.theme().muted_foreground)
         })
         .accessibility_label(label)
-        .tooltip_with_action(label, action, Some(KEY_CONTEXT))
 }
