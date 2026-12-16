@@ -110,12 +110,10 @@ opt-level = 3
 # caret) added, its tests and benches left out. A
 # GPUI Kit upgrade needs this patch moved to the new gpui-base version.
 # gpui-kit turns on `runtime_shaders`, which compiles 65 KB of Metal source at
-# launch instead of loading a precompiled metallib, gpui-pre-macos enables
-# unused image decoders (exr, dds, ff, hdr, qoi, tga) that add ~800 KB, and
+# launch instead of loading a precompiled metallib, and
 # AppleTextSystem::all_font_names materializes every font descriptor (~75 ms
 # during theme init). patches/gpui-pre-macos keeps `runtime_shaders` a no-op so
-# Metal shaders compile at build time, trims `image` to the formats Neon
-# supports, and queries family names via CTFontManagerCopyAvailableFontFamilyNames
+# Metal shaders compile at build time and queries family names via CTFontManagerCopyAvailableFontFamilyNames
 # (~13 ms). A GPUI Kit upgrade needs this patch moved to the new gpui-pre-macos.
 [patch.crates-io]
 block = { path = "patches/block" }

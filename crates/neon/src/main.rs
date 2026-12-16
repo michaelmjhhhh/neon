@@ -111,28 +111,11 @@ fn main() {
         } else {
             open_paths(requested, cx);
         }
-        // Build the native menu bar after the first frame paints so NSMenu
-        // construction does not delay the launch window.
-        let deferred_menus = cx
-            .global::<OpenWorkspaces>()
-            .0
-            .last()
-            .map(|(window, _)| *window)
-            .and_then(|window| {
-                window
-                    .update(cx, |_, window, _| {
-                        window.on_next_frame(move |_, cx| {
-                            cx.defer(move |cx| set_menus(can_update, cx));
-                        });
-                    })
-                    .ok()
-            })
-            .is_some();
-        if !deferred_menus {
-            set_menus(can_update, cx);
-        }
 
+        // open_window draws synchronously. Install the app-wide menu on the
+        // next app turn even if the launch window closes before its next frame.
         cx.spawn(async move |cx| {
+            cx.update(|cx| set_menus(can_update, cx));
             while let Some(paths) = opened.next().await {
                 cx.update(|cx| open_paths(paths, cx));
             }
