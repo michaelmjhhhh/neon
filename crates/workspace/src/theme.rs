@@ -95,3 +95,13 @@ pub(crate) fn apply_appearance(window: &mut Window, cx: &mut App) {
         Appearance::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
     }
 }
+
+/// Native material belongs to each window, while the theme is shared.
+#[cfg(target_os = "macos")]
+pub(crate) fn sync_material(window: &Window, cx: &App) {
+    window.set_background_appearance(if Theme::global(cx).is_dark() {
+        gpui_kit::WindowBackgroundAppearance::Blurred
+    } else {
+        gpui_kit::WindowBackgroundAppearance::Opaque
+    });
+}

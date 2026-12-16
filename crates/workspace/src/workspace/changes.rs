@@ -27,10 +27,10 @@ use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::tab::{Tab, TabBar};
+
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, TitleBar, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
     Anchor, AnyElement, AppContext as _, Context, Entity, Focusable as _, FontFeatures, FontWeight,
@@ -40,8 +40,8 @@ use gpui_kit::{
 };
 
 use super::{
-    RefreshFolder, SHEET_HEADER_REMS, ShowSearch, Workspace, format_count, sentence,
-    sidebar_empty_state, split_extension,
+    RefreshFolder, ShowSearch, Workspace, format_count, sentence, sidebar_empty_state,
+    split_extension,
 };
 use crate::KEY_CONTEXT;
 use crate::change_tree::{ChangeRow, change_rows, paths_inside};
@@ -795,7 +795,7 @@ impl Workspace {
 
     /// The switch between the sidebar's views. Changes and History join
     /// Files, Outline and Search for a folder in a Git repository.
-    pub(super) fn render_sidebar_switch(&self, cx: &mut Context<Self>) -> TabBar {
+    pub(super) fn render_sidebar_switch(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let mut views = vec![
             SidebarView::Files,
             SidebarView::Outline,
@@ -804,10 +804,6 @@ impl Workspace {
         if self.has_repository() {
             views.extend([SidebarView::Changes, SidebarView::History]);
         }
-        let selected = views
-            .iter()
-            .position(|view| *view == self.sidebar_view)
-            .unwrap_or_default();
         let tab = |view: SidebarView| {
             let (icon, label, action): (Icon, &'static str, &'static dyn gpui_kit::Action) =
                 match view {
@@ -819,25 +815,14 @@ impl Workspace {
                     SidebarView::Changes => (AssetIcon::GitCompare.into(), "Changes", &ShowChanges),
                     SidebarView::History => (AssetIcon::GitGraph.into(), "History", &ShowHistory),
                 };
-            Tab::new()
-                .icon(icon)
-                .aria_label(label)
-                .tooltip(move |window, cx| {
-                    Tooltip::new(label)
-                        .action(action, Some(KEY_CONTEXT))
-                        .build(window, cx)
-                })
+            let selected = view == self.sidebar_view;
+            crate::chrome::icon_button(label, icon, label, action, selected, cx)
+                .toggled(selected)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_sidebar_view(view, window, cx);
+                }))
         };
-        TabBar::new("sidebar-view")
-            .segmented()
-            .small()
-            .children(views.iter().map(|view| tab(*view)))
-            .selected_index(selected)
-            .on_click(cx.listener(move |this, ix: &usize, window, cx| {
-                if let Some(view) = views.get(*ix) {
-                    this.set_sidebar_view(*view, window, cx);
-                }
-            }))
+        div().flex().gap_1().children(views.into_iter().map(tab))
     }
 
     /// The branch, how far it is from its upstream, and pushing, where the
@@ -882,7 +867,7 @@ impl Workspace {
                         .items_center()
                         .gap_1p5()
                         .min_w_0()
-                        .text_sm()
+                        .text_size(crate::chrome::label_size())
                         .child(Icon::new(AssetIcon::GitBranch).xsmall().text_color(muted))
                         .child(
                             div()
@@ -1181,8 +1166,12 @@ impl Workspace {
         let can_edit = change.is_some_and(|change| change.kind() != ChangeKind::Deleted);
         let tnum = FontFeatures(Arc::new(vec![("tnum".into(), 1)]));
 
-        TitleBar::new()
-            .h(window.rem_size() * SHEET_HEADER_REMS)
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .border_b_1()
+            .h(window.rem_size() * crate::chrome::PANE_HEADER_REMS)
             .pl_4()
             .pr_2()
             .bg(gpui_kit::transparent_black())
@@ -1194,7 +1183,7 @@ impl Workspace {
                     .items_center()
                     .gap_2()
                     .min_w_0()
-                    .text_sm()
+                    .text_size(crate::chrome::label_size())
                     .child(
                         div()
                             .flex()
@@ -1396,7 +1385,8 @@ impl Workspace {
         StatusBar::new()
             .bg(gpui_kit::transparent_black())
             .border_color(theme.border)
-            .h_7()
+            .h_6()
+            .text_size(crate::chrome::status_size())
             .py_0()
             .px_4()
             .left(div().child(note))
@@ -1539,7 +1529,7 @@ fn render_row(
             // The ring's center lines up with the ⋯ button above it.
             .pr(rem * 0.125)
             .rounded(theme.radius)
-            .text_sm()
+            .text_size(crate::chrome::label_size())
     };
     let content = || div().flex().items_center().gap_1().w_full().min_w_0();
     let element = match row {
@@ -1571,6 +1561,16 @@ fn render_row(
                                     IconName::ChevronRight
                                 })
                                 .xsmall(),
+                            ),
+                        )
+                        .child(
+                            super::icon_slot().child(
+                                gpui_kit::img(if *expanded {
+                                    crate::file_icons::OPEN
+                                } else {
+                                    crate::file_icons::FOLDER
+                                })
+                                .size_4(),
                             ),
                         )
                         .child(div().flex_1().min_w_0().truncate().child(label.clone()))
@@ -1616,8 +1616,16 @@ fn render_row(
                 .child(
                     content()
                         .children(guides(*depth))
-                        // Names line up with folder names beside them.
+                        // Reserve the disclosure lane used by folders.
                         .child(super::icon_slot())
+                        .child(
+                            super::icon_slot().child(
+                                gpui_kit::img(crate::file_icons::for_path(Path::new(
+                                    path.as_ref(),
+                                )))
+                                .size_4(),
+                            ),
+                        )
                         .child(
                             div()
                                 .flex_1()

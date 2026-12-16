@@ -175,7 +175,7 @@ pub(super) enum FileKind {
     /// An image Neon can draw, shown in the image viewer.
     Image,
     /// Any other attachment, opened in its default app.
-    Attachment,
+    Attachment(AttachmentKind),
 }
 
 /// Images GPUI decodes, so the viewer can show them.
@@ -183,13 +183,33 @@ const IMAGE_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "tif", "tiff", "ico",
 ];
 
-/// Files notes link to or embed, as Obsidian lists by default: other
-/// image formats, PDFs, audio, video and office documents. Code, archives
-/// and anything else stay out of the sidebar.
-const ATTACHMENT_EXTENSIONS: &[&str] = &[
-    "heic", "heif", "avif", "pdf", "mp3", "m4a", "wav", "aac", "flac", "ogg", "mp4", "mov", "m4v",
-    "webm", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key", "csv",
-];
+/// Attachments open externally, even when their icon represents an image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AttachmentKind {
+    Image,
+    Pdf,
+    Media,
+    Document,
+}
+
+fn attachment_kind(ext: &str) -> Option<AttachmentKind> {
+    let listed = |names: &[&str]| names.iter().any(|name| ext.eq_ignore_ascii_case(name));
+    if listed(&["heic", "heif", "avif"]) {
+        Some(AttachmentKind::Image)
+    } else if ext.eq_ignore_ascii_case("pdf") {
+        Some(AttachmentKind::Pdf)
+    } else if listed(&[
+        "mp3", "m4a", "wav", "aac", "flac", "ogg", "mp4", "mov", "m4v", "webm",
+    ]) {
+        Some(AttachmentKind::Media)
+    } else if listed(&[
+        "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key", "csv",
+    ]) {
+        Some(AttachmentKind::Document)
+    } else {
+        None
+    }
+}
 
 /// How the sidebar treats the file at `path`, or `None` if it does not
 /// list it. Decided by extension, without case.
@@ -202,10 +222,8 @@ pub(super) fn file_kind(path: &Path) -> Option<FileKind> {
         Some(FileKind::Markdown)
     } else if listed(IMAGE_EXTENSIONS) {
         Some(FileKind::Image)
-    } else if listed(ATTACHMENT_EXTENSIONS) {
-        Some(FileKind::Attachment)
     } else {
-        None
+        attachment_kind(ext).map(FileKind::Attachment)
     }
 }
 
@@ -765,7 +783,7 @@ mod tests {
         assert_eq!(file_kind(Path::new("a/photo.JPG")), Some(FileKind::Image));
         assert_eq!(
             file_kind(Path::new("a/scan.pdf")),
-            Some(FileKind::Attachment)
+            Some(FileKind::Attachment(AttachmentKind::Pdf))
         );
         assert_eq!(file_kind(Path::new("a/main.rs")), None);
         assert_eq!(file_kind(Path::new("a/README")), None);

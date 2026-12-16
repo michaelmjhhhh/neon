@@ -1,10 +1,12 @@
 //! The document window: a Markdown editor beside its live preview.
 
 mod change_tree;
+mod chrome;
 mod commit_graph;
 mod default_app;
 mod document_file;
 mod editor_pane;
+mod file_icons;
 mod find_bar;
 mod folder;
 mod folder_search;
@@ -102,6 +104,9 @@ pub struct Assets;
 
 impl gpui_kit::AssetSource for Assets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if let Some(bytes) = file_icons::asset(path) {
+            return Ok(Some(bytes.into()));
+        }
         match ExtraIcons.load(path)? {
             Some(data) => Ok(Some(data)),
             None => gpui_kit::assets::Assets.load(path),
@@ -111,6 +116,12 @@ impl gpui_kit::AssetSource for Assets {
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<gpui_kit::SharedString>> {
         let mut paths = gpui_kit::assets::Assets.list(path)?;
         paths.extend(ExtraIcons.list(path)?);
+        paths.extend(
+            file_icons::ICONS
+                .iter()
+                .filter(|name| name.starts_with(path))
+                .map(|name| (*name).into()),
+        );
         Ok(paths)
     }
 }
@@ -120,14 +131,11 @@ const INPUT_KEY_CONTEXT: &str = "Input";
 /// The sidebar's search field.
 const SEARCH_FIELD_KEY_CONTEXT: &str = "SearchField > Input";
 
-/// The base options for a document window. The workspace draws its own title
-/// bar, and macOS centers its window controls on the document sheet's header
-/// row. The 16 px controls center at 20 + 8 = 28 px: one sheet inset plus
-/// half the header height at the default rem size.
+/// The traffic lights sit on the midline of the 40-point title bar.
 pub fn window_options() -> WindowOptions {
     WindowOptions {
         titlebar: Some(TitlebarOptions {
-            traffic_light_position: Some(point(px(20.), px(20.))),
+            traffic_light_position: Some(point(px(12.), px(13.))),
             ..TitleBar::title_bar_options()
         }),
         ..TitleBar::window_options()

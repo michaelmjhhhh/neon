@@ -34,7 +34,7 @@ use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::tree::{Tree, TreeEntry, TreeEvent, TreeState};
 use gpui_kit::component::{ActiveTheme as _, TitleBar, WindowExt as _};
-use gpui_kit::component::{Disableable as _, Icon, IconName, Selectable as _, Sizable as _};
+use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle,
     Focusable, FontFeatures, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
@@ -155,22 +155,17 @@ pub struct OpenRecentFolder {
 const MIN_EAGER_PRESENT_INTERVAL: Duration = Duration::from_micros(16_600);
 
 /// The chrome margin around the document sheet, in rems.
-pub(crate) const SHEET_INSET_REMS: f32 = 0.5;
-/// The sheet header's height, in rems.
-pub(crate) const SHEET_HEADER_REMS: f32 = 2.5;
+pub(crate) const SHEET_INSET_REMS: f32 = 0.375;
+/// The window title bar height, in rems.
+pub(crate) const TITLE_BAR_REMS: f32 = 2.5;
 /// The narrowest a document pane gets beside another, in rems. In the
 /// Split layout its editor and preview get half each.
 const SPLIT_PANE_MIN_REMS: f32 = 20.;
 /// The sidebar's default width, in rems.
 pub(crate) const SIDEBAR_WIDTH_REMS: f32 = 15.;
-/// The sidebar's narrowest and widest, in rems. It is wider than the
-/// narrowest when its top row needs more; see
-/// [`Workspace::sidebar_min_width`].
+/// Five 24-point buttons, gaps and insets fit within the minimum.
 const SIDEBAR_MIN_WIDTH_REMS: f32 = 12.;
 const SIDEBAR_MAX_WIDTH_REMS: f32 = 22.;
-/// The space between the sidebar's top-row controls and what is beside
-/// them: the window controls on one side, the sheet on the other.
-const SIDEBAR_CONTROLS_INSET_REMS: f32 = 0.5;
 /// How the sidebar slides open and closed: critically damped, so the sheet
 /// never pushes past its resting edge, and settled within about half a
 /// pixel of the sidebar.
@@ -181,10 +176,8 @@ const SIDEBAR_SPRING: motion::Spring =
 /// enough that the eye finds the next line, as Obsidian's readable line
 /// length does.
 const EDITOR_MEASURE_CHARS: f32 = 80.;
-/// Where content may start beside the macOS window controls, measured from
-/// the window's leading edge: three 16 px controls from 20 px, their gaps,
-/// and a small clearance. Platform geometry: it does not follow the rem size.
-const WINDOW_CONTROLS_END: Pixels = gpui_kit::px(88.);
+/// Physical clearance for the macOS traffic lights.
+const WINDOW_CONTROLS_END: Pixels = gpui_kit::px(78.);
 /// The radius of the window's corners in full screen. Platform geometry: it
 /// does not follow the rem size.
 const FULLSCREEN_CORNER_RADIUS: Pixels = gpui_kit::px(20.);
@@ -218,7 +211,7 @@ impl LayoutMode {
         }
     }
 
-    /// The layout's button in the sheet header.
+    /// The layout button in the window title bar.
     fn id(self) -> &'static str {
         match self {
             Self::Editor => "layout-editor",
@@ -324,8 +317,6 @@ pub struct Workspace {
     search: Search,
     /// The active document's headings; see [`outline`].
     outline: Entity<OutlineView>,
-    /// The width the sidebar's view switch and toggle last laid out at.
-    sidebar_controls_width: Rc<Cell<Pixels>>,
     /// A heading a link to another note named, shown once the note is read.
     pending_heading: Option<String>,
     /// The sidebar and sheet widths, and the split between editor and
@@ -515,6 +506,10 @@ impl Workspace {
                     this.relint(cx);
                 }
             }),
+            #[cfg(target_os = "macos")]
+            cx.observe_global_in::<gpui_kit::component::Theme>(window, |_, window, cx| {
+                theme::sync_material(window, cx);
+            }),
             cx.observe_window_appearance(window, |_, window, cx| {
                 theme::apply_appearance(window, cx);
             }),
@@ -588,7 +583,6 @@ impl Workspace {
             history,
             search,
             outline,
-            sidebar_controls_width: Rc::default(),
             pending_heading: None,
             panes: cx.new(|_| ResizableState::default()),
             split: cx.new(|_| ResizableState::default()),
@@ -626,6 +620,8 @@ impl Workspace {
             _subscriptions: subscriptions,
         };
         theme::apply_appearance(window, cx);
+        #[cfg(target_os = "macos")]
+        theme::sync_material(window, cx);
         // A window that opens without its preview leaves it idle.
         workspace.sync_previews(cx);
         workspace.install_close_guard(window, cx);
@@ -2537,40 +2533,19 @@ impl Workspace {
         let can_open_folder = !reading && !self.is_busy();
         let can_paste = self.copied_entry.is_some();
 
-        // The window controls' row. It matches the sheet's margin, header
-        // and margin, so the controls and this toggle share the header's
-        // center line.
-        let controls_row = div().id("sidebar-title-bar").child(
-            TitleBar::new()
-                .h(window.rem_size() * (2. * SHEET_INSET_REMS + SHEET_HEADER_REMS))
-                .bg(theme.sidebar)
-                .border_color(gpui_kit::transparent_black())
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .justify_end()
-                        .pr(window.rem_size() * SIDEBAR_CONTROLS_INSET_REMS)
-                        .child(
-                            div()
-                                .relative()
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .gap_1()
-                                .child(switch)
-                                .child(sidebar_toggle(true, cx))
-                                .child(self.measure_sidebar_controls(cx)),
-                        ),
-                ),
-        );
+        let controls_row = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h_10()
+            .px_2()
+            .child(switch);
         if let Some(view) = git_view {
             return div()
                 .flex()
                 .flex_col()
                 .size_full()
                 .min_h_0()
-                .bg(theme.sidebar)
                 .text_color(theme.sidebar_foreground)
                 .child(controls_row)
                 .child(view)
@@ -2598,7 +2573,7 @@ impl Workspace {
                         .items_center()
                         .gap_1p5()
                         .min_w_0()
-                        .text_sm()
+                        .text_size(crate::chrome::label_size())
                         .child(
                             // The folder's name opens the others, as the
                             // vault name does in Obsidian. Not a Button: a
@@ -2769,9 +2744,6 @@ impl Workspace {
             .into_any_element()
         } else {
             let muted = theme.muted_foreground;
-            // Row icons sit a step below muted text, so the names lead and
-            // the column of icons stays in the background.
-            let faint = muted.opacity(0.75);
             let guide = theme.sidebar_border;
             let row_radius = theme.radius;
             // A press on a row marks itself here before the press reaches
@@ -2820,7 +2792,7 @@ impl Workspace {
                     })
                 })
                 .child(
-                    Tree::new(&self.tree, move |_, entry, selected, window, _| {
+                    Tree::new(&self.tree, move |_, entry, _, window, _| {
                         let item = entry.item();
                         let rem = window.rem_size();
                         let is_active = active.as_deref() == Some(item.id.as_ref());
@@ -2842,11 +2814,13 @@ impl Workspace {
                         let kind_icon = if entry.is_disabled() {
                             None
                         } else if entry.is_folder() {
-                            Some(AssetIcon::Folder)
-                        } else if is_markdown(Path::new(item.id.as_ref())) {
-                            Some(AssetIcon::FileText)
+                            Some(if entry.is_expanded() {
+                                crate::file_icons::OPEN
+                            } else {
+                                crate::file_icons::FOLDER
+                            })
                         } else {
-                            Some(AssetIcon::File)
+                            Some(crate::file_icons::for_path(Path::new(item.id.as_ref())))
                         };
                         // Notes go without `.md`. An attachment keeps its
                         // extension, muted, so `photo.png` reads apart from
@@ -2979,7 +2953,7 @@ impl Workspace {
                             .pl(rem * 0.25)
                             .pr_2()
                             .rounded(row_radius)
-                            .text_sm()
+                            .text_size(crate::chrome::label_size())
                             .accessibility_label(item.label.clone())
                             .child(
                                 div()
@@ -3009,16 +2983,7 @@ impl Workspace {
                                                 }),
                                             ))
                                             .children(kind_icon.map(|icon| {
-                                                icon_slot()
-                                                    .text_color(if selected {
-                                                        muted
-                                                    } else {
-                                                        faint
-                                                    })
-                                                    .child(
-                                                        gpui_kit::component::Icon::new(icon)
-                                                            .small(),
-                                                    )
+                                                icon_slot().child(gpui_kit::img(icon).size_4())
                                             }))
                                             .child(
                                                 div()
@@ -3165,7 +3130,6 @@ impl Workspace {
             .flex_col()
             .size_full()
             .min_h_0()
-            .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
             .child(controls_row)
             .children(header)
@@ -3205,6 +3169,9 @@ impl Workspace {
     }
 
     pub fn set_layout(&mut self, layout: LayoutMode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.showing_diff() {
+            self.close_diff(window, cx);
+        }
         // Choosing a layout leaves Zen, even for the one Zen started from.
         self.exit_zen(window, cx);
         if self.layout == layout {
@@ -3359,35 +3326,26 @@ impl Workspace {
         window.set_window_edited(self.tabs.iter().any(|tab| tab.document.is_dirty()));
     }
 
-    /// The sheet's header doubles as the window's title bar: it names the
-    /// document and whether it has unsaved edits, and its trailing edge holds
-    /// Save, then the view controls, then Settings.
-    fn render_sheet_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The window owns the strip even when a diff replaces the document.
+    fn render_title_bar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let is_dirty = self.tab().document.is_dirty();
         let rem = window.rem_size();
-        // With two or more documents open, tabs take the title's place and
-        // each marks its own unsaved edits.
-        let tabbed = self.tabs.len() > 1;
-        // The first tab's name lines up with the single title.
-        let leading = if tabbed { rem * 0.375 } else { rem };
-        // Where the sidebar leaves the window controls on this header, its
-        // content starts after them. They do not follow the rem size.
-        let leading = if window.is_fullscreen() {
-            leading
+        let leading = if cfg!(target_os = "macos") && !window.is_fullscreen() {
+            WINDOW_CONTROLS_END
         } else {
-            leading.max(WINDOW_CONTROLS_END - self.sheet_start(window, cx))
+            rem * 0.5
         };
+        // The strip follows the sheet, including while the sidebar slides.
+        // Keep the toggle beside the window controls when the sidebar closes.
+        let sidebar_end = self.sidebar_width(window, cx) * self.sidebar_shown;
+        let toggle_area = (sidebar_end - leading).max(rem * 2.);
+        let is_dirty = self.tab().document.is_dirty() && !self.showing_diff();
         let save_label = if self.tab().document.path().is_some() {
             "Save"
         } else {
             "Save…"
         };
 
-        let (stem, extension) = split_extension(&self.tab().document.display_name());
-
-        // Shown once there are edits to save, always in the same place: it
-        // leads the trailing controls, so it appears without moving them.
         let save_button = is_dirty.then(|| {
             Button::new("save-file")
                 .small()
@@ -3398,93 +3356,26 @@ impl Workspace {
                 .disabled(self.is_busy())
                 .on_click(cx.listener(|this, _, window, cx| this.save(&Save, window, cx)))
         });
-        // The single title, while no tabs take its place.
-        let title = (!tabbed).then(|| {
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .min_w_0()
-                .text_sm()
-                .when_some(
-                    self.folder.as_deref().filter(|_| !self.sidebar_visible),
-                    |this, folder| {
-                        this.child(
-                            div()
-                                .flex_shrink_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(theme.muted_foreground)
-                                .child(file_name(folder)),
-                        )
-                        .child(
-                            gpui_kit::component::Icon::new(IconName::ChevronRight)
-                                .xsmall()
-                                .flex_none()
-                                .text_color(theme.muted_foreground),
-                        )
-                    },
-                )
-                .child(
-                    // The name leads; its extension is recessive, so names that
-                    // share a type still differ at a glance.
-                    div()
-                        .flex()
-                        .flex_shrink_0()
-                        .max_w_80()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(stem),
-                        )
-                        .when_some(extension, |this, extension| {
-                            this.child(
-                                div()
-                                    .flex_none()
-                                    .text_color(theme.muted_foreground)
-                                    .child(extension),
-                            )
-                        }),
-                )
-        });
-
         TitleBar::new()
-            .h(rem * SHEET_HEADER_REMS)
+            .h(rem * TITLE_BAR_REMS)
             .pl(leading)
             .pr_2()
-            // The sheet paints the surface, so its rounded corners stay clean.
             .bg(gpui_kit::transparent_black())
-            .border_color(theme.border)
+            .border_color(gpui_kit::transparent_black())
             .child(
                 div()
                     .flex()
                     .flex_1()
-                    .items_center()
-                    .gap_2()
                     .min_w_0()
-                    .when(!self.sidebar_visible, |this| {
-                        this.child(sidebar_toggle(false, cx))
-                    })
-                    .children(title)
-                    .when(tabbed, |this| this.child(self.render_tab_strip(window, cx)))
-                    .when(is_dirty && !tabbed, |this| {
-                        // A dot and a word: the state does not rely on color.
-                        // With tabs, each tab marks its own edits.
-                        this.child(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .gap_1p5()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(div().size_1p5().rounded_full().bg(theme.primary))
-                                .child("Edited"),
-                        )
-                    }),
+                    .items_center()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .w(toggle_area)
+                            .child(sidebar_toggle(self.sidebar_visible, cx)),
+                    )
+                    .child(self.render_tab_strip(window, cx)),
             )
             .child(
                 // Save stands apart from the icon row: it acts on the
@@ -3494,7 +3385,8 @@ impl Workspace {
                     .flex_none()
                     .items_center()
                     .gap_3()
-                    .children(save_button)
+                    // One stable slot for Save… and its spinner. Empty space stays draggable.
+                    .child(div().flex().justify_end().w_24().children(save_button))
                     .child(
                         // The layouts, Zen and Settings share one row at one
                         // spacing, so the icons fall on an even rhythm. Quiet
@@ -3507,8 +3399,8 @@ impl Workspace {
                             .items_center()
                             .gap_1()
                             .children(LayoutMode::ALL.map(|mode| {
-                                let current = mode == self.layout;
-                                header_icon_button(
+                                let current = !self.showing_diff() && mode == self.layout;
+                                crate::chrome::icon_button(
                                     mode.id(),
                                     mode.icon(),
                                     mode.label(),
@@ -3523,9 +3415,10 @@ impl Workspace {
                                     },
                                 ))
                             }))
+                            .child(div().w_px().h_4().mx_1().bg(theme.border))
                             .child(zen_mode::enter_zen_button(cx))
                             .child(
-                                header_icon_button(
+                                crate::chrome::icon_button(
                                     "settings",
                                     IconName::Settings,
                                     "Settings…",
@@ -3543,45 +3436,11 @@ impl Workspace {
             )
     }
 
-    /// Records the width of the sidebar's switch and toggle as they lay
-    /// out, so the sidebar never gets narrower than they need; see
-    /// [`Self::sidebar_min_width`]. A change redraws the panes with the new
-    /// minimum.
-    fn measure_sidebar_controls(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let measured = self.sidebar_controls_width.clone();
-        let workspace = cx.weak_entity();
-        gpui_kit::canvas(
-            move |bounds, _, cx| {
-                if measured.replace(bounds.size.width) != bounds.size.width {
-                    // Not while laying out: the panes take it next frame.
-                    cx.defer(move |cx| {
-                        workspace.update(cx, |_, cx| cx.notify()).ok();
-                    });
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0()
-    }
-
-    /// The narrowest the sidebar gets: its usual minimum, or wider when its
-    /// view switch and toggle need more room beside the window controls, as
-    /// with every view of a folder in a Git repository.
-    fn sidebar_min_width(&self, window: &Window) -> Pixels {
-        let rem = window.rem_size();
-        let controls = WINDOW_CONTROLS_END
-            + rem * SIDEBAR_CONTROLS_INSET_REMS
-            + self.sidebar_controls_width.get()
-            + rem * SIDEBAR_CONTROLS_INSET_REMS;
-        controls.max(rem * SIDEBAR_MIN_WIDTH_REMS)
-    }
-
     /// The sidebar's width when open: the one it was left at, within its
     /// bounds.
     fn sidebar_width(&self, window: &Window, cx: &App) -> Pixels {
         let rem = window.rem_size();
-        let min = self.sidebar_min_width(window);
+        let min = rem * SIDEBAR_MIN_WIDTH_REMS;
         let max = (rem * SIDEBAR_MAX_WIDTH_REMS).max(min);
         // The group fits its panels to its width as it lays out, so a window
         // resized while the sidebar was hidden scales the width it returns
@@ -3598,13 +3457,6 @@ impl Workspace {
     /// Whether the sidebar is on its way open or closed.
     fn sidebar_sliding(&self) -> bool {
         self.sidebar_shown != sidebar_target(self.sidebar_visible)
-    }
-
-    /// Where the sheet starts from the window's leading edge: after the
-    /// sidebar, or one inset in without it.
-    fn sheet_start(&self, window: &Window, cx: &App) -> Pixels {
-        let shown = self.sidebar_shown;
-        self.sidebar_width(window, cx) * shown + window.rem_size() * SHEET_INSET_REMS * (1. - shown)
     }
 
     /// The folder sidebar beside the document sheet. Without the sidebar the
@@ -3624,7 +3476,7 @@ impl Workspace {
                 resizable_panel()
                     .size(window.rem_size() * SIDEBAR_WIDTH_REMS)
                     .size_range({
-                        let min = self.sidebar_min_width(window);
+                        let min = window.rem_size() * SIDEBAR_MIN_WIDTH_REMS;
                         min..(window.rem_size() * SIDEBAR_MAX_WIDTH_REMS).max(min)
                     })
                     .child(
@@ -3643,14 +3495,10 @@ impl Workspace {
 
     /// The sidebar part way open. It slides in from the window's edge at its
     /// full width, cut off where it ends, so its rows keep their layout, and
-    /// fades as it goes. Its controls pass under the window's rather than
-    /// over them. On its way out it takes no clicks, and the resize handle
-    /// waits for it to settle.
+    /// fades as it goes. On its way out it takes no clicks.
     fn render_sliding_panes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let rem = window.rem_size();
         let shown = self.sidebar_shown;
         let width = self.sidebar_width(window, cx);
-        let theme = cx.theme();
         div()
             .flex()
             .size_full()
@@ -3675,17 +3523,6 @@ impl Workspace {
                                     .cached(StyleRefinement::default().size_full()),
                             ),
                     )
-                    .when(!window.is_fullscreen(), |this| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .w(WINDOW_CONTROLS_END)
-                                .h(rem * (2. * SHEET_INSET_REMS + SHEET_HEADER_REMS))
-                                .bg(theme.sidebar),
-                        )
-                    })
                     .when(!self.sidebar_visible, |this| {
                         this.child(div().absolute().inset_0().occlude())
                     }),
@@ -3810,7 +3647,46 @@ impl Workspace {
                         cx.listener(|this, _, window, cx| this.focus_other_pane(window, cx)),
                     )
                 })
-                .child(self.render_document(tab, side, window, cx))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_none()
+                        .h(gpui_kit::rems(crate::chrome::PANE_HEADER_REMS))
+                        .px_3()
+                        .border_b_1()
+                        .border_color(border)
+                        .text_size(crate::chrome::label_size())
+                        .text_color(if focused {
+                            cx.theme().foreground
+                        } else {
+                            cx.theme().muted_foreground
+                        })
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(tab.document.display_name()),
+                        )
+                        .when(tab.document.is_dirty(), |header| {
+                            header.child(
+                                div()
+                                    .flex_none()
+                                    .ml_1p5()
+                                    .size_1p5()
+                                    .rounded_full()
+                                    .bg(cx.theme().primary),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.render_document(tab, side, window, cx)),
+                )
                 .when(dragging, |this| {
                     this.child(
                         div()
@@ -3931,21 +3807,16 @@ impl Workspace {
         }
     }
 
-    /// The document as one sheet: its header, the document panes, and a
-    /// footer with facts about the text.
+    /// The sheet holds the document panes or a Git view and its own footer.
     fn render_sheet(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         // A change or commit picked in the sidebar takes the document's
         // place; the document's panes are then not built at all.
         let panes = (!self.showing_diff()).then(|| self.render_documents(window, cx));
 
         let (header, panes, footer) = match panes {
-            Some(panes) => (
-                self.render_sheet_header(window, cx).into_any_element(),
-                panes,
-                self.render_sheet_footer(cx).into_any_element(),
-            ),
+            Some(panes) => (None, panes, self.render_sheet_footer(cx).into_any_element()),
             None => (
-                self.render_diff_header(window, cx),
+                Some(self.render_diff_header(window, cx)),
                 self.render_diff_body(cx),
                 self.render_diff_footer(cx),
             ),
@@ -3954,7 +3825,8 @@ impl Workspace {
         div()
             .size_full()
             .min_w_0()
-            .p(window.rem_size() * SHEET_INSET_REMS)
+            .pr(window.rem_size() * SHEET_INSET_REMS)
+            .pb(window.rem_size() * SHEET_INSET_REMS)
             // The sidebar's rows already end one inset short of its edge.
             .pl(window.rem_size() * SHEET_INSET_REMS * (1. - self.sidebar_shown))
             .child(
@@ -3967,7 +3839,7 @@ impl Workspace {
                     .border_color(theme.border)
                     .bg(theme.background)
                     .overflow_hidden()
-                    .child(header)
+                    .children(header)
                     .child(div().flex_1().min_h_0().child(panes))
                     .child(footer),
             )
@@ -3988,7 +3860,8 @@ impl Workspace {
         StatusBar::new()
             .bg(gpui_kit::transparent_black())
             .border_color(theme.border)
-            .h_7()
+            .h_6()
+            .text_size(crate::chrome::status_size())
             .py_0()
             .px_4()
             .gap_4()
@@ -4069,7 +3942,18 @@ impl Render for Workspace {
         } else if self.zen.is_some() {
             self.render_zen(window, cx).into_any_element()
         } else {
-            self.render_panes(window, cx)
+            div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(self.render_title_bar(window, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.render_panes(window, cx)),
+                )
+                .into_any_element()
         };
         let theme = cx.theme();
         div()
@@ -4274,45 +4158,16 @@ fn fullscreen_corners() -> [gpui_kit::Div; 4] {
     ]
 }
 
-/// One of the sheet header's icon buttons: quiet, in the muted color unless
-/// `current` marks it as the layout in use.
-fn header_icon_button(
-    id: &'static str,
-    icon: impl Into<Icon>,
-    label: &'static str,
-    action: &dyn gpui_kit::Action,
-    current: bool,
-    cx: &Context<Workspace>,
-) -> Button {
-    Button::new(id)
-        .small()
-        .ghost()
-        .icon(icon)
-        .selected(current)
-        .when(!current, |this| {
-            this.text_color(cx.theme().muted_foreground)
-        })
-        .accessibility_label(label)
-        .tooltip_with_action(label, action, Some(KEY_CONTEXT))
-}
-
-/// The sidebar's show/hide control. It sits at the sidebar's top trailing
-/// corner while the sidebar shows, and in the sheet's header otherwise.
+/// The title bar keeps the toggle in the same position in both states.
 fn sidebar_toggle(sidebar_visible: bool, cx: &Context<Workspace>) -> Button {
     let (id, icon, label) = if sidebar_visible {
         ("hide-sidebar", IconName::PanelLeftClose, "Hide sidebar")
     } else {
         ("show-sidebar", IconName::PanelLeftOpen, "Show sidebar")
     };
-    Button::new(id)
-        .small()
-        .ghost()
-        .icon(icon)
-        .accessibility_label(label)
-        .tooltip_with_action(label, &ToggleSidebar, Some(KEY_CONTEXT))
-        .on_click(
-            cx.listener(|this, _, window, cx| this.toggle_sidebar(&ToggleSidebar, window, cx)),
-        )
+    crate::chrome::icon_button(id, icon, label, &ToggleSidebar, false, cx).on_click(
+        cx.listener(|this, _, window, cx| this.toggle_sidebar(&ToggleSidebar, window, cx)),
+    )
 }
 
 /// Scroll `editor` by a wheel turned over the margins beside it.

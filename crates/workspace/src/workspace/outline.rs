@@ -389,7 +389,7 @@ impl Render for OutlineView {
                         .pl(rem * 0.25)
                         .pr(rem * 0.5)
                         .rounded(radius)
-                        .text_sm()
+                        .text_size(crate::chrome::label_size())
                         .selected(selected)
                         .accessibility_label(text.clone())
                         .on_click(move |_, window, cx| {

@@ -27,7 +27,7 @@ use crate::settings_file;
 use crate::theme::{self, Appearance};
 use crate::typography::{Pane, Typography};
 use crate::workspace::{
-    CloseSettings, LayoutMode, SHEET_HEADER_REMS, SHEET_INSET_REMS, SIDEBAR_WIDTH_REMS,
+    CloseSettings, LayoutMode, SHEET_INSET_REMS, SIDEBAR_WIDTH_REMS, TITLE_BAR_REMS,
 };
 
 /// The reading column's width: wide enough for a label and a font picker.
@@ -190,7 +190,7 @@ impl SettingsView {
         });
     }
 
-    /// The window controls' row on the chrome, then one row per section.
+    /// The settings navigation keeps the file sidebar's width.
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         div()
@@ -201,24 +201,16 @@ impl SettingsView {
                 .sidebar_width
                 .unwrap_or_else(|| window.rem_size() * SIDEBAR_WIDTH_REMS))
             .h_full()
-            .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
             .child(
-                TitleBar::new()
-                    .h(window.rem_size() * (2. * SHEET_INSET_REMS + SHEET_HEADER_REMS))
-                    .bg(theme.sidebar)
-                    .border_color(gpui_kit::transparent_black()),
-            )
-            .child(
-                // Lines up with the folder name the sidebar shows otherwise.
                 div()
                     .flex()
                     .items_center()
-                    .h_8()
+                    .h_10()
                     .mx_2()
                     .pl_1()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(crate::chrome::label_size())
+                    .font_weight(FontWeight::MEDIUM)
                     .child("Settings"),
             )
             .child(
@@ -246,7 +238,7 @@ impl SettingsView {
                                     .w_full()
                                     .items_center()
                                     .gap_2()
-                                    .text_sm()
+                                    .text_size(crate::chrome::label_size())
                                     .child(
                                         Icon::new(section.icon()).small().text_color(if selected {
                                             accent
@@ -274,7 +266,7 @@ impl SettingsView {
             )
     }
 
-    /// The section on the document sheet, under a header with its title.
+    /// The active settings section on the document sheet.
     fn render_sheet(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match self.section {
             Section::Appearance => self.render_appearance(cx).into_any_element(),
@@ -284,7 +276,7 @@ impl SettingsView {
         };
         let theme = cx.theme();
         let inset = window.rem_size() * SHEET_INSET_REMS;
-        div().flex_1().min_w_0().h_full().p(inset).pl_0().child(
+        div().flex_1().min_w_0().h_full().pr(inset).pb(inset).child(
             div()
                 .flex()
                 .flex_col()
@@ -294,39 +286,6 @@ impl SettingsView {
                 .border_color(theme.border)
                 .bg(theme.background)
                 .overflow_hidden()
-                .child(
-                    TitleBar::new()
-                        .h(window.rem_size() * SHEET_HEADER_REMS)
-                        .pl_4()
-                        .pr_2()
-                        .bg(gpui_kit::transparent_black())
-                        .border_color(theme.border)
-                        .child(
-                            div()
-                                .flex()
-                                .flex_1()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(self.section.title()),
-                                )
-                                .child(
-                                    Button::new("close-settings")
-                                        .small()
-                                        .label("Done")
-                                        .tooltip_with_action(
-                                            "Close settings",
-                                            &CloseSettings,
-                                            Some(SETTINGS_KEY_CONTEXT),
-                                        )
-                                        .on_click(|_, window, cx| {
-                                            window.dispatch_action(Box::new(CloseSettings), cx)
-                                        }),
-                                ),
-                        ),
-                )
                 .child(
                     div().flex_1().min_h_0().child(
                         div()
@@ -338,6 +297,12 @@ impl SettingsView {
                                     .flex()
                                     .flex_col()
                                     .gap_8()
+                                    .child(
+                                        div()
+                                            .text_lg()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(self.section.title()),
+                                    )
                                     .w_full()
                                     .max_w(rems(COLUMN_REMS))
                                     .mx_auto()
@@ -1165,7 +1130,36 @@ impl Render for SettingsView {
             .track_focus(&self.focus_handle)
             .flex()
             .size_full()
-            .child(self.render_sidebar(window, cx))
-            .child(self.render_sheet(window, cx))
+            .flex_col()
+            .child(
+                TitleBar::new()
+                    .h(window.rem_size() * TITLE_BAR_REMS)
+                    .bg(gpui_kit::transparent_black())
+                    .border_color(gpui_kit::transparent_black())
+                    .pr_2()
+                    .child(
+                        div().flex().flex_1().justify_end().child(
+                            Button::new("close-settings")
+                                .small()
+                                .label("Done")
+                                .tooltip_with_action(
+                                    "Close settings",
+                                    &CloseSettings,
+                                    Some(SETTINGS_KEY_CONTEXT),
+                                )
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(CloseSettings), cx)
+                                }),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_sidebar(window, cx))
+                    .child(self.render_sheet(window, cx)),
+            )
     }
 }

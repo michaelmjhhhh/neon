@@ -883,7 +883,7 @@ fn render_row(
             .pl(rem * 0.25)
             .pr(rem * 0.5)
             .rounded(theme.radius)
-            .text_sm()
+            .text_size(crate::chrome::label_size())
     };
     let content = || div().flex().items_center().gap_1().w_full().min_w_0();
     let element = match row {

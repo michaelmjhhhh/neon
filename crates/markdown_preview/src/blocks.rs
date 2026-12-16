@@ -40,8 +40,8 @@ const MAX_READING_WIDTH_REMS: f32 = 38.;
 
 /// Leading for running text. A little more than the UI's, so paragraphs set
 /// in a serif stay open and easy to track from line to line.
-const BODY_LINE_HEIGHT: f32 = 1.7;
-/// Notes are set smaller than the text, and closer: a 1.7 leading at
+const BODY_LINE_HEIGHT: f32 = 1.62;
+/// Notes are set smaller than the text, and closer: body leading at
 /// their size leaves each wrapped line floating apart from the next.
 const NOTE_LINE_HEIGHT: f32 = 1.5;
 
@@ -129,7 +129,7 @@ pub(crate) fn render_block(
             div()
                 .w_full()
                 .when(column_insets.is_none() && *readable_line_length, |this| {
-                    this.max_w(rems(MAX_READING_WIDTH_REMS))
+                    this.max_w(rems(MAX_READING_WIDTH_REMS * font_scale))
                 })
                 .map(|this| {
                     if continues_list {
@@ -140,7 +140,7 @@ pub(crate) fn render_block(
                     } else if heading_level.is_some() || is_note {
                         this.pb_2()
                     } else {
-                        this.pb_4()
+                        this.pb(rems(0.875 * font_scale))
                     }
                 })
                 .child(content),
@@ -225,9 +225,9 @@ impl<'a> BlockRenderer<'a> {
                 success: theme.success,
                 warning: theme.warning,
                 danger: theme.danger,
-                table_head: theme.table_head,
-                code_background: theme.group_box,
-                quote_border: theme.muted_foreground.opacity(0.4),
+                table_head: theme.foreground.opacity(0.045),
+                code_background: theme.foreground.opacity(0.04),
+                quote_border: theme.foreground.opacity(0.24),
                 radius: theme.radius,
                 radius_lg: theme.radius_lg,
                 mono_font_family: theme.mono_font_family.clone(),
@@ -310,36 +310,36 @@ impl<'a> BlockRenderer<'a> {
             // Semibold where the face has it: headings lead by size and
             // space, not by weight alone.
             .font_weight(match level {
-                1..=3 => FontWeight::SEMIBOLD,
+                1..=4 => FontWeight::SEMIBOLD,
                 _ => FontWeight::MEDIUM,
             })
             // A gentle scale over the body size, so a title stands out
             // without dwarfing the paragraph under it.
             .map(|this| match level {
                 1 => this
-                    .pt_2()
-                    .line_height(relative(1.15))
-                    .text_size(rems(1.5 * scale)),
-                2 => this
-                    .pt_6()
+                    .pt(rems(0.5 * scale))
                     .line_height(relative(1.25))
-                    .text_size(rems(1.3 * scale)),
-                3 => this
-                    .pt_4()
+                    .text_size(rems(1.625 * scale)),
+                2 => this
+                    .pt(rems(scale))
                     .line_height(relative(1.3))
-                    .text_size(rems(1.15 * scale)),
+                    .text_size(rems(1.3125 * scale)),
+                3 => this
+                    .pt(rems(0.75 * scale))
+                    .line_height(relative(1.35))
+                    .text_size(rems(1.125 * scale)),
                 4 => this
-                    .pt_2()
+                    .pt(rems(0.625 * scale))
                     .line_height(relative(1.4))
-                    .text_size(rems(1.05 * scale)),
+                    .text_size(rems(1.0625 * scale)),
                 5 => this
-                    .pt_2()
+                    .pt(rems(0.625 * scale))
                     .line_height(relative(1.4))
                     .text_size(rems(scale)),
                 _ => this
-                    .pt_2()
+                    .pt(rems(0.625 * scale))
                     .line_height(relative(1.4))
-                    .text_size(rems(0.875 * scale))
+                    .text_size(rems(0.9375 * scale))
                     .text_color(self.palette.muted_foreground),
             })
             .child(text)
@@ -472,38 +472,54 @@ impl<'a> BlockRenderer<'a> {
 
     fn render_code(&mut self, code: &CodeBlock) -> AnyElement {
         let scroll_id = self.next_id("code");
+        let copy_id = self.next_id("copy-code");
         let palette = &self.palette;
+        // Keep the copy target outside the horizontal scroller. The button
+        // stays visible for keyboard navigation, even without a pointer.
+        let copy = gpui_kit::component::clipboard::Clipboard::new(copy_id)
+            .value(SharedString::from(code.code().clone()))
+            .accessibility_label("Copy code")
+            .tooltip("Copy code");
         div()
             .flex()
             .flex_col()
+            .min_w_0()
             .rounded(palette.radius_lg)
             .border_1()
             .border_color(palette.border)
             .bg(palette.code_background)
             .overflow_hidden()
-            .when_some(code.language(), |this, language| {
-                this.child(
-                    div()
-                        .px_4()
-                        .pt_2p5()
-                        .text_xs()
-                        .text_color(palette.muted_foreground)
-                        .child(SharedString::from(language.clone())),
-                )
-            })
             .child(
-                // A block child is laid out at the box's width, so long lines
-                // would never overflow it; as a flex item that does not
-                // shrink, the code keeps its own width and scrolls sideways.
-                // Restricted to that axis, a vertical scroll over the block
-                // moves the page, not the code.
+                div()
+                    .flex()
+                    .items_center()
+                    .pl_4()
+                    .pr_2()
+                    .pt_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(palette.muted_foreground)
+                            .children(
+                                code.language()
+                                    .map(|language| SharedString::from(language.clone())),
+                            ),
+                    )
+                    .child(copy.xsmall()),
+            )
+            // The code owns the full width and scrolls independently of the controls.
+            .child(
                 div()
                     .id(scroll_id)
                     .flex()
                     .overflow_x_scroll()
                     .restrict_scroll_to_axis()
                     .px_4()
-                    .py_3()
+                    .pt_1()
+                    .pb_2()
                     .font_family(palette.mono_font_family.clone())
                     .text_size(rems(0.8125 * self.font_scale))
                     .line_height(relative(1.6))
@@ -549,7 +565,9 @@ impl<'a> BlockRenderer<'a> {
             .px_4()
             .py_3()
             .rounded(palette.radius_lg)
-            .bg(color.opacity(0.1))
+            .border_1()
+            .border_color(color.opacity(0.18))
+            .bg(color.opacity(0.075))
             .line_height(relative(self.line_height))
             .child(
                 div()
@@ -624,6 +642,16 @@ impl<'a> BlockRenderer<'a> {
 
     fn render_list_items(&mut self, list: &MarkdownList, range: Range<usize>) -> AnyElement {
         let first_item = range.start;
+        // Size every chunk from the whole list, so 9 and 10 share a text edge.
+        let lane = match list.start() {
+            Some(start) => {
+                let last = start.saturating_add(list.items().len().saturating_sub(1) as u64);
+                let digits = last.checked_ilog10().unwrap_or(0) + 1;
+                (digits as f32 * 0.6 + 0.5) * self.font_scale
+            }
+            None => self.font_scale,
+        }
+        .max(1.);
         let items: Vec<_> = list.items()[range]
             .iter()
             .enumerate()
@@ -656,7 +684,14 @@ impl<'a> BlockRenderer<'a> {
                     .line_height(relative(self.line_height))
                     .when(done, |this| this.text_color(self.palette.muted_foreground))
                     // A fixed lane keeps item text aligned whatever the marker.
-                    .child(div().flex_none().w_6().flex().justify_end().child(marker))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(rems(lane))
+                            .flex()
+                            .justify_end()
+                            .child(marker),
+                    )
                     .child(div().flex_1().min_w_0().child(content))
                     .into_any_element()
             })

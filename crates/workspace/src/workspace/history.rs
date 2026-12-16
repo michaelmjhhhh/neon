@@ -14,7 +14,7 @@ use gpui_kit::component::empty::{Empty, EmptyHeader, EmptyMedia, EmptyTitle};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, TitleBar};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
 use gpui_kit::{
     AnyElement, AppContext as _, BorderStyle, Bounds, ContentMask, Context, Entity, FontFeatures,
     FontWeight, Hsla, IntoElement, ParentElement as _, PathBuilder, Pixels, SharedString,
@@ -23,7 +23,7 @@ use gpui_kit::{
 };
 
 use super::changes::SidebarView;
-use super::{SHEET_HEADER_REMS, Workspace, format_count, sentence, sidebar_empty_state};
+use super::{Workspace, format_count, sentence, sidebar_empty_state};
 use crate::commit_graph::{self, Edge, GraphRow, Height};
 use crate::git::{CommitInfo, GitError, RefLabel};
 
@@ -365,7 +365,7 @@ impl Workspace {
                                                 .gap_2()
                                                 .h(rem * 1.25)
                                                 .min_w_0()
-                                                .text_sm()
+                                                .text_size(crate::chrome::label_size())
                                                 .child(
                                                     div()
                                                         .flex_1()
@@ -434,8 +434,12 @@ impl Workspace {
         });
         let tnum = FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]));
 
-        TitleBar::new()
-            .h(window.rem_size() * SHEET_HEADER_REMS)
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .border_b_1()
+            .h(window.rem_size() * crate::chrome::PANE_HEADER_REMS)
             .pl_4()
             .pr_2()
             .bg(gpui_kit::transparent_black())
@@ -446,7 +450,7 @@ impl Workspace {
                     .min_w_0()
                     .pr_4()
                     .truncate()
-                    .text_sm()
+                    .text_size(crate::chrome::label_size())
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(commit.map_or_else(String::new, |c| c.subject().to_string())),
             )
@@ -519,7 +523,7 @@ impl Workspace {
             .size_full()
             .child(
                 div()
-                    .text_sm()
+                    .text_size(crate::chrome::label_size())
                     .text_color(cx.theme().muted_foreground)
                     .child(error.clone()),
             )
@@ -579,7 +583,8 @@ impl Workspace {
         StatusBar::new()
             .bg(gpui_kit::transparent_black())
             .border_color(theme.border)
-            .h_7()
+            .h_6()
+            .text_size(crate::chrome::status_size())
             .py_0()
             .px_4()
             .left(
