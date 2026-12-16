@@ -27,11 +27,95 @@ use crate::settings_file;
 use crate::theme::{self, Appearance};
 use crate::typography::{Pane, Typography};
 use crate::workspace::{
-    CloseSettings, LayoutMode, SHEET_INSET_REMS, SIDEBAR_WIDTH_REMS, TITLE_BAR_REMS,
+    CloseSettings, LayoutMode, SHEET_INSET_REMS, SIDEBAR_MIN_WIDTH_REMS, SIDEBAR_WIDTH_REMS,
+    TITLE_BAR_REMS,
 };
 
-/// The reading column's maximum width: wide enough for labels, controls, and choice cards.
-const COLUMN_REMS: f32 = 42.;
+/// Minimum inner reading width once the sheet has room to center the column.
+const INNER_MIN_REMS: f32 = 38.;
+/// Maximum inner reading width on large displays, avoiding long label-to-control scans.
+const INNER_MAX_REMS: f32 = 45.5;
+/// Share of the sheet's inner width the reading column targets between min and max.
+const COLUMN_SHEET_SHARE: f32 = 0.78;
+/// Horizontal padding inside the column: 20px on compact windows, 36px on wide ones.
+const PAD_X_MIN_REMS: f32 = 1.25;
+const PAD_X_MAX_REMS: f32 = 2.25;
+const PAD_X_SHEET_SHARE: f32 = 0.04;
+/// Choice-card thumbnail aspect ratio and bounds, scaled from the card's width.
+const THUMBNAIL_ASPECT: f32 = 0.46;
+const THUMBNAIL_MIN_REMS: f32 = 4.5;
+const THUMBNAIL_MAX_REMS: f32 = 5.75;
+/// Typography picker width as a share of inner column width.
+const PICKER_COLUMN_SHARE: f32 = 0.34;
+const PICKER_MIN_REMS: f32 = 11.5;
+const PICKER_MAX_REMS: f32 = 15.;
+/// Minimum width reserved for the Settings sheet before clamping a wide sidebar.
+const SHEET_MIN_REMS: f32 = 28.;
+
+/// Responsive layout metrics derived from the current window viewport, in rems.
+/// Keeps typography on the fixed macOS/rem scale while adapting column width,
+/// padding, vertical rhythm, and media proportions smoothly as the window scales.
+#[derive(Clone, Copy)]
+struct SettingsLayout {
+    sidebar_rems: f32,
+    column_rems: f32,
+    pad_x_rems: f32,
+    header_pt_rems: f32,
+    header_pb_rems: f32,
+    body_pt_rems: f32,
+    body_pb_rems: f32,
+    section_gap_rems: f32,
+    thumbnail_height_rems: f32,
+    picker_width_rems: f32,
+}
+
+impl SettingsLayout {
+    fn for_window(sidebar_width: Option<gpui_kit::Pixels>, window: &Window) -> Self {
+        let rem = f32::from(window.rem_size()).max(1.);
+        let viewport = window.viewport_size();
+        let vp_w = f32::from(viewport.width) / rem;
+        let vp_h = f32::from(viewport.height) / rem;
+
+        // Preserve the workspace sidebar's exact resting edge unless a wide sidebar
+        // (or large zoom level) would squeeze the Settings sheet below SHEET_MIN_REMS.
+        let raw_sidebar = sidebar_width.map_or(SIDEBAR_WIDTH_REMS, |width| f32::from(width) / rem);
+        let sidebar_cap = (vp_w - SHEET_MIN_REMS - SHEET_INSET_REMS).max(SIDEBAR_MIN_WIDTH_REMS);
+        let sidebar_rems = raw_sidebar.min(sidebar_cap).max(SIDEBAR_MIN_WIDTH_REMS);
+
+        let sheet_rems = (vp_w - sidebar_rems - SHEET_INSET_REMS).max(24.);
+        let pad_x_rems = (sheet_rems * PAD_X_SHEET_SHARE).clamp(PAD_X_MIN_REMS, PAD_X_MAX_REMS);
+        // Compute inner width first so widening the window never shrinks cards or pickers.
+        let avail_inner_rems = (sheet_rems - 2. * pad_x_rems).max(20.);
+        let inner_rems = (avail_inner_rems * COLUMN_SHEET_SHARE)
+            .clamp(INNER_MIN_REMS, INNER_MAX_REMS)
+            .min(avail_inner_rems);
+        let column_rems = inner_rems + 2. * pad_x_rems;
+
+        // Three equal choice cards with gap_3 (0.75rem * 2) and p_1p5 (0.375rem * 2) per card.
+        let thumb_width_rems = ((inner_rems - 1.5) / 3. - 0.75).max(7.);
+        let thumbnail_height_rems =
+            (thumb_width_rems * THUMBNAIL_ASPECT).clamp(THUMBNAIL_MIN_REMS, THUMBNAIL_MAX_REMS);
+        let picker_width_rems =
+            (inner_rems * PICKER_COLUMN_SHARE).clamp(PICKER_MIN_REMS, PICKER_MAX_REMS);
+
+        // Relax vertical breathing room smoothly from compact (560px) to tall (880px+) windows.
+        let t = ((vp_h - 35.) / 20.).clamp(0., 1.);
+        let lerp = |a: f32, b: f32| a + (b - a) * t;
+
+        Self {
+            sidebar_rems,
+            column_rems,
+            pad_x_rems,
+            header_pt_rems: lerp(1.0, 1.375),
+            header_pb_rems: lerp(0.75, 1.0),
+            body_pt_rems: lerp(1.0, 1.5),
+            body_pb_rems: lerp(2.0, 3.0),
+            section_gap_rems: lerp(1.25, 1.5),
+            thumbnail_height_rems,
+            picker_width_rems,
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -76,6 +160,8 @@ pub(crate) struct LineNumbersChanged(pub(crate) bool);
 pub(crate) struct RelativeLineNumbersChanged(pub(crate) bool);
 
 pub(crate) struct SettingsView {
+    /// Whether Settings is currently shown, so resize updates skip work while closed.
+    open: bool,
     /// The workspace sidebar's width, so the sheet's edge stays put as
     /// Settings opens. Unset, the sidebar's default.
     sidebar_width: Option<gpui_kit::Pixels>,
@@ -101,7 +187,7 @@ pub(crate) struct SettingsView {
     shortcut_query: Entity<InputState>,
     shortcuts: Vec<shortcuts::Group>,
     focus_handle: FocusHandle,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<LineNumbersChanged> for SettingsView {}
@@ -129,9 +215,16 @@ impl SettingsView {
                     cx.notify();
                 }
             }),
+            // Recompute responsive column, padding and card proportions on resize.
+            cx.observe_window_bounds(window, |this, _, cx| {
+                if this.open {
+                    cx.notify();
+                }
+            }),
         ];
         let saved = settings_file::saved(cx);
         Self {
+            open: false,
             sidebar_width: None,
             section: Section::Appearance,
             typography,
@@ -166,6 +259,7 @@ impl SettingsView {
 
     /// Keep picker entities only while their settings section is visible.
     pub(crate) fn set_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = open;
         // Another window may have changed the saved settings since this opened.
         if open {
             if self.shortcuts.is_empty() {
@@ -203,16 +297,19 @@ impl SettingsView {
         }
     }
 
-    /// The settings navigation keeps the file sidebar's width.
-    fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The settings navigation keeps the file sidebar's width, capped on narrow windows.
+    fn render_sidebar(
+        &self,
+        layout: SettingsLayout,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme();
         div()
             .flex()
             .flex_col()
             .flex_none()
-            .w(self
-                .sidebar_width
-                .unwrap_or_else(|| window.rem_size() * SIDEBAR_WIDTH_REMS))
+            .w(window.rem_size() * layout.sidebar_rems)
             .h_full()
             .text_color(theme.sidebar_foreground)
             .child(
@@ -279,12 +376,17 @@ impl SettingsView {
     }
 
     /// The active settings section on the document sheet.
-    fn render_sheet(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sheet(
+        &self,
+        layout: SettingsLayout,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let body = match self.section {
-            Section::Appearance => self.render_appearance(cx).into_any_element(),
-            Section::Typography => self.render_typography(cx).into_any_element(),
-            Section::Editor => self.render_editor(cx).into_any_element(),
-            Section::Shortcuts => self.render_shortcuts(cx),
+            Section::Appearance => self.render_appearance(layout, cx).into_any_element(),
+            Section::Typography => self.render_typography(layout, cx).into_any_element(),
+            Section::Editor => self.render_editor(layout, cx).into_any_element(),
+            Section::Shortcuts => self.render_shortcuts(layout, cx),
         };
         let search = (self.section == Section::Shortcuts).then(|| self.shortcut_filter(cx));
         let column = || {
@@ -292,8 +394,9 @@ impl SettingsView {
                 .flex()
                 .flex_col()
                 .w_full()
-                .max_w(rems(COLUMN_REMS))
-                .px_8()
+                .max_w(rems(layout.column_rems))
+                .mx_auto()
+                .px(rems(layout.pad_x_rems))
         };
         let theme = cx.theme();
         let inset = window.rem_size() * SHEET_INSET_REMS;
@@ -314,12 +417,12 @@ impl SettingsView {
                         .border_color(theme.border)
                         .child(
                             column()
-                                .pt_6()
-                                .pb_4()
-                                .gap_3()
+                                .pt(rems(layout.header_pt_rems))
+                                .pb(rems(layout.header_pb_rems))
+                                .gap_2p5()
                                 .child(
                                     div()
-                                        .text_lg()
+                                        .text_base()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(self.section.title()),
                                 )
@@ -332,13 +435,22 @@ impl SettingsView {
                             .id(("settings-scroll", self.section as usize))
                             .size_full()
                             .overflow_y_scrollbar()
-                            .child(column().pt_6().pb_12().child(body)),
+                            .child(
+                                column()
+                                    .pt(rems(layout.body_pt_rems))
+                                    .pb(rems(layout.body_pb_rems))
+                                    .child(body),
+                            ),
                     ),
                 ),
         )
     }
 
-    fn render_appearance(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_appearance(
+        &self,
+        layout: SettingsLayout,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let current = theme::appearance(cx);
         let light = Palette::from_config(&cx.theme().light_theme, cx);
         let dark = Palette::from_config(&cx.theme().dark_theme, cx);
@@ -361,6 +473,7 @@ impl SettingsView {
                         format!("{} appearance", appearance.label()),
                         selected,
                         thumbnail,
+                        layout.thumbnail_height_rems,
                         cx,
                     )
                     .on_click(move |_, window, cx| {
@@ -370,27 +483,31 @@ impl SettingsView {
         )
     }
 
-    fn render_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_editor(&self, layout: SettingsLayout, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let palette = Palette::current(cx);
         let default_view = section(
             "Default view",
             Some("New windows open in this view. ⌘1, ⌘2 and ⌘3 switch it in a window."),
             None,
-            div().flex().gap_3().children(LayoutMode::ALL.map(|layout| {
-                choice_card(
-                    layout.label(),
-                    format!("Open in {}", layout.label()),
-                    layout == self.default_layout,
-                    palette.layout_thumbnail(layout),
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.default_layout = layout;
-                    settings_file::update(cx, |settings| settings.default_layout = layout);
-                    cx.notify();
-                }))
-            })),
+            div()
+                .flex()
+                .gap_3()
+                .children(LayoutMode::ALL.map(|layout_mode| {
+                    choice_card(
+                        layout_mode.label(),
+                        format!("Open in {}", layout_mode.label()),
+                        layout_mode == self.default_layout,
+                        palette.layout_thumbnail(layout_mode),
+                        layout.thumbnail_height_rems,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.default_layout = layout_mode;
+                        settings_file::update(cx, |settings| settings.default_layout = layout_mode);
+                        cx.notify();
+                    }))
+                })),
         );
         // One row inside a shared settings card, matching Typography and Shortcuts.
         let card = |rows: Vec<AnyElement>| {
@@ -420,9 +537,9 @@ impl SettingsView {
                     .items_center()
                     .justify_between()
                     .gap_4()
-                    .min_h_12()
+                    .min_h_10()
                     .px_4()
-                    .py_2p5()
+                    .py_2()
                     .child(
                         div()
                             .flex()
@@ -430,9 +547,14 @@ impl SettingsView {
                             .flex_1()
                             .min_w_0()
                             .gap_0p5()
-                            .child(div().text_sm().child(label))
+                            .child(div().text_size(crate::chrome::label_size()).child(label))
                             .when_some(description, |this, description| {
-                                this.child(div().text_xs().text_color(muted).child(description))
+                                this.child(
+                                    div()
+                                        .text_size(crate::chrome::status_size())
+                                        .text_color(muted)
+                                        .child(description),
+                                )
                             }),
                     )
                     .child(switch.accessibility_label(label))
@@ -598,14 +720,14 @@ impl SettingsView {
                         .items_center()
                         .justify_between()
                         .gap_4()
-                        .min_h_12()
+                        .min_h_10()
                         .px_4()
-                        .py_2p5()
+                        .py_2()
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_sm()
+                                .text_size(crate::chrome::label_size())
                                 .child("Fix lint issues in the note"),
                         )
                         .child(shortcut_keys(shortcut, cx))
@@ -642,10 +764,16 @@ impl SettingsView {
                         .items_center()
                         .justify_between()
                         .gap_4()
-                        .min_h_12()
+                        .min_h_10()
                         .px_4()
-                        .py_2p5()
-                        .child(div().flex_1().min_w_0().text_sm().child(label))
+                        .py_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(crate::chrome::label_size())
+                                .child(label),
+                        )
                         .map(|this| {
                             if is_neon {
                                 this.child(
@@ -654,7 +782,7 @@ impl SettingsView {
                                         .flex_none()
                                         .items_center()
                                         .gap_1()
-                                        .text_xs()
+                                        .text_size(crate::chrome::status_size())
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(muted)
                                         .child(
@@ -685,7 +813,7 @@ impl SettingsView {
         div()
             .flex()
             .flex_col()
-            .gap_6()
+            .gap(rems(layout.section_gap_rems))
             .children(default_app)
             .child(default_view)
             .child(line_numbers)
@@ -748,7 +876,7 @@ impl SettingsView {
             .child(search)
     }
 
-    fn render_shortcuts(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_shortcuts(&self, layout: SettingsLayout, cx: &mut Context<Self>) -> AnyElement {
         let query = self.shortcut_query.read(cx).value().to_string();
         let groups = shortcuts::filter(&self.shortcuts, &query);
         let theme = cx.theme();
@@ -756,7 +884,7 @@ impl SettingsView {
             div()
                 .py_8()
                 .text_center()
-                .text_sm()
+                .text_size(crate::chrome::label_size())
                 .text_color(theme.muted_foreground)
                 .child(format!("No shortcuts match “{}”.", query.trim()))
                 .into_any_element()
@@ -765,7 +893,7 @@ impl SettingsView {
             div()
                 .flex()
                 .flex_col()
-                .gap_6()
+                .gap(rems(layout.section_gap_rems))
                 .children(groups.into_iter().map(|(group, shortcuts)| {
                     let rows = shortcuts.into_iter().map(|shortcut| {
                         div()
@@ -778,7 +906,13 @@ impl SettingsView {
                             .px_3()
                             .rounded(theme.radius)
                             .hover(move |style| style.bg(row_hover))
-                            .child(div().min_w_0().truncate().text_sm().child(shortcut.label))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(crate::chrome::label_size())
+                                    .child(shortcut.label),
+                            )
                             .child(shortcut_keys(shortcut, cx))
                     });
                     section(
@@ -801,16 +935,29 @@ impl SettingsView {
         }
     }
 
-    fn render_typography(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div().flex().flex_col().gap_6().children(
-            Pane::ALL
-                .into_iter()
-                .filter_map(|pane| self.render_pane(pane, cx)),
-        )
+    fn render_typography(
+        &self,
+        layout: SettingsLayout,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(rems(layout.section_gap_rems))
+            .children(
+                Pane::ALL
+                    .into_iter()
+                    .filter_map(|pane| self.render_pane(pane, layout, cx)),
+            )
     }
 
     /// One pane's sample, font and size, as a card of rows.
-    fn render_pane(&self, pane: Pane, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_pane(
+        &self,
+        pane: Pane,
+        layout: SettingsLayout,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let typography = self.typography.read(cx);
         let font = typography.font(pane, cx);
         let size = typography.size(pane, cx);
@@ -844,11 +991,16 @@ impl SettingsView {
                 .items_center()
                 .justify_between()
                 .gap_4()
-                .h_12()
+                .h_10()
                 .px_4()
-                .child(div().text_sm().child(label))
+                .child(div().text_size(crate::chrome::label_size()).child(label))
                 // A Select sizes against its wrapper, so it gets a definite one.
-                .child(div().flex_none().w(rems(14.)).child(control))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(rems(layout.picker_width_rems))
+                        .child(control),
+                )
         };
 
         let pane = section(
@@ -868,9 +1020,9 @@ impl SettingsView {
                     div()
                         .flex()
                         .items_center()
-                        .min_h_20()
+                        .min_h_16()
                         .px_4()
-                        .py_4()
+                        .py_3()
                         .bg(theme.background)
                         .border_b_1()
                         .border_color(theme.border)
@@ -887,7 +1039,7 @@ impl SettingsView {
                             "Font",
                             Select::new(&font_state)
                                 .small()
-                                .menu_width(rems(16.))
+                                .menu_width(rems((layout.picker_width_rems + 1.5).max(15.)))
                                 .accessibility_label(format!("{title} font"))
                                 .w_full()
                                 .into_any_element(),
@@ -944,7 +1096,7 @@ fn section(
     div()
         .flex()
         .flex_col()
-        .gap_3()
+        .gap_2p5()
         .child(
             div()
                 .flex()
@@ -961,7 +1113,7 @@ fn section(
                         .gap_0p5()
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(crate::chrome::label_size())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(title),
                         )
@@ -979,6 +1131,7 @@ fn choice_card(
     accessibility_label: String,
     selected: bool,
     thumbnail: AnyElement,
+    thumbnail_height_rems: f32,
     cx: &App,
 ) -> Button {
     let theme = cx.theme();
@@ -1003,11 +1156,11 @@ fn choice_card(
                 .flex()
                 .flex_col()
                 .w_full()
-                .gap_2()
+                .gap_1p5()
                 .child(
                     div()
                         .w_full()
-                        .h(rems(5.5))
+                        .h(rems(thumbnail_height_rems))
                         .rounded(theme.radius)
                         .overflow_hidden()
                         .map(|this| {
@@ -1023,7 +1176,7 @@ fn choice_card(
                     div()
                         .w_full()
                         .text_center()
-                        .text_sm()
+                        .text_size(crate::chrome::label_size())
                         .when(selected, |this| {
                             this.font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.foreground)
@@ -1041,7 +1194,7 @@ struct SectionDescription(&'static str);
 impl gpui_kit::RenderOnce for SectionDescription {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         div()
-            .text_xs()
+            .text_size(crate::chrome::status_size())
             .text_color(cx.theme().muted_foreground)
             .child(self.0)
     }
@@ -1241,6 +1394,7 @@ impl Render for SettingsView {
         if self.shortcuts.is_empty() {
             self.shortcuts = shortcuts::all(cx);
         }
+        let layout = SettingsLayout::for_window(self.sidebar_width, window);
         div()
             .id("settings")
             .key_context(SETTINGS_KEY_CONTEXT)
@@ -1275,8 +1429,8 @@ impl Render for SettingsView {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.render_sidebar(window, cx))
-                    .child(self.render_sheet(window, cx)),
+                    .child(self.render_sidebar(layout, window, cx))
+                    .child(self.render_sheet(layout, window, cx)),
             )
     }
 }
