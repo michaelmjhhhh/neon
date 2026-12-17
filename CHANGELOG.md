@@ -29,6 +29,8 @@ Groups, in this order:
 
 ## [Unreleased]
 
+## [0.27.3] - 2026-12-17
+
 ### Changed
 
 - Update the app icon, website branding, favicons, and social preview with an upright vermilion glass “N” on a dark background.
