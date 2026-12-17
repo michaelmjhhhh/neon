@@ -78,7 +78,7 @@
 
         "tab.background": "#00000000",
         "tab.foreground": "#555863",
-        "tab.active.background": "#ffffff",
+        "tab.active.background": "#0000000e",
         "tab.active.foreground": "#1a1b20",
         "tab_bar.background": "#fafbfc",
         "tab_bar.segmented.background": "#eff0f3",
