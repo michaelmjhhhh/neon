@@ -20,11 +20,11 @@ use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, Keystroke, ParentElement as _, SharedString, Styled as _, Window, div,
+    IntoElement, Keystroke, ParentElement as _, SharedString, Styled as _, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px,
 };
 
@@ -50,6 +50,7 @@ pub(crate) const FIELD_KEY_CONTEXT: &str = "FolderSwitcher > Input";
 #[derive(Clone)]
 struct Switcher {
     state: Entity<CommandState>,
+    workspace: WeakEntity<Workspace>,
     /// The folder this window shows, left off the list.
     current: Option<PathBuf>,
     /// Folders that were not there when the switcher opened. Checked once,
@@ -164,7 +165,7 @@ impl Switcher {
             // folders named `notes`.
             .label(label.to_string())
             .keywords([shown_path])
-            .child(move |_, _| {
+            .child(move |window, _| {
                 let (pin_icon, pin_label) = if folder.is_pinned() {
                     (AssetIcon::PinOff, "Unpin")
                 } else {
@@ -175,6 +176,7 @@ impl Switcher {
                 } else {
                     Icon::new(IconName::Folder)
                 };
+                let has_parents = !parents.is_empty();
                 div()
                     .group(group.clone())
                     .flex()
@@ -182,7 +184,7 @@ impl Switcher {
                     .min_w_0()
                     .items_center()
                     .gap_2()
-                    .child(icon.small().flex_none().text_color(muted.opacity(0.8)))
+                    .child(icon.small().flex_none().text_color(muted))
                     .child(
                         div()
                             .flex()
@@ -205,8 +207,18 @@ impl Switcher {
                                     .items_baseline()
                                     .flex_shrink(10.)
                                     .min_w_0()
+                                    .overflow_hidden()
+                                    .when(missing && has_parents, |this| {
+                                        this.min_w(window.rem_size() * 8.5)
+                                    })
+                                    .when(missing && !has_parents, |this| {
+                                        this.min_w(window.rem_size() * 6.5)
+                                    })
+                                    .when(has_parents && !missing, |this| {
+                                        this.min_w(window.rem_size() * 5.)
+                                    })
                                     .text_xs()
-                                    .text_color(muted.opacity(0.75))
+                                    .text_color(muted)
                                     .when(missing, |this| {
                                         this.child(div().flex_none().child("Not found in\u{a0}"))
                                     })
@@ -216,15 +228,17 @@ impl Switcher {
                                                 .min_w_0()
                                                 .flex_shrink(1000.)
                                                 .truncate()
+                                                .text_ellipsis_start()
                                                 .child(rest.clone()),
                                         )
                                     })
-                                    .when(!parents.is_empty(), |this| {
+                                    .when(has_parents, |this| {
                                         this.child(
                                             div()
                                                 .min_w_0()
+                                                .flex_shrink(1.)
                                                 .truncate()
-                                                .text_color(muted)
+                                                .font_weight(FontWeight::MEDIUM)
                                                 .child(parents.clone()),
                                         )
                                     }),
@@ -344,40 +358,48 @@ impl Switcher {
                             switcher.open(&folder, false, window, cx);
                         }
                     })
-                    .empty(move |_, _, cx| {
-                        let muted = cx.theme().muted_foreground;
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap_1p5()
-                            .py_6()
-                            .text_size(crate::chrome::label_size())
-                            .child(if has_folders {
-                                "No matching folders"
-                            } else {
-                                "No other folders yet"
-                            })
-                            .when(!has_folders, |this| {
-                                this.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child("Folders you open appear here."),
+                    .empty({
+                        let workspace = self.workspace.clone();
+                        move |_, _, cx| {
+                            let muted = cx.theme().muted_foreground;
+                            let can_open = workspace.upgrade().is_some_and(|workspace| {
+                                let workspace = workspace.read(cx);
+                                workspace.folder_task.is_none() && !workspace.is_busy()
+                            });
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap_1p5()
+                                .py_6()
+                                .text_size(crate::chrome::label_size())
+                                .child(if has_folders {
+                                    "No matching folders"
+                                } else {
+                                    "No other folders yet"
+                                })
+                                .when(!has_folders, |this| {
+                                    this.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child("Folders you open appear here."),
+                                    )
+                                })
+                                .child(
+                                    div().pt_1p5().child(
+                                        Button::new("open-folder-from-switcher")
+                                            .outline()
+                                            .small()
+                                            .disabled(!can_open)
+                                            .label("Open folder…")
+                                            .on_click(|_, window, cx| {
+                                                window.close_dialog(cx);
+                                                window.dispatch_action(Box::new(OpenFolder), cx);
+                                            }),
+                                    ),
                                 )
-                            })
-                            .child(
-                                div().pt_1p5().child(
-                                    Button::new("open-folder-from-switcher")
-                                        .outline()
-                                        .small()
-                                        .label("Open folder…")
-                                        .on_click(|_, window, cx| {
-                                            window.close_dialog(cx);
-                                            window.dispatch_action(Box::new(OpenFolder), cx);
-                                        }),
-                                ),
-                            )
+                        }
                     })
                     .when(has_folders, |command| {
                         let switcher = self.clone();
@@ -584,6 +606,7 @@ impl Workspace {
         }
         let switcher = Switcher {
             state: cx.new(|cx| CommandState::new(window, cx)),
+            workspace: cx.weak_entity(),
             current: self.folder.clone(),
             missing: Rc::default(),
             pinning: Rc::default(),
