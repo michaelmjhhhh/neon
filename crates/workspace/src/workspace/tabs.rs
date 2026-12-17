@@ -673,7 +673,6 @@ impl Workspace {
                     if is_active {
                         this.bg(theme.tab_active)
                             .text_color(theme.tab_active_foreground)
-                            .when(!theme.is_dark(), |this| this.shadow_sm())
                     } else {
                         this.hover(|style| style.bg(theme.list_hover).text_color(theme.foreground))
                     }

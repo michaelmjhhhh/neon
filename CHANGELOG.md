@@ -29,6 +29,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Fixed
+
+- Replace the light-theme active tab's clipped drop shadow and white card fill with a quiet translucent tint matching dark mode and the title bar controls.
+
 ## [0.27.2] - 2026-12-17
 
 ### Changed
