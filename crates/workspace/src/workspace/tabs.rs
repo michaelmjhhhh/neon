@@ -712,23 +712,31 @@ impl Workspace {
         // tabs' full width. Tabs then narrow to their minimum and scroll.
         // `flex_1` would not do: its 0% basis falls back to the content
         // width while the title bar measures itself.
+        //
+        // Pad the scrollable tab list so `overflow_x_scroll` does not clip the
+        // active tab's drop shadow on the top, bottom, or outer ends, and pull
+        // the strip left by the same inset so the first tab stays aligned with
+        // the sheet below.
+        let shadow_inset = rem * (6. / 16.);
         div()
             .flex()
             .flex_grow(1.)
             .w_0()
+            .ml(-shadow_inset)
             // Clips the scrolled tabs; the padding keeps the new tab
             // button's focus ring inside.
             .overflow_hidden()
-            .py_1()
             .pr_1()
             .items_center()
-            .gap_1()
+            .gap_0p5()
             .min_w_0()
             .child(
                 Tabs::new("document-tabs")
                     .flex()
                     .items_center()
                     .gap_0p5()
+                    .px(shadow_inset)
+                    .py(shadow_inset)
                     .min_w_0()
                     .overflow_x_scroll()
                     .track_scroll(&self.tab_scroll)

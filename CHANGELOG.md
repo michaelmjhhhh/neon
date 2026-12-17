@@ -29,6 +29,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Fixed
+
+- Stop clipping the active tab's drop shadow around its corners in the light theme tab strip.
+
 ## [0.27.2] - 2026-12-17
 
 ### Changed
