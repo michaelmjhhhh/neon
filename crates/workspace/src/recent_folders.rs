@@ -266,6 +266,97 @@ pub(crate) fn location(
     }
 }
 
+/// [`location`], collapsing leading segments in the prefix behind `…/` when the
+/// full location exceeds `max_cols` display columns so deep paths never clip
+/// mid-word.
+pub(crate) fn compact_location(
+    path: &Path,
+    parents: Option<&str>,
+    home: Option<&Path>,
+    max_cols: usize,
+) -> (String, String) {
+    let (rest, parents) = location(path, parents, home);
+    let rest_budget = max_cols.saturating_sub(display_width(&parents));
+    let shortened = shorten_prefix(&rest, !parents.is_empty(), rest_budget);
+    (shortened, parents)
+}
+
+fn shorten_prefix(rest: &str, has_parents: bool, budget: usize) -> String {
+    if display_width(rest) <= budget {
+        return rest.to_string();
+    }
+    let (root, body) = if let Some(after) = rest.strip_prefix("~/") {
+        ("~/", after)
+    } else if let Some(after) = rest.strip_prefix('/') {
+        ("/", after)
+    } else {
+        ("", rest)
+    };
+    let body = if has_parents {
+        body.strip_suffix('/').unwrap_or(body)
+    } else {
+        body
+    };
+    let segments: Vec<&str> = body.split('/').filter(|part| !part.is_empty()).collect();
+    if segments.is_empty() || (!has_parents && segments.len() == 1) {
+        return rest.to_string();
+    }
+
+    let suffix = if has_parents { "/" } else { "" };
+    // `root` + `…/` (2 cols) + optional trailing `/`.
+    let base_cols = display_width(root) + 2 + usize::from(has_parents);
+    let mut kept_cols = 0usize;
+    let mut start = segments.len();
+
+    for ix in (1..segments.len()).rev() {
+        let seg_cols = display_width(segments[ix]);
+        let added = seg_cols + usize::from(start < segments.len());
+        let must_keep = !has_parents && start == segments.len();
+        if must_keep || base_cols + kept_cols + added <= budget {
+            kept_cols += added;
+            start = ix;
+        } else {
+            break;
+        }
+    }
+
+    let kept = &segments[start..];
+    let candidate = if kept.is_empty() {
+        format!("{root}…/")
+    } else {
+        format!("{root}…/{}{suffix}", kept.join("/"))
+    };
+    if display_width(&candidate) < display_width(rest) {
+        candidate
+    } else {
+        rest.to_string()
+    }
+}
+
+/// Approximate monospace/UI display width in columns, counting East Asian and
+/// fullwidth characters as two columns.
+fn display_width(text: &str) -> usize {
+    text.chars()
+        .map(|ch| {
+            if matches!(
+                ch as u32,
+                0x1100..=0x115F
+                    | 0x2E80..=0xA4CF
+                    | 0xAC00..=0xD7A3
+                    | 0xF900..=0xFAFF
+                    | 0xFE10..=0xFE6F
+                    | 0xFF00..=0xFF60
+                    | 0xFFE0..=0xFFE6
+                    | 0x20000..=0x3FFFD
+            ) {
+                2
+            } else {
+                1
+            }
+        })
+        .sum()
+}
+
 /// The names of the folders above `path`, outermost first.
 fn parent_names(path: &Path) -> Vec<String> {
     path.parent()
@@ -516,6 +607,53 @@ mod tests {
         );
         // The root folder, in nothing, shows itself.
         assert_eq!(location("/", None), ("/".to_string(), String::new()));
+    }
+
+    #[test]
+    fn compact_location_truncates_on_segment_boundaries() {
+        let home = Some(Path::new("/fake/home/me"));
+        let compact = |path: &str, parents: Option<&str>, max_cols: usize| {
+            compact_location(Path::new(path), parents, home, max_cols)
+        };
+        // Short paths stay intact.
+        assert_eq!(
+            compact(
+                "/fake/home/me/Desktop/七德/QD G11&G12/Chinese/鲁迅",
+                None,
+                40
+            ),
+            (
+                "~/Desktop/七德/QD G11&G12/Chinese".to_string(),
+                String::new()
+            )
+        );
+        // Deep paths drop whole leading segments instead of clipping mid-word.
+        assert_eq!(
+            compact(
+                "/fake/home/me/Documents/Clients/2026/Enterprise/Q4/Design/notes",
+                None,
+                36
+            ),
+            ("~/…/2026/Enterprise/Q4/Design".to_string(), String::new())
+        );
+        // Disambiguating parents stay intact while the prefix collapses cleanly.
+        assert_eq!(
+            compact(
+                "/fake/home/me/Documents/Clients/2026/Drive-alice/Projects/notes",
+                Some("Drive-alice/Projects"),
+                36
+            ),
+            ("~/…/2026/".to_string(), "Drive-alice/Projects".to_string())
+        );
+        // Single short segment is never replaced with a longer ellipsis.
+        assert_eq!(
+            compact(
+                "/fake/home/me/a/Drive-alice/Projects/notes",
+                Some("Drive-alice/Projects"),
+                10
+            ),
+            ("~/a/".to_string(), "Drive-alice/Projects".to_string())
+        );
     }
 
     #[test]
