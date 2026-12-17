@@ -29,6 +29,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Changed
+
+- Update the app icon, website branding, favicons, and social preview with an upright vermilion glass “N” on a dark background.
+
 ### Fixed
 
 - Replace the light-theme active tab's clipped drop shadow and white card fill with a quiet translucent tint matching dark mode and the title bar controls.

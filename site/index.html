@@ -292,7 +292,7 @@ kbd {
 .top { padding-block: 1.25rem; position: relative; z-index: 2; }
 .top .wrap { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .brand { display: flex; align-items: center; gap: .6rem; color: var(--band-ink); text-decoration: none; font: 600 1.25rem/1 var(--sans); }
-.brand svg { width: 1.7rem; height: auto; }
+.brand img { width: 1.7rem; height: auto; }
 .top nav { display: flex; align-items: center; gap: 1.75rem; font-size: .9375rem; }
 .top nav a { color: var(--band-soft); text-decoration: none; }
 .top nav a:hover { color: var(--band-ink); }
@@ -555,7 +555,7 @@ kbd {
 .foot { border-top: 1px solid var(--line); padding-block: 2.25rem; font-size: .9375rem; color: var(--ink-soft); }
 .foot .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 1rem 2rem; }
 .foot p { display: flex; align-items: center; gap: .6rem; }
-.foot svg { width: 1.1rem; height: auto; }
+.foot img { width: 1.1rem; height: auto; }
 .foot nav { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; }
 .foot a { color: var(--ink-soft); text-decoration: none; }
 .foot a:hover { color: var(--ink); }
@@ -608,11 +608,7 @@ kbd {
   <header class="top">
     <div class="wrap">
       <a class="brand" href="#" aria-label="Neon home">
-        <svg viewBox="240 220 545 576" aria-hidden="true">
-          <path fill="#FE581E" d="M245 771V226.2L703 624.4V247h16v412.5L261 261.3V771z"/>
-          <path fill="#D14419" d="M275 771V292l458 398.2V247h16v478.4L291 327.2V771z"/>
-          <path fill="#AA3415" d="M305 771V357.9l458 398.2V247h16v544.2L321 393V771z"/>
-        </svg>
+        <img src="assets/favicon.svg" width="64" height="64" alt="">
         Neon
       </a>
       <nav aria-label="Main">
@@ -900,11 +896,7 @@ Press ⌘1, ⌘2 or ⌘3 for Editor, Split or Preview.</textarea>
 <footer class="foot">
   <div class="wrap">
     <p>
-      <svg viewBox="240 220 545 576" aria-hidden="true">
-        <path fill="#FE581E" d="M245 771V226.2L703 624.4V247h16v412.5L261 261.3V771z"/>
-        <path fill="#D14419" d="M275 771V292l458 398.2V247h16v478.4L291 327.2V771z"/>
-        <path fill="#AA3415" d="M305 771V357.9l458 398.2V247h16v544.2L321 393V771z"/>
-      </svg>
+      <img src="assets/favicon.svg" width="64" height="64" alt="">
       Neon is open source under the Apache 2.0 license.
     </p>
     <nav aria-label="Project">
