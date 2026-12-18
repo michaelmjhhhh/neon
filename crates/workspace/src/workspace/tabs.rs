@@ -15,7 +15,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable 
 use gpui_kit::{
     AppContext as _, Context, Entity, Focusable as _, FontWeight, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _,
+    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, relative,
 };
 use markdown_preview::{MarkdownPreview, MarkdownPreviewEvent};
 
@@ -645,6 +645,7 @@ impl Workspace {
                 .pr_1()
                 .rounded(theme.radius)
                 .text_size(crate::chrome::label_size())
+                .line_height(relative(1.4))
                 .text_color(theme.muted_foreground)
                 .when(show_leading_divider, |this| {
                     this.child(
