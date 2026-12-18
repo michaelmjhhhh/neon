@@ -24,7 +24,6 @@ use crate::document_file::DocumentFile;
 use crate::editor_pane::{EditorPane, PasteHandler, VimChanged};
 use crate::slash_commands::SlashMenu;
 use crate::typography::Typography;
-use crate::zen::ZenFocus;
 
 /// One open document and the views that show it.
 pub(super) struct DocumentTab {
@@ -36,8 +35,6 @@ pub(super) struct DocumentTab {
     pub(super) preview: Entity<MarkdownPreview>,
     /// Cursor offset last revealed in the preview, to react to moves only.
     pub(super) revealed_cursor: Option<usize>,
-    /// Made the first time this tab shows in Zen.
-    pub(super) zen_focus: Option<ZenFocus>,
     /// Counts changes to the text, so a lint finished after another edit
     /// is dropped; see [`super::lint`].
     pub(super) text_version: u64,
@@ -150,7 +147,6 @@ impl DocumentTab {
             editor_pane,
             preview,
             revealed_cursor: None,
-            zen_focus: None,
             text_version: 0,
             linted_version: None,
             lint_task: None,
@@ -196,9 +192,6 @@ impl Workspace {
             self.close_diff(window, cx);
         }
         let ix = self.push_tab(window, cx);
-        if self.zen.is_some() {
-            self.show_zen_in_editors(window, cx);
-        }
         self.activate_tab(ix, window, cx);
         self.set_settings_open(false, window, cx);
     }
@@ -321,10 +314,6 @@ impl Workspace {
         self.sync_tree_selection(cx);
         self.update_window_title(window);
         self.focus_content(window, cx);
-        // In Zen, light this tab's paragraph and bring its caret line to the
-        // middle; its caret did not move, so the editor would not ask.
-        self.zen_follow_cursor(cx);
-        self.glide_zen_caret_once_drawn(window, cx);
         self.lint_visible_tabs(cx);
         cx.notify();
     }

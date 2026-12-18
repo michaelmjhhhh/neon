@@ -62,8 +62,6 @@ pub(crate) struct BlockLayout {
     /// [`note_reference_family`].
     pub(crate) note_reference_family: SharedString,
     pub(crate) font_scale: f32,
-    /// Leading and trailing insets in place of the centered reading column.
-    pub(crate) column_insets: Option<(Pixels, Pixels)>,
     /// Whether blocks keep to the reading column's width or fill the pane.
     pub(crate) readable_line_length: bool,
     pub(crate) side_padding: Pixels,
@@ -87,13 +85,12 @@ pub(crate) fn render_block(
         inline_code_family,
         note_reference_family,
         font_scale,
-        column_insets,
         readable_line_length,
         side_padding,
         code_highlights,
         preview,
     } = layout;
-    let (font_scale, column_insets) = (*font_scale, *column_insets);
+    let font_scale = *font_scale;
     let mut renderer = BlockRenderer::new(base_dir, image_cache, code_highlights, preview, cx);
     renderer.font_scale = font_scale;
     renderer.palette.inline_code_font_family = inline_code_family.clone();
@@ -123,14 +120,11 @@ pub(crate) fn render_block(
         .w_full()
         .flex()
         .justify_center()
-        .map(|this| match column_insets {
-            Some((leading, trailing)) => this.pl(leading).pr(trailing),
-            None => this.px(*side_padding),
-        })
+        .px(*side_padding)
         .child(
             div()
                 .w_full()
-                .when(column_insets.is_none() && *readable_line_length, |this| {
+                .when(*readable_line_length, |this| {
                     this.max_w(rems(MAX_READING_WIDTH_REMS * font_scale))
                 })
                 .map(|this| {

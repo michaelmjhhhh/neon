@@ -55,7 +55,6 @@ use crate::settings::{LineNumbersChanged, RelativeLineNumbersChanged, SettingsVi
 use crate::slash_commands::SlashMenu;
 use crate::theme::{self, Appearance};
 use crate::word_count::WordCount;
-use crate::zen::{Zen, ZenView};
 
 mod attachments;
 mod changes;
@@ -67,7 +66,6 @@ mod outline;
 mod panes;
 mod search;
 mod tabs;
-mod zen_mode;
 use changes::{Changes, SidebarView};
 pub use changes::{
     Commit, Push, ShowChanges, ShowFiles, ShowHistory, ShowOutline, StageAll, UnstageAll,
@@ -130,8 +128,6 @@ gpui_kit::actions!(
         ShowPreview,
         ToggleTheme,
         ToggleVimMode,
-        ToggleZen,
-        ExitZen,
         ZoomIn,
         ZoomOut,
         ResetZoom,
@@ -176,6 +172,12 @@ const SIDEBAR_SPRING: motion::Spring =
 /// enough that the eye finds the next line, as Obsidian's readable line
 /// length does.
 const EDITOR_MEASURE_CHARS: f32 = 80.;
+/// Where the editor's text starts inside it with line numbers off: its 6 px
+/// inset, the 6 px gutter margin and the 18 px fold-arrow lane. Fixed pixels
+/// in gpui-base.
+const EDITOR_TEXT_LEADING: Pixels = gpui_kit::px(30.);
+/// The editor's inset after the text, which its scrollbar overlays.
+const EDITOR_TEXT_TRAILING: Pixels = gpui_kit::px(10.);
 /// Physical clearance for the macOS traffic lights.
 const WINDOW_CONTROLS_END: Pixels = gpui_kit::px(78.);
 /// The radius of the window's corners in full screen. Platform geometry: it
@@ -357,9 +359,6 @@ pub struct Workspace {
     mouse_down: bool,
     clicked_placeholder: Option<(Entity<EditorState>, std::ops::Range<usize>)>,
     layout: LayoutMode,
-    /// While set, the window shows the document alone, as source or
-    /// preview; see [`crate::zen`].
-    zen: Option<Zen>,
     focus_handle: FocusHandle,
     load_task: Option<Task<()>>,
     save_task: Option<Task<()>>,
@@ -509,11 +508,6 @@ impl Workspace {
             cx.observe_window_appearance(window, |_, window, cx| {
                 theme::apply_appearance(window, cx);
             }),
-            cx.observe_window_bounds(window, |this, window, cx| {
-                if this.zen.is_some() {
-                    this.glide_zen_caret(window, cx);
-                }
-            }),
             // Vim keys turned on or off, here or in another window.
             crate::settings_file::observe_in(window, cx, |this, window, cx| {
                 let vim = crate::settings_file::vim_mode(cx);
@@ -602,7 +596,6 @@ impl Workspace {
             mouse_down: false,
             clicked_placeholder: None,
             layout,
-            zen: None,
             focus_handle: cx.focus_handle(),
             load_task: None,
             save_task: None,
@@ -667,7 +660,7 @@ impl Workspace {
         if self.settings_open {
             self.settings
                 .update(cx, |settings, cx| settings.focus_current(window, cx));
-        } else if self.shows_editor_now() {
+        } else if self.layout.shows_editor() {
             self.tab()
                 .editor
                 .update(cx, |editor, cx| editor.focus(window, cx));
@@ -867,7 +860,6 @@ impl Workspace {
         let digits = gutter_digits(source.lines_len());
         if self.line_numbers
             && self.readable_line_length
-            && self.zen.is_none()
             && self.layout == LayoutMode::Editor
             && self.gutter_digits.replace(digits) != digits
         {
@@ -877,9 +869,7 @@ impl Workspace {
             .update(cx, |count, cx| count.set_source(source, cx));
         self.update_outline(false, cx);
         self.count_selection(cx);
-        self.zen_follow_cursor(cx);
         if !external {
-            self.hide_zen_chrome(cx);
             self.draw_soon(window, cx);
         }
         // Only the first edit changes this view; the cursor position and word
@@ -905,7 +895,6 @@ impl Workspace {
         // Before the cursor check: a selection can change around a cursor
         // that stays put, as when Shift-Left is undone by Shift-Right.
         self.count_selection(cx);
-        self.settle_zen_lift(cx);
         let cursor = editor.read(cx).cursor();
         if self.tab().revealed_cursor == Some(cursor) {
             return;
@@ -919,8 +908,6 @@ impl Workspace {
             self.outline
                 .update(cx, |outline, cx| outline.set_position(Some(caret), cx));
         }
-        self.zen_follow_cursor(cx);
-        self.glide_zen_caret(window, cx);
         self.draw_soon(window, cx);
         self.tab().editor_pane.read(cx).resync();
         // No notify: the status bar reads the cursor during this view's
@@ -2394,13 +2381,6 @@ impl Workspace {
     }
 
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
-        // Zen hides the sidebar; asking for it leaves Zen and shows it.
-        if self.zen.is_some() {
-            self.exit_zen(window, cx);
-            self.sidebar_visible = true;
-            cx.notify();
-            return;
-        }
         self.sidebar_visible = !self.sidebar_visible;
         if !self.sidebar_visible {
             self.focus_content(window, cx);
@@ -2420,11 +2400,9 @@ impl Workspace {
 
     fn set_line_numbers(&mut self, visible: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.line_numbers = visible;
-        // Zen keeps them hidden until it ends.
-        let shown = visible && self.zen.is_none();
         for tab in &self.tabs {
             tab.editor
-                .update(cx, |editor, cx| editor.set_line_number(shown, window, cx));
+                .update(cx, |editor, cx| editor.set_line_number(visible, window, cx));
         }
         // The Editor layout's column makes room for the gutter.
         cx.notify();
@@ -3149,11 +3127,6 @@ impl Workspace {
     }
 
     fn show_editor(&mut self, _: &ShowEditor, window: &mut Window, cx: &mut Context<Self>) {
-        // In Zen, Editor and Preview switch what Zen shows; Split leaves it.
-        if self.zen.is_some() {
-            self.set_zen_view(ZenView::Editor, window, cx);
-            return;
-        }
         self.set_layout(LayoutMode::Editor, window, cx);
     }
 
@@ -3162,10 +3135,6 @@ impl Workspace {
     }
 
     fn show_preview(&mut self, _: &ShowPreview, window: &mut Window, cx: &mut Context<Self>) {
-        if self.zen.is_some() {
-            self.set_zen_view(ZenView::Preview, window, cx);
-            return;
-        }
         self.set_layout(LayoutMode::Preview, window, cx);
     }
 
@@ -3183,8 +3152,6 @@ impl Workspace {
         if self.showing_diff() {
             self.close_diff(window, cx);
         }
-        // Choosing a layout leaves Zen, even for the one Zen started from.
-        self.exit_zen(window, cx);
         if self.layout == layout {
             return;
         }
@@ -3399,9 +3366,9 @@ impl Workspace {
             )
             .child(
                 // Save acts on the document, the segmented switch on the layout,
-                // and Zen/Settings on the window and app. Equal gaps separate
-                // the three groups without a vertical divider competing with
-                // the switch's own edge.
+                // and Settings on the app. Equal gaps separate the three groups
+                // without a vertical divider competing with the switch's own
+                // edge.
                 div()
                     .flex()
                     .flex_none()
@@ -3441,26 +3408,17 @@ impl Workspace {
                             })),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(zen_mode::enter_zen_button(cx))
-                            .child(
-                                crate::chrome::icon_button(
-                                    "settings",
-                                    IconName::Settings,
-                                    "Settings…",
-                                    &OpenSettings,
-                                    false,
-                                    cx,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.open_settings(&OpenSettings, window, cx)
-                                    },
-                                )),
-                            ),
+                        crate::chrome::icon_button(
+                            "settings",
+                            IconName::Settings,
+                            "Settings…",
+                            &OpenSettings,
+                            false,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_settings(&OpenSettings, window, cx)
+                        })),
                     ),
             )
     }
@@ -3569,7 +3527,7 @@ impl Workspace {
     /// The width of `chars` characters of the editor's font, plus the
     /// editor's insets beside the text and, when line numbers show, the
     /// gutter `editor` needs, so the text keeps its measure with or without
-    /// them. Zen hides line numbers, so its column never counts them.
+    /// them.
     pub(super) fn editor_measure(
         &self,
         chars: f32,
@@ -3583,10 +3541,10 @@ impl Workspace {
         let text_system = window.text_system();
         let font_id = text_system.resolve_font(&font);
         let ch = text_system.ch_width(font_id, size).unwrap_or(size * 0.6);
-        let mut measure = ch * chars + crate::zen::TEXT_LEADING + crate::zen::TEXT_TRAILING;
-        if self.line_numbers && self.zen.is_none() {
+        let mut measure = ch * chars + EDITOR_TEXT_LEADING + EDITOR_TEXT_TRAILING;
+        if self.line_numbers {
             // gpui-base sizes the gutter to a run of `+` signs, one per
-            // digit, before the margin and fold lane that TEXT_LEADING
+            // digit, before the margin and fold lane that EDITOR_TEXT_LEADING
             // already counts.
             let digits = gutter_digits(editor.read(cx).text().lines_len());
             // Only the active editor is typed in, so only its count is
@@ -3959,8 +3917,8 @@ impl Render for Workspace {
                 this.sync_outline_shown(window, cx)
             });
         }
-        // Settings and Zen cover the sidebar, so it changes there unseen.
-        let travel = !self.settings_open && self.zen.is_none();
+        // Settings cover the sidebar, so it changes there unseen.
+        let travel = !self.settings_open;
         self.sidebar_shown = motion::spring(
             "sidebar-shown",
             sidebar_target(self.sidebar_visible),
@@ -3974,8 +3932,6 @@ impl Render for Workspace {
             self.settings
                 .update(cx, |settings, cx| settings.set_sidebar_width(width, cx));
             self.settings.clone().into_any_element()
-        } else if self.zen.is_some() {
-            self.render_zen(window, cx).into_any_element()
         } else {
             div()
                 .flex()
@@ -4122,13 +4078,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::show_split))
             .on_action(cx.listener(Self::show_preview))
             .on_action(cx.listener(Self::toggle_theme))
-            .on_action(cx.listener(Self::toggle_zen))
-            .on_action(cx.listener(Self::exit_zen_action))
-            // Escape that nothing inside had a use for leaves Zen, or a diff.
+            // Escape that nothing inside had a use for leaves a diff.
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
-                if this.zen.is_some() {
-                    this.exit_zen(window, cx);
-                } else if this.showing_diff() {
+                if this.showing_diff() {
                     this.close_diff(window, cx);
                 } else {
                     cx.propagate();

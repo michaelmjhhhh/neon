@@ -1756,7 +1756,7 @@ impl Render for EditorPane {
             }))
             // Escape the editor had no use for, such as with no menu open,
             // closes the find bar too, then drops a Vim count being typed.
-            // Only after that does it reach the window, to leave Zen.
+            // Only after that does it reach the window, to leave a diff.
             // Vim's Insert mode binds Escape itself; see [`vim::bindings`].
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
                 if !this

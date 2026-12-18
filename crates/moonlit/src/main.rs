@@ -20,7 +20,7 @@ use workspace::{
     OpenRecentFolder, OpenSettings, PreviousTab, Quit, RefreshFolder, ResetZoom, Save, SaveAs,
     ShowChanges, ShowEditor, ShowFiles, ShowHistory, ShowOutline, ShowPreview, ShowSearch,
     ShowSplit, SplitLeft, SplitRight, SwitchFolder, ToggleBold, ToggleItalic, ToggleLineNumbers,
-    ToggleRelativeLineNumbers, ToggleSidebar, ToggleTheme, ToggleVimMode, ToggleZen, Workspace,
+    ToggleRelativeLineNumbers, ToggleSidebar, ToggleTheme, ToggleVimMode, Workspace,
     ZoomIn, ZoomOut,
 };
 
@@ -431,7 +431,6 @@ fn set_menus(can_update: bool, cx: &mut App) {
             MenuItem::action("Toggle Line Numbers", ToggleLineNumbers),
             MenuItem::action("Toggle Relative Line Numbers", ToggleRelativeLineNumbers),
             MenuItem::action("Toggle Dark Mode", ToggleTheme),
-            MenuItem::action("Toggle Zen Mode", ToggleZen),
             MenuItem::action("Toggle Vim Mode", ToggleVimMode),
             MenuItem::separator(),
             MenuItem::action("Zoom In", ZoomIn),

@@ -459,7 +459,6 @@ impl Workspace {
     pub(super) fn outline_shown(&self) -> bool {
         self.sidebar_visible
             && self.sidebar_view == super::SidebarView::Outline
-            && self.zen.is_none()
             && !self.settings_open
     }
 
@@ -499,7 +498,7 @@ impl Workspace {
     /// while it is on screen in the editor, else the top of the pane being
     /// read. `None` before the pane is laid out.
     pub(super) fn outline_position(&self, cx: &App) -> Option<usize> {
-        if !self.shows_editor_now() {
+        if !self.layout.shows_editor() {
             return self.tab().preview.read(cx).reading_offset();
         }
         let editor = self.tab().editor.read(cx);
@@ -515,7 +514,7 @@ impl Workspace {
     /// any. A caret off screen, as right after a jump before the editor
     /// scrolls, leaves the lit row to the next sample.
     pub(super) fn caret_in_view(&self, cx: &App) -> Option<usize> {
-        if !self.shows_editor_now() {
+        if !self.layout.shows_editor() {
             return None;
         }
         let editor = self.tab().editor.read(cx);
@@ -588,17 +587,14 @@ impl Workspace {
             tab.preview.clone(),
         );
         let offset = offset.min(editor.read(cx).text().len());
-        if self.shows_editor_now() {
+        if self.layout.shows_editor() {
             let row = editor.read(cx).text().offset_to_point(offset).row;
             editor.update(cx, |editor, cx| {
                 editor.set_selected_range(offset..offset, cx)
             });
-            // Zen keeps the caret's line in the middle by itself.
-            if self.zen.is_none() {
-                editor_pane.update(cx, |pane, cx| {
-                    pane.scroll_row_to_top(row, HEADING_TOP_MARGIN_LINES, cx)
-                });
-            }
+            editor_pane.update(cx, |pane, cx| {
+                pane.scroll_row_to_top(row, HEADING_TOP_MARGIN_LINES, cx)
+            });
         } else {
             preview.update(cx, |preview, cx| preview.scroll_to_offset(offset, cx));
         }

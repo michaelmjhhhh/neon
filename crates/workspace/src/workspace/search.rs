@@ -30,7 +30,7 @@ use gpui_kit::{
 };
 
 use super::{
-    NewTab, OpenFolder, SidebarView, Workspace, ZenView, disclosure_slot, file_name, format_count,
+    NewTab, OpenFolder, SidebarView, Workspace, disclosure_slot, file_name, format_count,
     sentence, sidebar_empty_state, split_extension,
 };
 use crate::KEY_CONTEXT;
@@ -261,10 +261,9 @@ impl Workspace {
         self.set_sidebar_view(SidebarView::Search, window, cx);
         let query = self.search.query.clone();
         // Only a selection on screen: a hidden editor's is left over.
-        let editor_shown = self
-            .zen_view()
-            .map_or(self.layout.shows_editor(), |view| view == ZenView::Editor);
-        let selection = editor_shown
+        let selection = self
+            .layout
+            .shows_editor()
             .then(|| self.tab().editor.read(cx).selected_text().to_string())
             .filter(|text| !text.trim().is_empty() && !text.contains('\n'))
             .map(|text| {
@@ -310,7 +309,7 @@ impl Workspace {
     }
 
     fn search_shown(&self) -> bool {
-        self.sidebar_visible && self.sidebar_view == SidebarView::Search && self.zen.is_none()
+        self.sidebar_visible && self.sidebar_view == SidebarView::Search
     }
 
     /// Run the query, after `delay` if given; a newer run replaces it.
