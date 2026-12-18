@@ -1414,7 +1414,7 @@ impl Render for SettingsView {
                 TitleBar::new()
                     .h(window.rem_size() * TITLE_BAR_REMS)
                     .bg(gpui_kit::transparent_black())
-                    .border_color(gpui_kit::transparent_black())
+                    .border_b_0()
                     .pr(window.rem_size() * SHEET_INSET_REMS)
                     .child(
                         div().flex().flex_1().justify_end().child(
