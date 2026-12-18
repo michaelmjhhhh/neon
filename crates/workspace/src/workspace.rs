@@ -3321,11 +3321,6 @@ impl Workspace {
         let closed_toggle = rem * 2.;
         let open_toggle = (self.sidebar_width(window, cx) - leading).max(closed_toggle);
         let toggle_area = closed_toggle + (open_toggle - closed_toggle) * self.sidebar_shown;
-        let toggle_area = if self.sidebar_sliding() {
-            toggle_area.round()
-        } else {
-            toggle_area
-        };
         let is_dirty = self.tab().document.is_dirty() && !self.showing_diff();
         let save_label = if self.tab().document.path().is_some() {
             "Save"
@@ -3497,8 +3492,8 @@ impl Workspace {
     fn render_sliding_panes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let shown = self.sidebar_shown;
         let width = self.sidebar_width(window, cx);
-        let slot_width = (width * shown).round();
-        let drift = (window.rem_size() * SIDEBAR_PARALLAX_REMS * (1. - shown)).round();
+        let drift = window.rem_size() * SIDEBAR_PARALLAX_REMS * (1. - shown);
+        let opacity = sidebar_opacity(shown);
         div()
             .flex()
             .size_full()
@@ -3507,7 +3502,7 @@ impl Workspace {
                     .relative()
                     .flex_none()
                     .h_full()
-                    .w(slot_width)
+                    .w(width * shown)
                     .overflow_hidden()
                     .child(
                         div()
@@ -3516,14 +3511,14 @@ impl Workspace {
                             .left(-drift)
                             .h_full()
                             .w(width)
-                            .opacity(sidebar_opacity(shown))
+                            .opacity(opacity)
                             .child(
                                 self.sidebar
                                     .clone()
                                     .cached(StyleRefinement::default().size_full()),
                             ),
                     )
-                    .when(!self.sidebar_visible, |this| {
+                    .when(!self.sidebar_visible || opacity == 0., |this| {
                         this.child(div().absolute().inset_0().occlude())
                     }),
             )
@@ -3829,18 +3824,13 @@ impl Workspace {
         };
         let theme = cx.theme();
         let inset = window.rem_size() * SHEET_INSET_REMS;
-        let leading_inset = if self.sidebar_sliding() {
-            (inset * (1. - self.sidebar_shown)).round()
-        } else {
-            inset * (1. - self.sidebar_shown)
-        };
         div()
             .size_full()
             .min_w_0()
             .pr(inset)
             .pb(inset)
             // The sidebar's rows already end one inset short of its edge.
-            .pl(leading_inset)
+            .pl(inset * (1. - self.sidebar_shown))
             .child(
                 div()
                     .flex()
