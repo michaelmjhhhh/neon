@@ -1,5 +1,3 @@
-//! Moonlit: a fast Markdown viewer and editor.
-
 mod updater;
 
 use std::path::{Path, PathBuf};
@@ -24,20 +22,17 @@ use workspace::{
     ZoomIn, ZoomOut,
 };
 
-/// Every open document window, so files opened from Finder can reuse one.
 #[derive(Default)]
 struct OpenWorkspaces(Vec<(AnyWindowHandle, WeakEntity<Workspace>)>);
 
 impl Global for OpenWorkspaces {}
 
 fn main() {
-    // PDF export runs this executable again as a worker; see `export::pdf`.
     #[cfg(target_os = "macos")]
     if let Some(code) = export::pdf::run_worker_if_requested() {
         std::process::exit(code);
     }
-    // Finder delivers "open file" requests outside the app context, possibly
-    // before launch finishes; queue them and handle them once the app runs.
+    // EXTERNAL(macos): Finder can deliver open-file events before app.run starts.
     let (open_requests, mut opened) = mpsc::unbounded::<Vec<PathBuf>>();
     let launch_paths: Vec<PathBuf> = std::env::args_os()
         .skip(1)
@@ -54,8 +49,6 @@ fn main() {
         open_requests.unbounded_send(paths).ok();
     })
     .on_reopen(|cx| {
-        // Clicking the Dock icon with no windows open reopens the last
-        // folder and file, as a launch does.
         if cx.windows().is_empty() {
             let paths = workspace::saved_session(cx).existing_paths();
             open_window(paths, WindowKind::Normal, cx);
@@ -69,38 +62,17 @@ fn main() {
         let can_update = updater::init(cx);
         cx.set_global(OpenWorkspaces::default());
         cx.on_action(|_: &Quit, cx| cx.quit());
-        // Deferred: the action arrives while its window is still handling
-        // it, and that window cannot be updated again until it is done.
+        // EXTERNAL(gpui): Updating a window from inside its own action handler re-enters the window borrow.
         cx.on_action(|action: &OpenRecentFolder, cx| {
             let action = action.clone();
             cx.defer(move |cx| open_recent_folder(&action, cx));
         });
-        #[cfg(feature = "memory-bench")]
-        if let Some(bench) = workspace::MemoryBench::from_env() {
-            set_menus(can_update, cx);
-            open_window_with_focus(Vec::new(), WindowKind::Normal, false, cx);
-            let (window, workspace) = cx.global::<OpenWorkspaces>().0.last().cloned().unwrap();
-            window
-                .update(cx, |_, window, cx| bench.start(workspace, window, cx))
-                .ok();
-            return;
-        }
-
-        cx.activate(true);
-
-        #[cfg(feature = "diagnostics")]
-        if let Some(bench) = LatencyBench::from_env() {
-            set_menus(can_update, cx);
-            start_latency_bench(bench, cx);
+        if start_benchmark_if_requested(can_update, cx) {
             return;
         }
         workspace::load_session(cx);
-        // After the benchmarks, as the session: a benchmark's folders are
-        // not the user's.
         workspace::load_recent_folders(cx);
         workspace::observe_recent_folders(cx, move |cx| set_menus(can_update, cx)).detach();
-        // A file opened from Finder arrives before launch finishes; it takes
-        // the place of the last session, which would otherwise open beside it.
         let mut requested = launch_paths;
         while let Ok(paths) = opened.try_recv() {
             requested.extend(paths);
@@ -112,8 +84,7 @@ fn main() {
             open_paths(requested, cx);
         }
 
-        // open_window draws synchronously. Install the app-wide menu on the
-        // next app turn even if the launch window closes before its next frame.
+        // EXTERNAL(gpui): open_window draws synchronously; defer menu setup to the next turn.
         cx.spawn(async move |cx| {
             cx.update(|cx| set_menus(can_update, cx));
             while let Some(paths) = opened.next().await {
@@ -124,7 +95,31 @@ fn main() {
     });
 }
 
-/// The windows still open, forgetting those that closed.
+fn start_benchmark_if_requested(can_update: bool, cx: &mut App) -> bool {
+    #[cfg(feature = "memory-bench")]
+    if let Some(bench) = workspace::MemoryBench::from_env() {
+        set_menus(can_update, cx);
+        open_window_with_focus(Vec::new(), WindowKind::Normal, false, cx);
+        let (window, workspace) = cx.global::<OpenWorkspaces>().0.last().cloned().unwrap();
+        window
+            .update(cx, |_, window, cx| bench.start(workspace, window, cx))
+            .ok();
+        return true;
+    }
+
+    cx.activate(true);
+
+    #[cfg(feature = "diagnostics")]
+    if let Some(bench) = LatencyBench::from_env() {
+        set_menus(can_update, cx);
+        start_latency_bench(bench, cx);
+        return true;
+    }
+
+    let _ = can_update;
+    false
+}
+
 fn live_workspaces(cx: &mut App) -> Vec<(AnyWindowHandle, Entity<Workspace>)> {
     let workspaces: Vec<_> = cx
         .global::<OpenWorkspaces>()
@@ -139,12 +134,6 @@ fn live_workspaces(cx: &mut App) -> Vec<(AnyWindowHandle, Entity<Workspace>)> {
     workspaces
 }
 
-/// Show a folder from the recent list. A window that already shows it comes
-/// forward, so one folder is never open twice; else the folder opens in the
-/// window in front or, if asked, in a new one.
-///
-/// The window in front is where the user picked the folder: Switch Folder,
-/// the sidebar and the menu bar all act on it.
 fn open_recent_folder(action: &OpenRecentFolder, cx: &mut App) {
     let path = &action.path;
     let workspaces = live_workspaces(cx);
@@ -188,15 +177,11 @@ fn open_recent_folder(action: &OpenRecentFolder, cx: &mut App) {
                 })
                 .ok();
         }
-        // No window in front: an empty window takes it, as a file from
-        // Finder does.
         None if !action.new_window => open_paths(vec![path.clone()], cx),
         None => open_window(vec![path.clone()], WindowKind::Normal, cx),
     }
 }
 
-/// Show each file: bring forward the window and tab that already have it,
-/// reuse the empty launch window, or open a new window.
 fn open_paths(paths: Vec<PathBuf>, cx: &mut App) {
     for path in paths {
         let workspaces = live_workspaces(cx);
@@ -208,7 +193,6 @@ fn open_paths(paths: Vec<PathBuf>, cx: &mut App) {
             let workspace = workspace.clone();
             window
                 .update(cx, |_, window, cx| {
-                    // Opening a file a tab already shows switches to that tab.
                     workspace.update(cx, |workspace, cx| workspace.open_path(path, window, cx));
                     window.activate_window();
                 })
@@ -236,8 +220,6 @@ fn open_paths(paths: Vec<PathBuf>, cx: &mut App) {
     }
 }
 
-/// Open a window showing `paths`: a folder in the sidebar, a file in the
-/// editor, or both.
 fn open_window(paths: Vec<PathBuf>, kind: WindowKind, cx: &mut App) {
     open_window_with_focus(paths, kind, true, cx);
 }
@@ -263,7 +245,7 @@ fn open_window_with_focus(paths: Vec<PathBuf>, kind: WindowKind, focus: bool, cx
         built = Some(view.clone());
         cx.new(|cx| {
             let root = gpui_kit::base::Root::new(view, window, cx);
-            // The workspace paints the shell once, over the native material.
+            // EXTERNAL(gpui-kit): Root paints an opaque background unless cleared for macOS vibrancy.
             #[cfg(target_os = "macos")]
             let root = {
                 use gpui_kit::Styled as _;
@@ -281,7 +263,6 @@ fn open_window_with_focus(paths: Vec<PathBuf>, kind: WindowKind, focus: bool, cx
     }
 }
 
-/// Open the benchmark fixture in a window and type into it.
 #[cfg(feature = "diagnostics")]
 fn start_latency_bench(bench: LatencyBench, cx: &mut App) {
     let path = match bench.fixture_path() {
@@ -292,7 +273,7 @@ fn start_latency_bench(bench: LatencyBench, cx: &mut App) {
             return;
         }
     };
-    // Stay above other windows: an occluded window stops receiving frames.
+    // EXTERNAL(macos): Occluded windows stop receiving display frames.
     open_window(vec![path], WindowKind::PopUp, cx);
     let Some((window, workspace)) = cx.global::<OpenWorkspaces>().0.last().cloned() else {
         return;
@@ -306,7 +287,6 @@ fn start_latency_bench(bench: LatencyBench, cx: &mut App) {
         .ok();
 }
 
-/// `file:///Users/me/My%20Notes.md` as a path; `None` for other schemes.
 fn path_from_file_url(url: &str) -> Option<PathBuf> {
     let encoded = url.strip_prefix("file://")?;
     let bytes = encoded.as_bytes();
@@ -333,8 +313,6 @@ fn path_from_file_url(url: &str) -> Option<PathBuf> {
     Some(Path::new(&path).to_path_buf())
 }
 
-/// File > Open Recent: the pinned folders, then the others, as Switch
-/// Folder lists them. Clear Menu keeps the pinned ones.
 fn open_recent_menu(cx: &App) -> Menu {
     let folders = workspace::recent_folders(cx);
     let labels = workspace::recent_folder_labels(&folders);
@@ -439,7 +417,6 @@ fn set_menus(can_update: bool, cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Show Next Tab", NextTab),
             MenuItem::action("Show Previous Tab", PreviousTab),
-            // "New Pane", not "Split": Split is already a layout above.
             MenuItem::action("New Pane on Right", SplitRight),
             MenuItem::action("New Pane on Left", SplitLeft),
             MenuItem::action("Focus Left Pane", FocusLeftPane),

@@ -136,9 +136,6 @@ gpui_kit::actions!(
     ]
 );
 
-/// Show a folder from the recent list: in the window that already shows
-/// it, else in this window or, with `new_window`, a new one. The app handles
-/// it, as it knows every window.
 #[derive(Clone, Debug, PartialEq, gpui_kit::Action)]
 #[action(namespace = workspace, no_json)]
 pub struct OpenRecentFolder {
@@ -146,49 +143,35 @@ pub struct OpenRecentFolder {
     pub new_window: bool,
 }
 
-/// At most one frame per 60 Hz refresh is presented ahead of the display
-/// link; see [`Workspace::draw_soon`].
 const MIN_EAGER_PRESENT_INTERVAL: Duration = Duration::from_micros(16_600);
 
-/// The chrome margin around the document sheet, in rems.
 pub(crate) const SHEET_INSET_REMS: f32 = 0.375;
-/// The window title bar height, in rems.
 pub(crate) const TITLE_BAR_REMS: f32 = 2.5;
-/// The narrowest a document pane gets beside another, in rems. In the
-/// Split layout its editor and preview get half each.
 const SPLIT_PANE_MIN_REMS: f32 = 20.;
-/// The sidebar's default width, in rems.
+const SINGLE_PANE_MIN_COLUMN_REMS: f32 = 16.;
 pub(crate) const SIDEBAR_WIDTH_REMS: f32 = 15.;
-/// Five 24-point buttons, gaps and insets fit within the minimum.
 pub(crate) const SIDEBAR_MIN_WIDTH_REMS: f32 = 12.;
 const SIDEBAR_MAX_WIDTH_REMS: f32 = 22.;
-/// How the sidebar slides open and closed: critically damped so the sheet
-/// never overshoots its resting edge, closing slightly faster than it opens
-/// and settling within about a pixel of the sidebar.
 const SIDEBAR_OPEN_SPRING: motion::Spring =
     motion::Spring::new(Duration::from_millis(250)).with_epsilon(0.004);
 const SIDEBAR_CLOSE_SPRING: motion::Spring =
     motion::Spring::new(Duration::from_millis(210)).with_epsilon(0.004);
-/// Horizontal parallax tuck for the sidebar as the sheet glides across it, in rems.
 const SIDEBAR_PARALLAX_REMS: f32 = 1.25;
-/// The editor's widest measure when it has the sheet to itself, in
-/// characters of the editor font: room for prose and most code, short
-/// enough that the eye finds the next line, as Obsidian's readable line
-/// length does.
+const SIDEBAR_FADE_START: f32 = 0.18;
+const SIDEBAR_FADE_END: f32 = 0.78;
 const EDITOR_MEASURE_CHARS: f32 = 80.;
-/// Where the editor's text starts inside it with line numbers off: its 6 px
-/// inset, the 6 px gutter margin and the 18 px fold-arrow lane. Fixed pixels
-/// in gpui-base.
+// EXTERNAL(gpui-base): editor leading text offset without line numbers is fixed at 30 px (6 px inset + 6 px gutter margin + 18 px fold lane).
 const EDITOR_TEXT_LEADING: Pixels = gpui_kit::px(30.);
-/// The editor's inset after the text, which its scrollbar overlays.
+// EXTERNAL(gpui-base): editor trailing inset reserved for the overlay scrollbar is fixed at 10 px.
 const EDITOR_TEXT_TRAILING: Pixels = gpui_kit::px(10.);
-/// Physical clearance for the macOS traffic lights.
+// EXTERNAL(gpui-base): editor line-number gutter width clamps digit count to 3..=7.
+const MIN_GUTTER_DIGITS: usize = 3;
+const MAX_GUTTER_DIGITS: usize = 7;
+// EXTERNAL(macos): traffic-light window controls occupy 78 physical px from the leading edge.
 const WINDOW_CONTROLS_END: Pixels = gpui_kit::px(78.);
-/// The radius of the window's corners in full screen. Platform geometry: it
-/// does not follow the rem size.
+// EXTERNAL(macos): fullscreen display corner radius is fixed physical geometry (20 px) independent of rem size.
 const FULLSCREEN_CORNER_RADIUS: Pixels = gpui_kit::px(20.);
 
-/// Which panes the window shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LayoutMode {
@@ -217,7 +200,6 @@ impl LayoutMode {
         }
     }
 
-    /// The layout button in the window title bar.
     fn id(self) -> &'static str {
         match self {
             Self::Editor => "layout-editor",
@@ -239,21 +221,16 @@ impl LayoutMode {
     }
 }
 
-/// A sidebar entry whose name is being edited in its row, as in Finder.
 struct Renaming {
     path: PathBuf,
-    /// The entry's tree id, to find its row.
     id: SharedString,
     is_dir: bool,
-    /// A Markdown file's extension. The row shows the name without it, so
-    /// the field does too, and it is put back unless typed.
     extension: Option<String>,
     input: Entity<InputState>,
     _subscription: Subscription,
 }
 
 impl Renaming {
-    /// The full name the field asks for.
     fn new_name(&self, cx: &gpui_kit::App) -> String {
         let typed = self.input.read(cx).value().trim().to_string();
         match &self.extension {
@@ -265,134 +242,85 @@ impl Renaming {
     }
 }
 
-/// One document window: owns its open files, each in a tab with its own
-/// editor and preview, and the folder beside them.
+#[derive(Clone)]
+struct RenamedLabel {
+    old_id: SharedString,
+    label: SharedString,
+}
+
+struct ClickedPlaceholder {
+    editor: Entity<EditorState>,
+    range: std::ops::Range<usize>,
+}
+
 pub struct Workspace {
-    /// Never empty.
     tabs: Vec<DocumentTab>,
     active_tab: usize,
-    /// The pairs of documents shown as split tabs; see [`panes`].
     splits: Vec<PaneSplit>,
-    /// The last tab id handed out.
     next_tab_id: u64,
     tab_scroll: ScrollHandle,
     folder: Option<PathBuf>,
     tree: Entity<TreeState>,
     folder_task: Option<Task<()>>,
-    /// What the running scan selects once done. A scan that replaces it
-    /// takes it over, so a new item is still shown.
     folder_select: Option<SharedString>,
     folder_empty: bool,
     expanded_folders: HashSet<SharedString>,
-    /// The file or folder the sidebar last copied, pasted by path when
-    /// pasted: what is there then, not a snapshot.
     copied_entry: Option<PathBuf>,
-    /// The sidebar entry whose name is being edited in its row.
     renaming: Option<Renaming>,
-    /// Set while a rename or a move to the Trash runs on disk, so no save
-    /// lands at the old path.
     entry_task: Option<Task<()>>,
-    /// A row just renamed, by its old id, and the name it shows until the
-    /// folder is read again: the old name would show meanwhile, for as long
-    /// as reading a large folder takes.
-    renamed_label: Option<(SharedString, SharedString)>,
-    /// Set while a file row is pressed. The tree selects a row as it is
-    /// pressed, but a press may start a drag to a pane, so the file opens
-    /// on the click instead.
+    renamed_label: Option<RenamedLabel>,
     tree_press: Rc<Cell<bool>>,
-    /// The kind of file being dragged from the sidebar, if one is, so the
-    /// panes offer to take it: a note opens there, an attachment goes in
-    /// as a link. Other drags, such as a resize handle's, set nothing.
     dragging_file: Cell<Option<FileKind>>,
-    /// Whether files dragged from Finder are over the window, so the panes
-    /// offer to take them as attachments.
     dragging_paths: Cell<bool>,
-    /// How many Markdown files each listed folder holds, at any depth.
     folder_file_counts: Rc<HashMap<SharedString, usize>>,
     sidebar_visible: bool,
-    /// How far open the sidebar is this frame, from 0 to 1. It slides
-    /// toward `sidebar_visible` rather than jumping there.
     sidebar_shown: f32,
-    /// Whether the sidebar lists the folder's files or its Git changes.
     sidebar_view: SidebarView,
-    /// The Git repository the folder is in, if any; see [`changes`].
     changes: Changes,
-    /// The repository's commits; see [`history`].
     history: History,
-    /// Text found in the folder's files; see [`search`].
     search: Search,
-    /// The active document's headings; see [`outline`].
     outline: Entity<OutlineView>,
-    /// A heading a link to another note named, shown once the note is read.
     pending_heading: Option<String>,
-    /// The sidebar and sheet widths, and the split between editor and
-    /// preview. Owned here so they outlive the frames that do not show them:
-    /// hiding the sidebar or leaving Split does not reset them.
     panes: Entity<ResizableState>,
     split: Entity<ResizableState>,
-    /// The two document panes, and each one's own editor and preview
-    /// split, apart from `split` so a lone pane's sizes survive a split.
     pane_sizes: Entity<ResizableState>,
     pane_columns: [Entity<ResizableState>; 2],
-    /// Starts from the saved setting; the shortcut changes it for this
-    /// window only.
     line_numbers: bool,
-    /// Whether line numbers count from the cursor's line. Starts from the
-    /// saved setting; View → Toggle Relative Line Numbers changes it for
-    /// this window only.
     relative_line_numbers: bool,
-    /// Whether text keeps to a readable line length or fills the pane.
     readable_line_length: bool,
-    /// The saved lint settings, to notice them change.
     lint: crate::settings_file::LintSettings,
-    /// The digits the line-number gutter had room for when the editor's
-    /// column was last measured.
     gutter_digits: Cell<usize>,
-    /// Settings cover the window's content while open.
     settings_open: bool,
     settings: Entity<SettingsView>,
     sidebar: Entity<WorkspaceSidebar>,
     typography: Entity<Typography>,
     scroll_metrics: Entity<ScrollMetrics>,
     word_count: Entity<WordCount>,
-    /// The `/` template menu, shared by every tab's editor pane.
     slash_menu: Entity<SlashMenu>,
-    /// Whether the left mouse button is down in the window, and a slash
-    /// template placeholder clicked into meanwhile, selected once the button
-    /// is up. Selected sooner, the editor's drag selection would replace it.
     mouse_down: bool,
-    clicked_placeholder: Option<(Entity<EditorState>, std::ops::Range<usize>)>,
+    clicked_placeholder: Option<ClickedPlaceholder>,
     layout: LayoutMode,
     focus_handle: FocusHandle,
     load_task: Option<Task<()>>,
     save_task: Option<Task<()>>,
     export_task: Option<Task<()>>,
-    /// Follows the folders of the open files; see [`disk`].
     file_watcher: Option<disk::FileWatcher>,
     watch_task: Option<Task<()>>,
-    /// A check of the open files against their files on disk, or the wait
-    /// before one.
     disk_check: Option<Task<()>>,
-    /// Another check was asked for while one ran.
     disk_recheck: bool,
-    /// An editor change waiting to be drawn ahead of the next display refresh.
     eager_draw: Option<Task<()>>,
-    /// When a frame was last presented ahead of the display refresh.
     last_eager_present: Option<Instant>,
     _subscriptions: Vec<Subscription>,
 }
 
-/// Cached tabular-numerals font feature (`tnum`), reused across frames.
 pub(super) fn tabular_nums() -> FontFeatures {
     static TNUM: OnceLock<FontFeatures> = OnceLock::new();
     TNUM.get_or_init(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
         .clone()
 }
 
-/// How many digits the editor's line-number gutter holds for a document of
-/// `lines` lines: at least three, at most seven, as gpui-base lays it out.
 fn gutter_digits(lines: usize) -> usize {
-    (lines.max(1).ilog10() as usize + 1).clamp(3, 7)
+    (lines.max(1).ilog10() as usize + 1).clamp(MIN_GUTTER_DIGITS, MAX_GUTTER_DIGITS)
 }
 
 impl Workspace {
@@ -412,7 +340,6 @@ impl Workspace {
             window,
             cx,
         );
-        // A new pane starts outside Insert mode, so the setting holds as is.
         tab.editor.update(cx, |editor, cx| {
             editor.set_relative_line_number(relative_line_numbers, cx)
         });
@@ -438,11 +365,7 @@ impl Workspace {
             |_| WorkspaceSidebar { workspace }
         });
         let subscriptions = vec![
-            // A cached view redraws when it or a view inside it notifies,
-            // not when the workspace it reads does; without this, a change
-            // only the workspace saw, such as the folder turning out to be
-            // a repository, would not reach the sidebar until the tree's
-            // next hover.
+            // EXTERNAL(gpui): cached views only redraw when they or their descendants notify, not when a WeakEntity they read notifies.
             cx.observe_self(|this, cx| this.sidebar.update(cx, |_, cx| cx.notify())),
             cx.subscribe(&tree, |this, _, event, _| match event {
                 TreeEvent::Expanded(id) => {
@@ -452,9 +375,6 @@ impl Workspace {
                     this.expanded_folders.remove(id);
                 }
             }),
-            // A note selected from the keyboard opens at once. An
-            // attachment waits for Space: the arrows pass over images and
-            // PDFs without opening each one.
             cx.observe_in(&tree, window, |this, tree, window, cx| {
                 if this.tree_press.get() {
                     return;
@@ -491,13 +411,11 @@ impl Workspace {
                 this.relative_line_numbers = relative;
                 this.sync_relative_line_numbers(cx);
             }),
-            // The sidebar offers recent folders while none is open.
             crate::recent_folders::observe_in(cx, |this, cx| {
                 if this.folder.is_none() {
                     cx.notify();
                 }
             }),
-            // Saved from this window's settings or another's.
             crate::settings_file::observe(cx, |this, cx| {
                 let saved = crate::settings_file::saved(cx);
                 if this.readable_line_length != saved.readable_line_length {
@@ -512,33 +430,23 @@ impl Workspace {
             cx.observe_window_appearance(window, |_, window, cx| {
                 theme::apply_appearance(window, cx);
             }),
-            // Vim keys turned on or off, here or in another window.
             crate::settings_file::observe_in(window, cx, |this, window, cx| {
                 let vim = crate::settings_file::vim_mode(cx);
                 for tab in &this.tabs {
                     tab.editor_pane
                         .update(cx, |pane, cx| pane.set_vim(vim, window, cx));
                 }
-                // So may Insert mode's absolute numbers have been.
                 this.sync_relative_line_numbers(cx);
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.remember_session(cx);
-                    // A .neonlint.toml edited in another app applies on
-                    // return.
                     this.relint(cx);
-                    // Commits made in Terminal meanwhile show up on return.
                     this.refresh_changes(cx);
-                    // So do edits other apps saved to open files.
                     this.check_open_files(window, cx);
                 }
             }),
-            // A focused element that leaves the window, such as the commit
-            // message once every change is committed, keeps the focus. Keys
-            // then reach no view, so no shortcut works until a click. The
-            // nearest focusable element around it takes the focus instead,
-            // or the window. A dialog puts the focus back itself.
+            // EXTERNAL(gpui): removing a focused element drops focus instead of moving it to an ancestor, so shortcuts stop working until focus is explicitly restored.
             cx.on_focus_lost(window, |this, window, cx| {
                 if window.has_active_dialog(cx) {
                     return;
@@ -613,11 +521,10 @@ impl Workspace {
             _subscriptions: subscriptions,
         };
         theme::apply_appearance(window, cx);
-        // A window that opens without its preview leaves it idle.
         workspace.sync_previews(cx);
         workspace.install_close_guard(window, cx);
         workspace.update_window_title(window);
-        // Focus can only land on an element that has been rendered.
+        // EXTERNAL(gpui): focus requests require the target element to have been rendered at least once.
         cx.on_next_frame(window, |this, window, cx| this.focus_content(window, cx));
         workspace
     }
@@ -642,8 +549,6 @@ impl Workspace {
         self.load_task.is_some()
     }
 
-    /// Whether this is still the empty, untitled window a launch opens, so a
-    /// file opened next can take it over instead of opening another window.
     pub fn is_pristine(&self, cx: &gpui_kit::App) -> bool {
         self.folder.is_none()
             && self.tabs.len() == 1
@@ -653,13 +558,10 @@ impl Workspace {
             && self.tab().editor.read(cx).text().len() == 0
     }
 
-    /// Whether the sidebar shows `folder`.
     pub fn shows_folder(&self, folder: &Path) -> bool {
         self.folder.as_deref() == Some(folder)
     }
 
-    /// Focus the pane that takes keyboard input in the current layout, or
-    /// Settings while they cover the window.
     pub fn focus_content(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
             self.settings
@@ -674,13 +576,10 @@ impl Workspace {
         }
     }
 
-    /// Show a file picked in the sidebar in the focused pane, once any
-    /// edits there may be discarded.
     fn open_tree_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if self.tab().document.path() == Some(path.as_path()) || self.is_busy() {
             return;
         }
-        // A file open in another tab is shown there, not twice.
         match self.tab_index_of_path(&path) {
             Some(ix) => self.activate_tab(ix, window, cx),
             None => self.confirm_discard(window, cx, move |this, window, cx| {
@@ -689,14 +588,12 @@ impl Workspace {
         }
     }
 
-    /// A press on a sidebar row ended without a click or a drag.
     fn end_tree_press(&mut self, cx: &mut Context<Self>) {
         if self.tree_press.replace(false) {
             self.select_open_file_in_tree(false, cx);
         }
     }
 
-    /// Read `path` on a background thread and show it.
     pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_busy() {
             return;
@@ -705,8 +602,6 @@ impl Workspace {
             self.load_folder(path, true, None, window, cx);
             return;
         }
-        // A file already open in a tab is shown there instead. This checks
-        // the path as given; the read checks it again once resolved.
         if let Some(ix) = self.tab_index_of_path(&path) {
             self.activate_tab(ix, window, cx);
             return;
@@ -725,8 +620,6 @@ impl Workspace {
                 this.load_task = None;
                 this.set_editor_readonly(false, cx);
                 match result {
-                    // Tabs cannot change during a read, so a match here is
-                    // another tab, reached through a different path.
                     Ok((path, _, _))
                         if this.tab().document.path() != Some(path.as_path())
                             && this.tab_index_of_path(&path).is_some() =>
@@ -752,9 +645,6 @@ impl Workspace {
                         );
                     }
                 }
-                // After the focus is back: a search match picked meanwhile
-                // is selected if this read showed its file, and forgotten
-                // otherwise.
                 this.reveal_pending_search_match(window, cx);
                 this.reveal_pending_heading(window, cx);
                 cx.notify();
@@ -770,8 +660,6 @@ impl Workspace {
             .update(cx, |pane, cx| pane.set_readonly(readonly, cx));
     }
 
-    /// Count the active editor's selection for the status bar. A selection
-    /// in a hidden editor is not shown, so the Preview layout counts none.
     fn count_selection(&self, cx: &mut Context<Self>) {
         let editor = self.tab().editor.read(cx);
         let source = editor.text().clone();
@@ -833,8 +721,6 @@ impl Workspace {
             return;
         };
         let tab = &mut self.tabs[ix];
-        // A change another app made, taken in by `disk`: neither an unsaved
-        // edit nor typing. Known by the length it leaves the text.
         let external = tab.external_edit.take() == Some(editor.read(cx).text().len());
         let was_dirty = tab.document.is_dirty();
         if !external {
@@ -842,7 +728,6 @@ impl Workspace {
         }
         self.text_changed(ix, cx);
         let tab = &mut self.tabs[ix];
-        // Cloning the rope is O(1); the preview flattens it off the UI thread.
         let source = editor.read(cx).text().clone();
         tab.preview
             .update(cx, |preview, cx| preview.set_source(source.clone(), cx));
@@ -857,10 +742,6 @@ impl Workspace {
             let cursor = editor.read(cx).cursor();
             self.update_slash_menu(editor, &source, cursor, true, cx);
         }
-        // The Editor layout's readable column widens with the gutter when
-        // the line count gains a digit, as at line 1000. Full width and
-        // other layouts do not measure the column, so typing there never
-        // redraws this view.
         let digits = gutter_digits(source.lines_len());
         if self.line_numbers
             && self.readable_line_length
@@ -876,17 +757,12 @@ impl Workspace {
         if !external {
             self.draw_soon(window, cx);
         }
-        // Only the first edit changes this view; the cursor position and word
-        // count notify through their own paths, so typing stays cheap.
         if !was_dirty {
             self.update_window_title(window);
             cx.notify();
         }
     }
 
-    /// Follow a cursor move in the active editor. In Split the preview
-    /// follows the editor's scroll, from `EditorPane`; a cursor move matches
-    /// it again, in case the reader scrolled the preview elsewhere.
     fn on_editor_notified(
         &mut self,
         editor: Entity<EditorState>,
@@ -896,8 +772,6 @@ impl Workspace {
         if self.tab().editor != editor {
             return;
         }
-        // Before the cursor check: a selection can change around a cursor
-        // that stays put, as when Shift-Left is undone by Shift-Right.
         self.count_selection(cx);
         let cursor = editor.read(cx).cursor();
         if self.tab().revealed_cursor == Some(cursor) {
@@ -914,14 +788,8 @@ impl Workspace {
         }
         self.draw_soon(window, cx);
         self.tab().editor_pane.read(cx).resync();
-        // No notify: the status bar reads the cursor during this view's
-        // render, so the editor's own notification already redraws it.
-        // Notifying here would also invalidate the cached sidebar.
     }
 
-    /// Follow an edit, with `edited`, or a cursor move in the active editor
-    /// in the slash menu, and select a template's placeholder the cursor
-    /// moves onto.
     fn update_slash_menu(
         &mut self,
         editor: &Entity<EditorState>,
@@ -930,9 +798,6 @@ impl Workspace {
         edited: bool,
         cx: &mut Context<Self>,
     ) {
-        // Vim's Normal mode types nothing, so it neither opens the menu,
-        // as `p` pasting a `/` would, nor selects a template's placeholder
-        // the caret moves into.
         let normal_mode = self
             .tabs
             .iter()
@@ -950,21 +815,20 @@ impl Workspace {
             menu.touch_placeholder(id, text, cursor, selection, self.mouse_down)
         });
         if self.mouse_down {
-            // A drag within the press moves the cursor on without
-            // entering a placeholder; keep the one it started in.
             if let Some(range) = placeholder {
-                self.clicked_placeholder = Some((editor.clone(), range));
+                self.clicked_placeholder = Some(ClickedPlaceholder {
+                    editor: editor.clone(),
+                    range,
+                });
             }
         } else if let Some(range) = placeholder {
             editor.update(cx, |editor, cx| editor.set_selected_range(range, cx));
         }
     }
 
-    /// Select the placeholder clicked into, unless the press dragged out a
-    /// selection beyond it.
     fn on_mouse_up(&mut self, cx: &mut Context<Self>) {
         self.mouse_down = false;
-        let Some((editor, range)) = self.clicked_placeholder.take() else {
+        let Some(ClickedPlaceholder { editor, range }) = self.clicked_placeholder.take() else {
             return;
         };
         editor.update(cx, |editor, cx| {
@@ -983,16 +847,12 @@ impl Workspace {
         });
     }
 
-    /// Whether the slash menu shows over the focused editor, so the keys
-    /// that drive it go to the menu instead of the editor.
     fn slash_menu_shown(&self, window: &Window, cx: &gpui_kit::App) -> bool {
         let editor = &self.tab().editor;
         editor.read(cx).focus_handle(cx).is_focused(window)
             && self.slash_menu.read(cx).shown(editor.entity_id()).is_some()
     }
 
-    /// Accept the slash menu's highlighted item: insert its template, or
-    /// with `complete`, write out its command so an argument can be typed.
     fn accept_slash_command(
         &mut self,
         complete: bool,
@@ -1019,19 +879,7 @@ impl Workspace {
         });
     }
 
-    /// Draw and present an edit or cursor move as soon as the input event
-    /// returns, instead of at the next display refresh.
-    ///
-    /// GPUI draws on display-link ticks: a keystroke waits for the next tick,
-    /// is drawn, and reaches the screen a refresh after that tick. Presenting
-    /// right away lets the frame make the next refresh instead; see
-    /// [`present_now`](crate::present_now).
-    ///
-    /// Only input takes this path. A second synchronous present within one
-    /// refresh blocks the main thread until that refresh, so animations and
-    /// other notifications stay on the display link, and input arriving
-    /// within a refresh of the last early present waits for the tick too. If
-    /// a tick comes first, it draws the change and this is skipped.
+    // EXTERNAL(gpui): GPUI draws on display-link ticks (~1 refresh later); synchronous displayLayer: presents immediately, but a second present within one refresh blocks the main thread until vsync.
     fn draw_soon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.eager_draw.is_some()
             || self
@@ -1050,7 +898,6 @@ impl Workspace {
             if ticked.get() {
                 return;
             }
-            // Fails once the window has closed, so the view is still alive.
             let Ok(view) = cx.update(|window, _| NativeView::of(window)) else {
                 return;
             };
@@ -1060,7 +907,7 @@ impl Workspace {
             };
             this.update(cx, |this, _| this.last_eager_present = Some(Instant::now()))
                 .ok();
-            // Outside any update: GPUI's frame callback updates the app.
+            // EXTERNAL(gpui): displayLayer: invokes GPUI's frame callback, which updates App, so it must run outside cx.update.
             present_now::present(view);
         }));
     }
@@ -1079,9 +926,6 @@ impl Workspace {
         self.prompt_open(window, cx);
     }
 
-    /// Ask for a file, then show it in the tab that asked. File panels do
-    /// not block the window, so the tab is found again by id when the panel
-    /// closes; the user may have switched tabs meanwhile.
     fn prompt_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab_id = self.tab().id;
         let paths = cx.prompt_for_paths(PathPromptOptions {
@@ -1098,8 +942,6 @@ impl Workspace {
                 return;
             };
             this.update_in(cx, |this, window, cx| {
-                // A file open in another tab is shown there, with nothing
-                // to discard.
                 if let Some(ix) = this.tab_index_of_path(&path) {
                     this.activate_tab(ix, window, cx);
                 } else if this.return_to_tab(tab_id, window, cx) {
@@ -1124,8 +966,6 @@ impl Workspace {
         self.prompt_save_as(window, cx);
     }
 
-    /// Where save panels open: beside the document, else in the open
-    /// folder, else at home.
     fn default_directory(&self) -> PathBuf {
         self.tab()
             .document
@@ -1151,7 +991,6 @@ impl Workspace {
             };
             this.update_in(cx, |this, window, cx| {
                 if this.return_to_tab(tab_id, window, cx) {
-                    // The save panel already asked before replacing a file.
                     this.save_to(path, false, window, cx);
                 }
             })
@@ -1189,8 +1028,6 @@ impl Workspace {
         .detach();
     }
 
-    /// Export the text as it is now, set in the preview's typography, on a
-    /// background thread.
     fn export_to(
         &mut self,
         format: ExportFormat,
@@ -1251,17 +1088,11 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Write the current text to `path` on a background thread.
-    ///
-    /// With `check`, a file another app wrote since the document last read
-    /// or saved it is left alone; see [`Self::resolve_conflict`].
     fn save_to(&mut self, path: PathBuf, check: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_busy() {
             return;
         }
         let tab_id = self.tab().id;
-        // Saving as a file another tab shows would leave two tabs on it.
-        // A clean one closes once the save lands; edits in one stop the save.
         let mut replaced_tab = None;
         if self.tab().document.path() != Some(path.as_path())
             && let Ok(target) = std::fs::canonicalize(&path)
@@ -1282,15 +1113,11 @@ impl Workspace {
             }
             replaced_tab = Some(other.id);
         }
-        // Only the document's own file has a stamp to compare. No other
-        // save or read can change it while this save runs.
         let mut expected = self
             .tab()
             .document
             .disk_stamp()
             .filter(|_| check && self.tab().document.path() == Some(path.as_path()));
-        // Compared before a fix is applied, so a save that stops at a
-        // conflict leaves the text as it was.
         let disk_check = expected.map(|expected| {
             let path = path.clone();
             cx.background_spawn(async move { document_file::check_disk(&path, expected) })
@@ -1309,10 +1136,7 @@ impl Workspace {
                         .ok();
                         return;
                     }
-                    // Rewritten with the same contents: its stamp now.
                     Ok(DiskCheck::Unchanged(current)) => expected = Some(current),
-                    // The write recreates a missing file, and reports an
-                    // error reading it.
                     Ok(DiskCheck::Missing) | Err(_) => {}
                 }
             }
@@ -1323,8 +1147,6 @@ impl Workspace {
                 })
                 .ok();
             }
-            // Read in an update of its own, once the fix's edit is recorded,
-            // so the save marks the fixed text saved.
             let read = this.update(cx, |this, cx| {
                 let tab = this.tabs.iter().find(|tab| tab.id == tab_id)?;
                 let text = tab.editor.read(cx).text().clone();
@@ -1347,8 +1169,6 @@ impl Workspace {
                 this.save_task = None;
                 match result {
                     Ok((path, stamp)) => {
-                        // Tabs cannot change while a save runs, but the
-                        // saved tab is found by id all the same.
                         if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.id == tab_id) {
                             tab.document.record_save(path, revision, stamp);
                             tab.noticed_change = None;
@@ -1367,7 +1187,6 @@ impl Workspace {
                         this.update_window_title(window);
                         this.refresh_folder(&RefreshFolder, window, cx);
                     }
-                    // Written by another app since the check above.
                     Err(WriteError::ChangedOnDisk) => {
                         this.resolve_conflict(tab_id, path, None, window, cx);
                     }
@@ -1390,8 +1209,6 @@ impl Workspace {
         self.select_open_file_in_tree(true, cx);
     }
 
-    /// Select the open document's row in the sidebar, scrolling it into
-    /// view if `reveal`.
     fn select_open_file_in_tree(&self, reveal: bool, cx: &mut Context<Self>) {
         let id = self
             .tab()
@@ -1410,12 +1227,6 @@ impl Workspace {
         });
     }
 
-    /// Save the folder and file this window shows, so the next launch opens
-    /// them again.
-    ///
-    /// A window still reading what it was asked to open waits: saving then
-    /// would record an empty or half-open window if the app quit before the
-    /// reads finish. Each read records the state once it ends.
     fn remember_session(&self, cx: &mut Context<Self>) {
         if self.load_task.is_some() || self.folder_task.is_some() {
             return;
@@ -1431,9 +1242,6 @@ impl Workspace {
         self.load_task.is_some() || self.save_task.is_some() || self.entry_task.is_some()
     }
 
-    /// Follow a link to another note, as in Obsidian. The note beside the
-    /// document comes first; failing that, the open folder is searched for
-    /// it by name, off the main thread.
     fn open_linked_file(
         &mut self,
         action: &OpenLinkedFile,
@@ -1443,8 +1251,6 @@ impl Workspace {
         if self.is_busy() {
             return;
         }
-        // A relative path is a link from an unsaved document: it names no
-        // file yet, only a note to look for.
         let heading = action.heading.clone();
         if action.path.is_absolute() && action.path.is_file() {
             self.open_linked_note(action.path.clone(), heading, window, cx);
@@ -1468,9 +1274,6 @@ impl Workspace {
         .detach();
     }
 
-    /// Show a linked note: a note already open comes forward; otherwise it
-    /// replaces this tab, or opens in a new one when this tab has edits to
-    /// keep. Then show the `heading` the link named, if any.
     fn open_linked_note(
         &mut self,
         path: PathBuf,
@@ -1524,10 +1327,6 @@ impl Workspace {
         .detach();
     }
 
-    /// Scan `path` into the sidebar tree. `reveal` shows a hidden sidebar:
-    /// opening a folder should, but a refresh after a save should not.
-    /// `select` is selected in place of the open document, if it is inside
-    /// the folder: a folder just created.
     fn load_folder(
         &mut self,
         path: PathBuf,
@@ -1563,11 +1362,8 @@ impl Workspace {
                         this.folder_file_counts = Rc::new(counts);
                         if this.folder.as_ref() != Some(&path) {
                             this.expanded_folders.clear();
-                            // Only a newly opened folder: a refresh after
-                            // each save would rewrite the list for nothing.
                             crate::recent_folders::record(&path, cx);
                         }
-                        // Another folder may have opened since `select` was made.
                         let select = select.filter(|id| Path::new(id.as_ref()).starts_with(&path));
                         let active =
                             this.tab().document.path().map(|path| {
@@ -1575,8 +1371,6 @@ impl Workspace {
                             });
                         this.discover_repository(path.clone(), cx);
                         this.folder = Some(path);
-                        // A save or a refresh reads the folder again, and
-                        // what it holds may have changed.
                         this.refresh_search(window, cx);
                         this.remember_session(cx);
                         this.sidebar_visible |= reveal;
@@ -1591,9 +1385,6 @@ impl Workspace {
                             if let Some(id) = select.as_ref().or(active.as_ref()) {
                                 tree.reveal_item(id, gpui_kit::ScrollStrategy::Center, cx);
                             }
-                            // A folder is selected, so a new file lands in it.
-                            // A file is only shown: selecting a file opens it,
-                            // which could ask to discard the open document.
                             let entry =
                                 |id: &SharedString| tree.index_of(id).and_then(|ix| tree.entry(ix));
                             let selected = select
@@ -1603,15 +1394,12 @@ impl Workspace {
                                 tree.set_selected_index(tree.index_of(&id), cx);
                             }
                         });
-                        // A row renamed or removed on disk is gone from the
-                        // new list: its stand-in name is done with, and a
-                        // field editing it would edit nothing on screen.
                         let tree = this.tree.read(cx);
                         let listed = |id: &SharedString| tree.index_of(id).is_some();
                         let label_done = this
                             .renamed_label
                             .as_ref()
-                            .is_some_and(|(id, _)| !listed(id));
+                            .is_some_and(|renamed| !listed(&renamed.old_id));
                         let editing_gone = this
                             .renaming
                             .as_ref()
@@ -1647,8 +1435,6 @@ impl Workspace {
         }
     }
 
-    /// Where a new file or folder goes: into the selected folder, beside the
-    /// selected file, or at the top of the open folder.
     fn target_directory(&self, cx: &gpui_kit::App) -> Option<PathBuf> {
         let folder = self.folder.as_ref()?;
         let directory = self
@@ -1660,13 +1446,10 @@ impl Workspace {
         Some(directory)
     }
 
-    /// The file or folder selected in the sidebar.
     fn selected_entry_path(&self, cx: &gpui_kit::App) -> Option<PathBuf> {
         self.selected_entry(cx).map(|(path, _)| path)
     }
 
-    /// The file or folder selected in the sidebar, and whether it is a
-    /// folder.
     fn selected_entry(&self, cx: &gpui_kit::App) -> Option<(PathBuf, bool)> {
         self.tree
             .read(cx)
@@ -1675,8 +1458,6 @@ impl Workspace {
             .map(|entry| (PathBuf::from(entry.item().id.as_ref()), entry.is_folder()))
     }
 
-    /// Ask for a new file's name, then create it and show it in the tab
-    /// that asked, once any edits there may be discarded.
     fn prompt_create_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(directory) = self.target_directory(cx) else {
             return;
@@ -1704,7 +1485,6 @@ impl Workspace {
         .detach();
     }
 
-    /// Create an empty file at `path` and show it.
     fn create_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_busy() {
             return;
@@ -1742,17 +1522,13 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Ask for a name, then create the folder where a new file would go.
     fn new_folder(&mut self, _: &NewFolder, window: &mut Window, cx: &mut Context<Self>) {
         let Some(directory) = self.target_directory(cx) else {
             return;
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Folder name"));
-        // The name is checked as typed, but only after the first attempt to
-        // create, so an empty field does not open with an error.
         let attempted = Rc::new(Cell::new(false));
         let this = cx.weak_entity();
-        // The path from the open folder, so two folders with one name differ.
         let location: SharedString = format!(
             "In {}",
             self.folder
@@ -1803,8 +1579,7 @@ impl Workspace {
                             .flex()
                             .flex_col()
                             .gap_2()
-                            // The field's 3 px focus ring is drawn outside its
-                            // border, and the dialog body clips at its top edge.
+                            // EXTERNAL(gpui-kit): dialog body clips at its top edge, cutting off Input's outer focus ring without top padding.
                             .pt_1()
                             .child(Input::new(&input).aria_label("Folder name"))
                             .child(
@@ -1841,12 +1616,10 @@ impl Workspace {
                     .on_ok(on_ok)
             }
         });
-        // The dialog takes focus as it opens; hand it to the field.
+        // EXTERNAL(gpui-kit): open_dialog focuses the dialog container itself, so focus must be moved to the input afterward.
         input.update(cx, |input, cx| input.focus(window, cx));
     }
 
-    /// Create the folder on a background thread, then show it selected and
-    /// open in the tree, so a new file lands inside it.
     fn create_folder(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let create = cx.background_spawn({
             let path = path.clone();
@@ -1879,7 +1652,6 @@ impl Workspace {
         .detach();
     }
 
-    /// Remember `path` to paste. Only the path is kept, as in Finder.
     fn set_copied_entry(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.copied_entry = Some(path);
         cx.notify();
@@ -1891,16 +1663,12 @@ impl Workspace {
         }
     }
 
-    /// Copy `path` beside itself.
     fn duplicate(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(directory) = path.parent().map(Path::to_path_buf) {
             self.copy_into(path, directory, "duplicate", window, cx);
         }
     }
 
-    /// Copy `source` into `directory` on a background thread, then show the
-    /// copy in the tree. The copy is taken from disk: edits not yet saved
-    /// stay in the open document.
     fn copy_into(
         &mut self,
         source: PathBuf,
@@ -1942,7 +1710,6 @@ impl Workspace {
         }
     }
 
-    /// Paste where a new file would go.
     fn paste_entry(&mut self, _: &PasteEntry, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(directory) = self.target_directory(cx) {
             self.paste_into(directory, window, cx);
@@ -1988,8 +1755,6 @@ impl Workspace {
         }
     }
 
-    /// Edit the name of `path` in its sidebar row. Enter or a click
-    /// elsewhere renames it; Escape keeps the old name.
     fn start_rename(
         &mut self,
         path: PathBuf,
@@ -1998,12 +1763,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let id = SharedString::from(path.to_string_lossy().into_owned());
-        // A menu opened before a rename of the folder around it names a row
-        // that is gone.
         if self.is_busy() || self.tree.read(cx).index_of(&id).is_none() {
             return;
         }
-        // A name being edited in another row is kept, as a click away would.
         self.commit_rename(false, window, cx);
         let name = file_name(&path);
         let (stem, extension) = if is_dir || !is_markdown(&path) {
@@ -2036,16 +1798,11 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Rename the entry being edited to the name in its field, on a
-    /// background thread. A name that cannot be used is reported; after
-    /// Enter, `keep_editing`, the field stays so it can be fixed, and after a
-    /// click away the old name stays.
     fn commit_rename(&mut self, keep_editing: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(renaming) = self.renaming.as_ref() else {
             return;
         };
         let name = renaming.new_name(cx);
-        // An emptied field takes nothing back, as in Finder.
         if name.is_empty() || name == file_name(&renaming.path) {
             self.end_rename(window, cx);
             return;
@@ -2065,9 +1822,10 @@ impl Workspace {
         let Some(renaming) = self.end_rename(window, cx) else {
             return;
         };
-        // The full name: the row drops `.md` and mutes an attachment's
-        // extension as it draws it.
-        self.renamed_label = Some((renaming.id, name.clone().into()));
+        self.renamed_label = Some(RenamedLabel {
+            old_id: renaming.id,
+            label: name.clone().into(),
+        });
         let from = renaming.path;
         let rename = cx.background_spawn({
             let from = from.clone();
@@ -2097,9 +1855,6 @@ impl Workspace {
         }));
     }
 
-    /// Stop editing a name and return what was being edited. The tree gets
-    /// focus back if the field had it, so the arrows work again; after a
-    /// click away, focus stays where it went.
     fn end_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Renaming> {
         let renaming = self.renaming.take()?;
         if renaming.input.read(cx).focus_handle(cx).is_focused(window) {
@@ -2109,8 +1864,6 @@ impl Workspace {
         Some(renaming)
     }
 
-    /// Point everything that named the renamed entry, or anything inside
-    /// it, at its new path: open tabs keep their edits and save there.
     fn follow_rename(
         &mut self,
         from: &Path,
@@ -2154,9 +1907,6 @@ impl Workspace {
         }
     }
 
-    /// Ask, then move `path` to the Trash. Moonlit cannot undo the move, so it
-    /// asks first, as VS Code and Obsidian do, and says what goes with it:
-    /// a folder's unlisted files, and edits not yet saved.
     fn confirm_trash(
         &mut self,
         path: PathBuf,
@@ -2189,8 +1939,6 @@ impl Workspace {
         self.confirm_removal(path, false, title, description.into(), window, cx);
     }
 
-    /// Ask to delete `path` for good, after its volume turned out to have no
-    /// Trash, as Finder does.
     fn confirm_delete(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let title = format!("Delete “{}” immediately?", file_name(&path)).into();
         let description = "Its volume has no Trash, so it can’t be restored. You can’t undo \
@@ -2199,8 +1947,6 @@ impl Workspace {
         self.confirm_removal(path, true, title, description, window, cx);
     }
 
-    /// Ask with `title` and `description`, then remove `path`; see
-    /// [`Self::remove_entry`].
     fn confirm_removal(
         &mut self,
         path: PathBuf,
@@ -2234,8 +1980,6 @@ impl Workspace {
         });
     }
 
-    /// Move `path` to the Trash, or delete it if `permanently`, on a
-    /// background thread, then close what showed it.
     fn remove_entry(
         &mut self,
         path: PathBuf,
@@ -2274,7 +2018,6 @@ impl Workspace {
                         this.confirm_delete(path, window, cx)
                     }
                     Err(error) => {
-                        // Gone already, say in Finder: drop its stale row.
                         if error.kind() == std::io::ErrorKind::NotFound {
                             this.refresh_folder(&RefreshFolder, window, cx);
                         }
@@ -2300,8 +2043,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Close the tabs that showed the removed `path` or anything inside it,
-    /// and forget it in the sidebar. A window's last tab is emptied instead.
     fn forget_removed(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let mut closed_any = false;
         while let Some(ix) = self.tabs.iter().position(|tab| shows_entry(tab, path)) {
@@ -2312,8 +2053,6 @@ impl Workspace {
             }
             closed_any = true;
         }
-        // Showing another tab focuses its editor; the sidebar the command
-        // came from keeps focus, so the arrows go on from there.
         if closed_any {
             self.tree.update(cx, |tree, cx| tree.focus(window, cx));
         }
@@ -2329,8 +2068,6 @@ impl Workspace {
         self.refresh_folder(&RefreshFolder, window, cx);
     }
 
-    /// Start the next list item when Enter ends one in the editor, in place of
-    /// the editor's plain newline.
     fn continue_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let editor = self.tab().editor.read(cx);
         if self.is_loading()
@@ -2354,8 +2091,6 @@ impl Workspace {
         });
     }
 
-    /// Whether the editor's cursor sits on a list item, where Tab and
-    /// Shift+Tab indent the whole item instead of inserting spaces.
     fn on_list_item(&self, window: &Window, cx: &gpui_kit::App) -> bool {
         let editor = self.tab().editor.read(cx);
         let selection = editor.selected_range();
@@ -2366,7 +2101,6 @@ impl Workspace {
             && list_continuation::is_list_item(editor.text(), selection.start)
     }
 
-    /// Toggle bold or italic markers on the editor's selection.
     fn toggle_style(&mut self, style: Style, window: &mut Window, cx: &mut Context<Self>) {
         let editor = self.tab().editor.read(cx);
         if self.is_loading() || !editor.focus_handle(cx).is_focused(window) {
@@ -2408,7 +2142,6 @@ impl Workspace {
             tab.editor
                 .update(cx, |editor, cx| editor.set_line_number(visible, window, cx));
         }
-        // The Editor layout's column makes room for the gutter.
         cx.notify();
     }
 
@@ -2422,17 +2155,12 @@ impl Workspace {
         self.sync_relative_line_numbers(cx);
     }
 
-    /// Bring every tab's line numbers in line with the window's relative
-    /// setting and each pane's Vim mode.
     fn sync_relative_line_numbers(&self, cx: &mut Context<Self>) {
         for tab in &self.tabs {
             self.sync_tab_relative_line_numbers(tab, cx);
         }
     }
 
-    /// Relative numbers help aim counted motions such as `5j`, which Insert
-    /// mode doesn't take, so with that option on, Insert mode shows the
-    /// absolute numbers instead, as Zed's `vim.toggle_relative_line_numbers`.
     fn sync_tab_relative_line_numbers(&self, tab: &DocumentTab, cx: &mut Context<Self>) {
         let absolute = crate::settings_file::absolute_line_numbers_in_insert(cx)
             && tab.editor_pane.read(cx).in_insert_mode();
@@ -2449,7 +2177,6 @@ impl Workspace {
                 preview.set_readable_line_length(readable, cx)
             });
         }
-        // The Editor layout's column.
         cx.notify();
     }
 
@@ -2484,20 +2211,16 @@ impl Workspace {
         self.settings
             .update(cx, |settings, cx| settings.set_open(open, window, cx));
         self.sync_previews(cx);
-        // Move focus now: the pane that held it is not rendered next frame,
-        // and keys sent to it would not reach the workspace.
         self.focus_content(window, cx);
         cx.notify();
     }
 
-    /// The sidebar below the title bar. All views share the navigation row.
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let switch = self.render_sidebar_switch(cx);
         let recent_folders = self
             .folder
             .is_none()
             .then(|| self.render_recent_folders(window, cx));
-        // Changes and History replace the folder's header and tree.
         let git_view = match self.sidebar_view {
             SidebarView::Files => None,
             SidebarView::Outline => Some(self.outline.clone().into_any_element()),
@@ -2562,10 +2285,7 @@ impl Workspace {
                         .min_w_0()
                         .text_size(crate::chrome::label_size())
                         .child(
-                            // The folder's name opens the others, as the
-                            // vault name does in Obsidian. Not a Button: a
-                            // long name has to shrink and truncate, and a
-                            // Button keeps its content's width.
+                            // EXTERNAL(gpui-kit): Button does not shrink below its label's intrinsic width, so a div with Role::Button is used for truncation.
                             div()
                                 .id("switch-folder")
                                 .flex()
@@ -2702,8 +2422,6 @@ impl Workspace {
                 "No Markdown files",
                 "Files ending in .md in this folder appear here.",
             )
-            // One next step: two buttons do not fit the sidebar's width,
-            // and New Folder sits in the header just above.
             .child(
                 Button::new("new-file-empty")
                     .small()
@@ -2721,9 +2439,6 @@ impl Workspace {
             let muted = theme.muted_foreground;
             let guide = theme.sidebar_border;
             let row_radius = theme.radius;
-            // A press on a row marks itself here before the press reaches
-            // the space around the rows, which clears the selection so new
-            // files and folders go to the top of the open folder.
             let row_pressed = Rc::new(Cell::new(false));
             let tree_press = self.tree_press.clone();
             let tree = self.tree.clone();
@@ -2739,9 +2454,6 @@ impl Workspace {
                 .flex_1()
                 .min_h_0()
                 .pt_1()
-                // A press that ends anywhere but in a click on its row
-                // picked nothing, so the open document's row is selected
-                // again. A click clears the press first.
                 .on_mouse_up(
                     gpui_kit::MouseButton::Left,
                     cx.listener(|this, _, _, cx| this.end_tree_press(cx)),
@@ -2750,7 +2462,6 @@ impl Workspace {
                     gpui_kit::MouseButton::Left,
                     cx.listener(|this, _, _, cx| this.end_tree_press(cx)),
                 )
-                // Edit > Copy and Paste act on the tree while it has focus.
                 .on_action(cx.listener(|this, _: &input::Copy, window, cx| {
                     this.copy_selected_entry(&CopyEntry, window, cx)
                 }))
@@ -2771,14 +2482,10 @@ impl Workspace {
                         let item = entry.item();
                         let rem = window.rem_size();
                         let is_active = active.as_deref() == Some(item.id.as_ref());
-                        // The field that edits this row's name, while it does.
                         let editing = renaming
                             .as_ref()
                             .filter(|(id, _)| *id == item.id)
                             .map(|(_, input)| input.clone());
-                        // Folders carry a chevron; every row also carries a
-                        // folder or note icon, as in Finder, so a note at the
-                        // end of a folder reads apart from its sibling folders.
                         let chevron = (entry.is_folder() && !entry.is_disabled()).then(|| {
                             if entry.is_expanded() {
                                 IconName::ChevronDown
@@ -2797,12 +2504,8 @@ impl Workspace {
                         } else {
                             Some(crate::file_icons::for_path(Path::new(item.id.as_ref())))
                         };
-                        // Notes go without `.md`. An attachment keeps its
-                        // extension, muted, so `photo.png` reads apart from
-                        // a note named `photo`, and stays in sight when a
-                        // long name is cut short.
                         let label = match &renamed_label {
-                            Some((id, label)) if *id == item.id => label.as_ref(),
+                            Some(renamed) if renamed.old_id == item.id => renamed.label.as_ref(),
                             _ => item.label.as_ref(),
                         };
                         let (name, extension) = if !entry.is_folder() && !entry.is_disabled() {
@@ -2810,16 +2513,11 @@ impl Workspace {
                         } else {
                             (label.to_string(), None)
                         };
-                        // A dragged note goes by its name alone, as its
-                        // row shows it.
                         let stem = match &extension {
                             Some(extension) => format!("{name}{extension}"),
                             None => name.clone(),
                         };
                         let guides = tree_guides(entry.depth(), guide);
-                        // A folder's placeholder row, such as "Empty", cannot be
-                        // selected; a press on it selects the folder, where a new
-                        // file would go.
                         let select_folder = entry.is_disabled().then(|| {
                             let folder = Path::new(item.id.as_ref()).parent().map(|path| {
                                 SharedString::from(path.to_string_lossy().into_owned())
@@ -2840,8 +2538,6 @@ impl Workspace {
                         let row_pressed = row_pressed.clone();
                         let is_file = !entry.is_folder() && !entry.is_disabled();
                         let tree_press = tree_press.clone();
-                        // A file opens on the click, or goes to a pane when
-                        // dragged onto the sheet.
                         let open_file = {
                             let workspace = row_workspace.clone();
                             let path = PathBuf::from(item.id.as_ref());
@@ -2861,8 +2557,6 @@ impl Workspace {
                             name: SharedString::from(stem),
                             press_offset: gpui_kit::Point::default(),
                         };
-                        // A right-click focuses the tree, so the row's menu shows
-                        // the tree's shortcuts and they work once it closes.
                         let focus_tree = {
                             let tree = tree.clone();
                             move |_: &gpui_kit::MouseDownEvent,
@@ -2885,12 +2579,6 @@ impl Workspace {
                                     let workspace = row_workspace.clone();
                                     move |file, press_offset, _, cx| {
                                         tree_press.set(false);
-                                        // The press selected the row; a drag
-                                        // is not a pick, so the selection
-                                        // goes back to the open document
-                                        // rather than opening this file here.
-                                        // In place: scrolling would move the
-                                        // tree under the pointer.
                                         workspace
                                             .update(cx, |this, cx| {
                                                 this.dragging_file.set(file_kind(&file.path));
@@ -2934,8 +2622,6 @@ impl Workspace {
                                             .items_center()
                                             .gap_1()
                                             .min_w_0()
-                                            // Fixed slots keep labels on one spine
-                                            // whether or not a row has a chevron.
                                             .child(disclosure_slot().text_color(muted).children(
                                                 chevron.map(|chevron| {
                                                     gpui_kit::component::Icon::new(chevron).xsmall()
@@ -2949,9 +2635,6 @@ impl Workspace {
                                                     .flex()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    // Name sits a little apart from
-                                                    // its icon, as a label from its
-                                                    // control.
                                                     .when(kind_icon.is_some(), |row| {
                                                         row.pl(rem * 0.125)
                                                     })
@@ -2965,10 +2648,6 @@ impl Workspace {
                                                         Some(input) => div()
                                                             .flex_1()
                                                             .min_w_0()
-                                                            // Presses in the field are its
-                                                            // own: the row would open the
-                                                            // file, fold the folder or show
-                                                            // its menu.
                                                             .on_any_mouse_down(|_, _, cx| {
                                                                 cx.stop_propagation()
                                                             })
@@ -2985,8 +2664,6 @@ impl Workspace {
                                                                         .ok();
                                                                 }
                                                             })
-                                                            // Small sets the row's text
-                                                            // size; XSmall sets a smaller one.
                                                             .child(
                                                                 Input::new(&input)
                                                                     .small()
@@ -3068,8 +2745,6 @@ impl Workspace {
                                 move |_, _, cx| cx.reveal_path(&path)
                             },
                         ))
-                        // Apart from the rest, as in Finder, so a slip of the
-                        // pointer does not pick it.
                         .separator()
                         .item(entry_menu_item(
                             "Move to Trash",
@@ -3084,8 +2759,6 @@ impl Workspace {
                 .into_any_element()
         };
 
-        // Aligns on the same baseline as the document sheet's status bar,
-        // leaving the folder header free for the folder's full name.
         let footer = folder_total.map(|total| {
             let count = format_count(total);
             let short = if total == 1 {
@@ -3142,8 +2815,6 @@ impl Workspace {
         self.set_layout(LayoutMode::Preview, window, cx);
     }
 
-    /// Run the command for `mode`, so a click on the header's view switch
-    /// does exactly what its shortcut does.
     fn show_layout(&mut self, mode: LayoutMode, window: &mut Window, cx: &mut Context<Self>) {
         match mode {
             LayoutMode::Editor => self.show_editor(&ShowEditor, window, cx),
@@ -3164,7 +2835,6 @@ impl Workspace {
         self.scroll_metrics
             .update(cx, |metrics, cx| metrics.set_layout(layout, cx));
         self.count_selection(cx);
-        // Split matches the preview to the editor's scroll on its own.
         if layout == LayoutMode::Preview {
             let cursor = self.tab().editor.read(cx).cursor();
             self.tab()
@@ -3192,7 +2862,6 @@ impl Workspace {
         self.confirm_discard_all(window, cx, |_, _, cx| cx.quit());
     }
 
-    /// Ask before the platform closes a window with unsaved edits.
     fn install_close_guard(&self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -3212,7 +2881,6 @@ impl Workspace {
         });
     }
 
-    /// Run `then` now, or after the user agrees to drop unsaved edits.
     fn confirm_discard(
         &mut self,
         window: &mut Window,
@@ -3230,8 +2898,6 @@ impl Workspace {
             "Discard changes to “{}”?",
             self.tab().document.display_name()
         );
-        // The alert names this tab, so its answer applies to this tab even
-        // if another was shown meanwhile, from the menu bar or Finder.
         let tab_id = self.tab().id;
         self.ask_to_discard(title.into(), window, cx, move |this, window, cx| {
             if this.return_to_tab(tab_id, window, cx) {
@@ -3240,9 +2906,6 @@ impl Workspace {
         });
     }
 
-    /// Run `then` now, or after the user agrees to drop the unsaved edits in
-    /// every tab. The first edited tab comes to the front, so the alert names
-    /// what the window shows.
     fn confirm_discard_all(
         &mut self,
         window: &mut Window,
@@ -3304,11 +2967,9 @@ impl Workspace {
 
     fn update_window_title(&self, window: &mut Window) {
         window.set_window_title(&format!("{} — Moonlit", self.tab().document.display_name()));
-        // The close button's dot warns about edits in any tab.
         window.set_window_edited(self.tabs.iter().any(|tab| tab.document.is_dirty()));
     }
 
-    /// The window owns the strip even when a diff replaces the document.
     fn render_title_bar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let rem = window.rem_size();
         let leading = if cfg!(target_os = "macos") && !window.is_fullscreen() {
@@ -3316,8 +2977,6 @@ impl Workspace {
         } else {
             rem * 0.5
         };
-        // Interpolate between open and closed widths across the full spring
-        // travel so the tab strip never hits a mid-slide clamp wall.
         let closed_toggle = rem * 2.;
         let open_toggle = (self.sidebar_width(window, cx) - leading).max(closed_toggle);
         let toggle_area = closed_toggle + (open_toggle - closed_toggle) * self.sidebar_shown;
@@ -3370,16 +3029,11 @@ impl Workspace {
                     .child(self.render_tab_strip(window, cx)),
             )
             .child(
-                // Save acts on the document, the segmented switch on the layout,
-                // and Settings on the app. Equal gaps separate the three groups
-                // without a vertical divider competing with the switch's own
-                // edge.
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap_3()
-                    // One stable slot for Save… and its spinner. Empty space stays draggable.
                     .child(div().flex().justify_end().w_24().children(save_button))
                     .child(
                         div()
@@ -3428,15 +3082,10 @@ impl Workspace {
             )
     }
 
-    /// The sidebar's width when open: the one it was left at, within its
-    /// bounds.
     fn sidebar_width(&self, window: &Window, cx: &App) -> Pixels {
         let rem = window.rem_size();
         let min = rem * SIDEBAR_MIN_WIDTH_REMS;
         let max = (rem * SIDEBAR_MAX_WIDTH_REMS).max(min);
-        // The group fits its panels to its width as it lays out, so a window
-        // resized while the sidebar was hidden scales the width it returns
-        // at. The group spans the window.
         let width = match self.panes.read(cx).sizes().as_slice() {
             &[sidebar, sheet] if sidebar + sheet > Pixels::ZERO => {
                 sidebar * (window.viewport_size().width / (sidebar + sheet))
@@ -3446,14 +3095,11 @@ impl Workspace {
         width.max(min).min(max)
     }
 
-    /// Whether the sidebar is on its way open or closed.
     fn sidebar_sliding(&self) -> bool {
         self.sidebar_shown != sidebar_target(self.sidebar_visible)
     }
 
-    /// The folder sidebar beside the document sheet. Without the sidebar the
-    /// sheet stands alone, and the group's sizes wait untouched for its
-    /// return: a group with one panel would forget the sidebar's width.
+    // EXTERNAL(gpui-kit): rendering ResizableState with a single panel overwrites the saved two-panel sizes, so the sheet renders outside h_resizable while hidden.
     fn render_panes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if self.sidebar_sliding() {
             return self.render_sliding_panes(window, cx);
@@ -3485,10 +3131,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The sidebar part way open. The sheet glides across it while the sidebar
-    /// keeps its full width and tucks slightly left with a shaped fade, so its
-    /// rows never reflow and leading icons appear immediately. On its way out
-    /// it takes no clicks.
     fn render_sliding_panes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let shown = self.sidebar_shown;
         let width = self.sidebar_width(window, cx);
@@ -3532,10 +3174,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The width of `chars` characters of the editor's font, plus the
-    /// editor's insets beside the text and, when line numbers show, the
-    /// gutter `editor` needs, so the text keeps its measure with or without
-    /// them.
     pub(super) fn editor_measure(
         &self,
         chars: f32,
@@ -3551,12 +3189,8 @@ impl Workspace {
         let ch = text_system.ch_width(font_id, size).unwrap_or(size * 0.6);
         let mut measure = ch * chars + EDITOR_TEXT_LEADING + EDITOR_TEXT_TRAILING;
         if self.line_numbers {
-            // gpui-base sizes the gutter to a run of `+` signs, one per
-            // digit, before the margin and fold lane that EDITOR_TEXT_LEADING
-            // already counts.
+            // EXTERNAL(gpui-base): editor line-number gutter width equals one '+' glyph advance per digit.
             let digits = gutter_digits(editor.read(cx).text().lines_len());
-            // Only the active editor is typed in, so only its count is
-            // watched for a new digit.
             if editor == &self.tab().editor {
                 self.gutter_digits.set(digits);
             }
@@ -3568,14 +3202,9 @@ impl Workspace {
         measure
     }
 
-    /// The document panes: one, or two side by side while the sheet is
-    /// split. While a file is dragged from the sidebar or Finder, each pane,
-    /// or each half of a lone one, takes it.
     fn render_documents(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         div()
             .size_full()
-            // Files from Finder start no drag of ours; the first move of
-            // theirs over the window brings up the drop zones.
             .on_drag_move::<ExternalPaths>(cx.listener(|this, _, _, cx| {
                 if !this.dragging_paths.replace(true) {
                     cx.notify();
@@ -3586,7 +3215,6 @@ impl Workspace {
     }
 
     fn render_document_panes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        // A drag that ended anywhere, dropped or not, is over.
         if !cx.has_active_drag() {
             self.dragging_file.set(None);
             self.dragging_paths.set(false);
@@ -3623,7 +3251,6 @@ impl Workspace {
             Side::Left => (self.tab(), other),
             Side::Right => (other, self.tab()),
         };
-        // Room for both of Split's columns at their narrowest.
         let min_width = window.rem_size() * SPLIT_PANE_MIN_REMS;
         let border = cx.theme().border;
         let pane = |tab: &DocumentTab, side: Side, cx: &mut Context<Self>| {
@@ -3635,8 +3262,6 @@ impl Workspace {
                 .when(side == Side::Right, |this| {
                     this.border_l_1().border_color(border)
                 })
-                // A press anywhere in the other pane, margins included,
-                // focuses it before the press lands.
                 .when(!focused, |this| {
                     this.capture_any_mouse_down(
                         cx.listener(|this, _, window, cx| this.focus_other_pane(window, cx)),
@@ -3719,9 +3344,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// One pane's document in the window's layout: its editor, its
-    /// preview, or both. Split mode divides them with a single hairline
-    /// that the preview owns.
     fn render_document(
         &self,
         tab: &DocumentTab,
@@ -3729,19 +3351,14 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // Below this a pane cannot show a readable line of either source or
-        // prose; it follows the rem size so zoom keeps the proportion. Beside
-        // another document, Split's four columns make do with less.
         let beside_other = self.other_pane_tab().is_some();
         let min_pane_width = window.rem_size()
             * if beside_other {
                 SPLIT_PANE_MIN_REMS / 2.
             } else {
-                16.
+                SINGLE_PANE_MIN_COLUMN_REMS
             };
         let slot = side as usize;
-        // Cached views keep their last frame until notified, so typing does
-        // not re-render the preview, and preview updates skip the editor.
         let pane_style = || StyleRefinement::default().size_full();
         let editor = || {
             div()
@@ -3758,10 +3375,7 @@ impl Workspace {
                 .child(MarkdownPreview::pane(&tab.preview, cx))
         };
         match self.layout {
-            // The editor's own inset already matches the preview's margin.
             LayoutMode::Editor if !self.readable_line_length => editor().into_any_element(),
-            // Centered at a readable measure; the margins beside it scroll
-            // the text too, so the pointer can rest anywhere.
             LayoutMode::Editor => {
                 let margin = |id: &'static str| {
                     let editor = tab.editor.clone();
@@ -3808,10 +3422,7 @@ impl Workspace {
         }
     }
 
-    /// The sheet holds the document panes or a Git view and its own footer.
     fn render_sheet(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        // A change or commit picked in the sidebar takes the document's
-        // place; the document's panes are then not built at all.
         let panes = (!self.showing_diff()).then(|| self.render_documents(window, cx));
 
         let (header, panes, footer) = match panes {
@@ -3829,7 +3440,6 @@ impl Workspace {
             .min_w_0()
             .pr(inset)
             .pb(inset)
-            // The sidebar's rows already end one inset short of its edge.
             .pl(inset * (1. - self.sidebar_shown))
             .child(
                 div()
@@ -3878,7 +3488,6 @@ impl Workspace {
             .py_0()
             .px_4()
             .gap_4()
-            // Equal-width digits, so counts do not shift as they change.
             .font_features(tabular_nums())
             .left(
                 div()
@@ -3906,8 +3515,6 @@ impl Workspace {
     }
 }
 
-/// The sidebar as a cached view: it re-renders only when the workspace or
-/// the file tree notifies, not on every keystroke's frame.
 struct WorkspaceSidebar {
     workspace: gpui_kit::WeakEntity<Workspace>,
 }
@@ -3930,14 +3537,11 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Every change to what the sidebar shows redraws this view, so the
-        // Outline view learns here whether it is on screen.
         if self.outline.read(cx).is_shown() != self.outline_shown() {
             cx.defer_in(window, |this, window, cx| {
                 this.sync_outline_shown(window, cx)
             });
         }
-        // Settings cover the sidebar, so it changes there unseen.
         let travel = !self.settings_open;
         let spring = if self.sidebar_visible {
             SIDEBAR_OPEN_SPRING
@@ -3981,8 +3585,7 @@ impl Render for Workspace {
                 this.clicked_placeholder = None;
             }))
             .capture_any_mouse_up(cx.listener(|this, _, _, cx| this.on_mouse_up(cx)))
-            // A release outside the window or into a native menu never
-            // arrives; a key press means the press is over.
+            // EXTERNAL(gpui): mouse-up events released outside the window or into a native menu are not delivered, so key-down clears mouse_down.
             .capture_key_down(cx.listener(|this, _, _, _| this.mouse_down = false))
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                 if this.slash_menu_shown(window, cx) {
@@ -4009,8 +3612,6 @@ impl Render for Workspace {
                 }
             }))
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
-                // Tab writes out the highlighted command, ready for an
-                // argument, instead of inserting its template.
                 if this.slash_menu_shown(window, cx) {
                     cx.stop_propagation();
                     this.accept_slash_command(true, window, cx);
@@ -4103,7 +3704,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::show_split))
             .on_action(cx.listener(Self::show_preview))
             .on_action(cx.listener(Self::toggle_theme))
-            // Escape that nothing inside had a use for leaves a diff.
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
                 if this.showing_diff() {
                     this.close_diff(window, cx);
@@ -4124,16 +3724,7 @@ impl Render for Workspace {
     }
 }
 
-/// Black corners over the window's own in full screen, where macOS draws the
-/// window square, so it reads as a rounded pane on the screen's black.
-///
-/// GPUI clips only to rectangles, so each corner is painted over the content
-/// instead of clipped from it. A corner is a box laid one radius outside the
-/// window on two sides, bordered one radius thick on those sides and rounded
-/// by twice the radius between them. The border then sits outside the
-/// window, and its inner edge is an arc of one radius inside it. The box is
-/// four radii wide because GPUI caps a radius at half the box. The corners
-/// take no mouse events, so clicks reach what is under them.
+// EXTERNAL(gpui): GPUI clips only to rectangles and caps border-radius at half the box size, so fullscreen rounded corners (where macOS draws the window square) are painted as 4r-wide border arcs positioned 1r outside each corner.
 fn fullscreen_corners() -> [gpui_kit::Div; 4] {
     let radius = FULLSCREEN_CORNER_RADIUS;
     let corner = || {
@@ -4170,7 +3761,6 @@ fn fullscreen_corners() -> [gpui_kit::Div; 4] {
     ]
 }
 
-/// The title bar keeps the toggle in the same position in both states.
 fn sidebar_toggle(sidebar_visible: bool, cx: &Context<Workspace>) -> Button {
     let (icon, label) = if sidebar_visible {
         (IconName::PanelLeftClose, "Hide sidebar")
@@ -4182,7 +3772,6 @@ fn sidebar_toggle(sidebar_visible: bool, cx: &Context<Workspace>) -> Button {
     )
 }
 
-/// Scroll `editor` by a wheel turned over the margins beside it.
 fn scroll_editor(
     editor: &Entity<EditorState>,
     event: &gpui_kit::ScrollWheelEvent,
@@ -4198,7 +3787,6 @@ fn scroll_editor(
     });
 }
 
-/// Each level advances one disclosure slot plus the gap before its icon.
 fn tree_guides(depth: usize, color: gpui_kit::Hsla) -> impl Iterator<Item = gpui_kit::Div> {
     (0..depth).map(move |_| {
         div()
@@ -4220,7 +3808,6 @@ fn disclosure_slot() -> gpui_kit::Div {
         .justify_center()
 }
 
-/// A one-rem square that centers a tree row's chevron or icon.
 fn icon_slot() -> gpui_kit::Div {
     div()
         .flex_none()
@@ -4230,17 +3817,12 @@ fn icon_slot() -> gpui_kit::Div {
         .justify_center()
 }
 
-/// A resize handle that stays out of sight until hovered or dragged, for
-/// panes whose boundary is already drawn by a hairline or a gap.
-/// Where the sidebar's spring rests: 1 open, 0 closed.
 fn sidebar_target(visible: bool) -> f32 {
     if visible { 1. } else { 0. }
 }
 
-/// Smoothstep opacity for the sliding sidebar: clears narrow slivers early on
-/// close and reaches full crispness before the spring finishes settling.
 fn sidebar_opacity(shown: f32) -> f32 {
-    let t = ((shown - 0.18) / (0.78 - 0.18)).clamp(0., 1.);
+    let t = ((shown - SIDEBAR_FADE_START) / (SIDEBAR_FADE_END - SIDEBAR_FADE_START)).clamp(0., 1.);
     t * t * (3. - 2. * t)
 }
 
@@ -4254,8 +3836,6 @@ fn quiet_resize_handle() -> ResizeHandleRenderer {
     })
 }
 
-/// A sidebar placeholder that names what is missing and offers the action
-/// that fills it.
 fn sidebar_empty_state(
     icon: impl Into<gpui_kit::component::Icon>,
     title: &'static str,
@@ -4278,8 +3858,6 @@ fn sidebar_empty_state(
         )
 }
 
-/// Why `name` cannot name a new folder in `directory`, if it cannot. The
-/// dialog says so in place, rather than failing after it closes.
 fn name_problem(directory: &Path, name: &str) -> Option<SharedString> {
     if let Some(error) = name_error(name, true) {
         return Some(error.into());
@@ -4290,9 +3868,6 @@ fn name_problem(directory: &Path, name: &str) -> Option<SharedString> {
         .then(|| format!("“{name}” already exists here.").into())
 }
 
-/// Why `path` cannot be renamed to `name`, if it cannot, so Enter can
-/// leave the field open to fix it. The rename checks again before it runs,
-/// in case the name was taken in between.
 fn rename_problem(path: &Path, name: &str, is_dir: bool) -> Option<SharedString> {
     if let Some(error) = name_error(name, is_dir) {
         return Some(error.into());
@@ -4300,8 +3875,6 @@ fn rename_problem(path: &Path, name: &str, is_dir: bool) -> Option<SharedString>
     is_taken(path, name).then(|| format!("“{name}” already exists here.").into())
 }
 
-/// `notes.md` as `notes` and `.md`, so the extension can recede. A name
-/// with no stem before its dot, like `.env`, stays whole.
 fn split_extension(name: &str) -> (String, Option<String>) {
     match name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => {
@@ -4311,8 +3884,6 @@ fn split_extension(name: &str) -> (String, Option<String>) {
     }
 }
 
-/// Split a file name for display across the sidebar, tabs, and split headers:
-/// Markdown notes drop their extension, while attachments keep theirs muted.
 fn split_display_name(name: &str) -> (String, Option<String>) {
     match split_extension(name) {
         (stem, Some(_)) if is_markdown(Path::new(name)) => (stem, None),
@@ -4320,8 +3891,6 @@ fn split_display_name(name: &str) -> (String, Option<String>) {
     }
 }
 
-/// Where something pasted on `entry` goes: into a folder, beside a file.
-/// An empty folder's "Empty" row sits inside the folder, so it pastes there.
 fn entry_directory(entry: &TreeEntry) -> PathBuf {
     let path = Path::new(entry.item().id.as_ref());
     if entry.is_folder() {
@@ -4331,7 +3900,6 @@ fn entry_directory(entry: &TreeEntry) -> PathBuf {
     }
 }
 
-/// Whether `tab` shows the file at `path`, or one inside the folder there.
 fn shows_entry(tab: &DocumentTab, path: &Path) -> bool {
     tab.document
         .path()
@@ -4344,8 +3912,6 @@ fn copy_path(path: &Path, cx: &mut gpui_kit::App) {
     ));
 }
 
-/// A sidebar row's menu item: runs `run` on the workspace, and shows the
-/// shortcut `action` has when the tree is focused.
 fn entry_menu_item(
     label: &'static str,
     action: impl gpui_kit::Action,
@@ -4372,8 +3938,6 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// `12345` as `12,345`.
-/// An error message as a sentence: capitalized, ending in one period.
 pub(crate) fn sentence(message: &str) -> String {
     let message = message.trim().trim_end_matches('.');
     let mut chars = message.chars();

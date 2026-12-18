@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Print the CHANGELOG.md section for a version, for use as release notes.
-#
-#   script/release-notes 0.1.0
-#
-# Fails when the changelog has no section for that version or it is empty.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -17,7 +12,6 @@ notes=$(awk -v version="$version" '
     found { print }
 ' CHANGELOG.md)
 
-# Trim leading and trailing blank lines.
 notes=$(printf '%s\n' "$notes" | sed -e '/./,$!d' | sed -e ':a' -e '/^\n*$/{$d;N;ba' -e '}')
 
 if [ -z "$notes" ]; then

@@ -1,11 +1,3 @@
-//! Git through its command line: the repository a folder is in, what changed
-//! in it, and staging, committing and pushing.
-//!
-//! Moonlit runs the `git` the user already has rather than a library, so a
-//! commit reads their config, hooks, signing setup and credential helpers,
-//! as one made in Terminal would. Every call blocks; run them off the main
-//! thread.
-
 use std::ffi::OsStr;
 use std::fmt;
 use std::io::{Read as _, Write as _};
@@ -13,14 +5,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
 
-/// Lines of unchanged text a diff carries around each change: enough for
-/// the whole of any note, so the viewer can unfold all of it.
 const FULL_CONTEXT: &str = "--unified=100000";
-/// A patch larger than this is not shown; it would take seconds to lay out.
-/// Reading stops there, so a huge file is never held in memory whole.
 const MAX_PATCH_BYTES: usize = 4 * 1024 * 1024;
+const HTTP_LOW_SPEED_LIMIT_BPS: &str = "1";
+const HTTP_LOW_SPEED_TIMEOUT_SECS: &str = "60";
+const LOG_FIELD_SEP: char = '\x1f';
+const LOG_RECORD_SEP: char = '\x1e';
+const ORDINARY_PATH_FIELD: usize = 7;
+const RENAMED_PATH_FIELD: usize = 8;
+const UNMERGED_PATH_FIELD: usize = 9;
 
-/// What a failed Git command said, as a sentence to show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GitError(String);
 
@@ -38,20 +32,16 @@ impl fmt::Display for GitError {
 
 pub(crate) type Result<T> = std::result::Result<T, GitError>;
 
-/// How a file differs from the last commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ChangeKind {
     Edited,
     New,
     Deleted,
     Renamed,
-    /// Left with conflict markers by a merge.
     Conflicted,
 }
 
 impl ChangeKind {
-    /// The word the diff's header shows, in the words the sheet header
-    /// already uses for unsaved edits.
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Edited => "Edited",
@@ -63,26 +53,19 @@ impl ChangeKind {
     }
 }
 
-/// How much of a change the next commit takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Staged {
     No,
-    /// Staged, then edited again: the commit takes the staged version.
     Partly,
     Yes,
 }
 
-/// One changed file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Change {
-    /// Relative to the repository root, with `/` separators.
     path: String,
-    /// The name before a staged rename.
     original: Option<String>,
     kind: ChangeKind,
     staged: Staged,
-    /// Whether Git knows the file at all: an untracked file is in neither
-    /// the last commit nor the index.
     tracked: bool,
 }
 
@@ -99,7 +82,6 @@ impl Change {
         self.kind
     }
 
-    /// Whether Git knew the file before: an untracked one is new to it.
     pub(crate) fn tracked(&self) -> bool {
         self.tracked
     }
@@ -108,23 +90,18 @@ impl Change {
         self.staged
     }
 
-    /// Mark the change staged or not, ahead of Git confirming it.
     pub(crate) fn set_staged(&mut self, staged: bool) {
         self.staged = if staged { Staged::Yes } else { Staged::No };
     }
 
-    /// Every path the change touches: a rename stages its old name too.
     fn pathspecs(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.path.as_str()).chain(self.original.as_deref())
     }
 }
 
-/// The branch and what changed in the working tree, from one `git status`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Status {
-    /// `None` when HEAD is detached.
     branch: Option<String>,
-    /// False until the first commit.
     has_commits: bool,
     upstream: Option<String>,
     ahead: usize,
@@ -134,7 +111,6 @@ pub(crate) struct Status {
 }
 
 impl Status {
-    /// Parse `git status --porcelain=v2 -z` output, for other modules' tests.
     #[cfg(test)]
     pub(crate) fn parse_for_tests(output: &str) -> Self {
         parse_status(output)
@@ -148,12 +124,10 @@ impl Status {
         self.upstream.as_deref()
     }
 
-    /// Commits on this branch that its upstream does not have.
     pub(crate) fn ahead(&self) -> usize {
         self.ahead
     }
 
-    /// Commits on the upstream that this branch does not have.
     pub(crate) fn behind(&self) -> usize {
         self.behind
     }
@@ -174,8 +148,6 @@ impl Status {
         self.changes.iter().find(|change| change.path == path)
     }
 
-    /// Whether a push would send anything: commits the upstream lacks, or a
-    /// branch with commits that has a remote but no upstream yet.
     pub(crate) fn can_push(&self) -> bool {
         self.branch.is_some()
             && self.has_commits
@@ -186,30 +158,24 @@ impl Status {
     }
 }
 
-/// A name pointing at a commit, as the history shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RefLabel {
-    /// A local branch; `current` when HEAD is on it.
     Branch {
         name: String,
         current: bool,
     },
-    /// A remote-tracking branch, such as `origin/main`.
     Remote(String),
     Tag(String),
 }
 
-/// One commit of the history.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CommitInfo {
     id: String,
     parents: Vec<String>,
     author: String,
-    /// Seconds since the Unix epoch.
     time: i64,
     subject: String,
     refs: Vec<RefLabel>,
-    /// Whether HEAD points here.
     is_head: bool,
 }
 
@@ -247,19 +213,15 @@ impl CommitInfo {
     }
 }
 
-/// A Git working tree.
 #[derive(Clone, Debug)]
 pub(crate) struct Repo {
     root: PathBuf,
     git: PathBuf,
-    /// Tests point Git at an empty home, so the user's config stays out.
     #[cfg(test)]
     home: Option<PathBuf>,
 }
 
 impl Repo {
-    /// The working tree `folder` is in, if any. `None` too when Git is not
-    /// installed: then the feature is simply absent.
     pub(crate) fn discover(folder: &Path) -> Option<Self> {
         let git = git_executable()?.to_path_buf();
         Self::at(git, folder.to_path_buf()).discover_root()
@@ -274,13 +236,10 @@ impl Repo {
         }
     }
 
-    /// This repository moved to the root of the working tree its folder is
-    /// in, if the folder is in one.
     fn discover_root(mut self) -> Option<Self> {
         let output = self.run(["rev-parse", "--show-toplevel"], None).ok()?;
         let root = String::from_utf8(output.stdout).ok()?;
         let root = PathBuf::from(root.trim_end_matches(['\n', '\r']));
-        // Canonical, as open documents' paths are, so they compare directly.
         self.root = std::fs::canonicalize(&root).unwrap_or(root);
         Some(self)
     }
@@ -289,7 +248,6 @@ impl Repo {
         &self.root
     }
 
-    /// The absolute path of a change's file.
     pub(crate) fn absolute(&self, path: &str) -> PathBuf {
         self.root.join(path)
     }
@@ -306,7 +264,6 @@ impl Repo {
             None,
         )?;
         let mut status = parse_status(&String::from_utf8_lossy(&output.stdout));
-        // A branch with an upstream has a remote; only one without asks.
         status.has_remote = status.upstream.is_some() || {
             let remotes = self.run(["remote"], None)?;
             !remotes.stdout.trim_ascii().is_empty()
@@ -314,7 +271,6 @@ impl Repo {
         Ok(status)
     }
 
-    /// Stage every path of `changes`, deletions and renames included.
     pub(crate) fn stage<'a>(&self, changes: impl IntoIterator<Item = &'a Change>) -> Result<()> {
         let paths = pathspec_input(changes);
         self.run(
@@ -329,9 +285,6 @@ impl Repo {
         .map(drop)
     }
 
-    /// Return `changes` to the last commit's version in the index, leaving
-    /// the files themselves alone. Before the first commit this empties the
-    /// index of them.
     pub(crate) fn unstage<'a>(&self, changes: impl IntoIterator<Item = &'a Change>) -> Result<()> {
         let paths = pathspec_input(changes);
         let output = self.output(
@@ -343,8 +296,7 @@ impl Repo {
             ],
             Some(&paths),
         )?;
-        // `reset` exits 1, saying nothing, when files stay modified; that is
-        // the point here.
+        // EXTERNAL(git): git reset --quiet exits 1 with empty stderr when unstaged worktree changes remain.
         match output.status.code() {
             Some(0) => Ok(()),
             Some(1) if output.stderr.trim_ascii().is_empty() => Ok(()),
@@ -352,18 +304,12 @@ impl Repo {
         }
     }
 
-    /// Commit what is staged with `message`, as typed.
     pub(crate) fn commit(&self, message: &str) -> Result<()> {
-        // Detached from any terminal, so a signing key's passphrase prompt
-        // fails instead of waiting on a terminal nobody is watching.
         let mut command = self.command(["commit", "--quiet", "--file=-"]);
         detach_from_terminal(&mut command);
         self.finish(command, Some(message.as_bytes())).map(drop)
     }
 
-    /// Push the current branch, and say which remote it went to. A branch
-    /// without an upstream is pushed to `origin`, or the only remote, and
-    /// tracks it from then on.
     pub(crate) fn push(&self, status: &Status) -> Result<String> {
         if let Some(upstream) = &status.upstream {
             self.run_push(["push", "--quiet"])?;
@@ -395,22 +341,15 @@ impl Repo {
         Ok(remote.to_string())
     }
 
-    /// Run a push that can neither prompt nor wait forever on a stalled
-    /// connection.
     fn run_push<'a>(&self, args: impl IntoIterator<Item = &'a str>) -> Result<()> {
         let mut command = self.command(args);
-        // An SSH passphrase or host-key question would otherwise go to the
-        // terminal Moonlit was started from, if any, and wait there unseen.
         detach_from_terminal(&mut command);
-        // Give up on HTTPS that moves less than a byte a second for a minute.
         command
-            .env("GIT_HTTP_LOW_SPEED_LIMIT", "1")
-            .env("GIT_HTTP_LOW_SPEED_TIME", "60");
+            .env("GIT_HTTP_LOW_SPEED_LIMIT", HTTP_LOW_SPEED_LIMIT_BPS)
+            .env("GIT_HTTP_LOW_SPEED_TIME", HTTP_LOW_SPEED_TIMEOUT_SECS);
         self.finish(command, None).map(drop)
     }
 
-    /// The change as a Git patch against the last commit, with the whole
-    /// file as context.
     pub(crate) fn diff(&self, change: &Change, has_commits: bool) -> Result<String> {
         let patch = if change.tracked && has_commits {
             let mut args = vec![
@@ -426,8 +365,7 @@ impl Repo {
             args.extend(change.pathspecs());
             self.read_capped(args, |code| code == Some(0))?
         } else {
-            // Untracked, or nothing committed yet: the file is all new.
-            // `--no-index` exits 1 when the files differ, which they do.
+            // EXTERNAL(git): git diff --no-index exits 1 whenever the compared files differ.
             self.read_capped(
                 [
                     "diff",
@@ -445,17 +383,13 @@ impl Repo {
         patch.ok_or_else(|| GitError::new("This change is too large to show."))
     }
 
-    /// The newest `limit` commits of HEAD and every branch, local and
-    /// remote, children before parents. Empty before the first commit.
     pub(crate) fn log(&self, limit: usize) -> Result<Vec<CommitInfo>> {
         let limit = format!("--max-count={limit}");
         let output = self.run(
             [
                 "log",
                 "--topo-order",
-                // Full names tell `refs/heads/feature/x` from a remote's.
                 "--decorate=full",
-                // Fields apart by unit separators, commits by record separators.
                 "--format=%H%x1f%P%x1f%an%x1f%at%x1f%s%x1f%D%x1e",
                 limit.as_str(),
                 "HEAD",
@@ -466,7 +400,7 @@ impl Repo {
         );
         match output {
             Ok(output) => Ok(parse_log(&String::from_utf8_lossy(&output.stdout))),
-            // `git log HEAD` fails while HEAD names no commit yet.
+            // EXTERNAL(git): git log HEAD exits non-zero on an unborn branch with no commits.
             Err(_)
                 if self
                     .run(["rev-parse", "--verify", "--quiet", "HEAD"], None)
@@ -478,7 +412,6 @@ impl Repo {
         }
     }
 
-    /// What commit `id` changed, against its first parent for a merge.
     pub(crate) fn show(&self, id: &str) -> Result<String> {
         self.read_capped(
             [
@@ -502,19 +435,13 @@ impl Repo {
         S: AsRef<OsStr>,
     {
         let mut command = Command::new(&self.git);
+        // EXTERNAL(git): disable octal path escaping, interactive terminal prompts, optional index locks, and glob pathspec expansion.
         command
             .current_dir(&self.root)
-            // Names as they are, not octal escapes.
             .args(["-c", "core.quotePath=false"])
             .args(args)
-            // Never wait on a password prompt nobody can see; a credential
-            // helper still answers.
             .env("GIT_TERMINAL_PROMPT", "0")
-            // Status refreshes must not take the index lock from a commit
-            // running in Terminal.
             .env("GIT_OPTIONAL_LOCKS", "0")
-            // A note named `draft[2].md` or `*idea*.md` is a name, not a
-            // pattern that could stage other files.
             .env("GIT_LITERAL_PATHSPECS", "1")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -533,7 +460,6 @@ impl Repo {
         command
     }
 
-    /// Run Git, feeding it `input`, whatever its exit status.
     fn output<I, S>(&self, args: I, input: Option<&[u8]>) -> Result<Output>
     where
         I: IntoIterator<Item = S>,
@@ -549,9 +475,7 @@ impl Repo {
             Stdio::null()
         });
         let mut child = command.spawn().map_err(could_not_run)?;
-        // Written from another thread: Git may answer before reading all of
-        // it, and one that stops reading early should report its own error
-        // rather than a broken pipe.
+        // EXTERNAL(posix): write stdin from a separate thread so pipe backpressure or early child exit cannot deadlock or mask Git's stderr.
         let writer = input.zip(child.stdin.take()).map(|(input, mut stdin)| {
             let input = input.to_vec();
             std::thread::spawn(move || {
@@ -565,7 +489,6 @@ impl Repo {
         Ok(output)
     }
 
-    /// Run Git, failing with what it said unless it succeeded.
     fn run<I, S>(&self, args: I, input: Option<&[u8]>) -> Result<Output>
     where
         I: IntoIterator<Item = S>,
@@ -583,9 +506,6 @@ impl Repo {
         }
     }
 
-    /// Run Git and keep at most [`MAX_PATCH_BYTES`] of what it prints, as
-    /// text; `None` once it prints more, and Git is stopped. `succeeded`
-    /// says which exit codes are not failures.
     fn read_capped<I, S>(
         &self,
         args: I,
@@ -636,8 +556,6 @@ fn could_not_run(error: std::io::Error) -> GitError {
     GitError::new(format!("Couldn’t run Git. {error}."))
 }
 
-/// The paths of `changes`, for `--pathspec-from-file` with NUL separators:
-/// no command-line length limit, and any character a name may hold.
 fn pathspec_input<'a>(changes: impl IntoIterator<Item = &'a Change>) -> Vec<u8> {
     let mut input = Vec::new();
     for path in changes.into_iter().flat_map(Change::pathspecs) {
@@ -647,8 +565,7 @@ fn pathspec_input<'a>(changes: impl IntoIterator<Item = &'a Change>) -> Vec<u8> 
     input
 }
 
-/// Start `command` in a session of its own, with no controlling terminal,
-/// so a prompt for a passphrase fails at once instead of waiting.
+// EXTERNAL(posix): setsid detaches the child from any controlling terminal so SSH/GPG passphrase prompts fail instead of blocking.
 fn detach_from_terminal(command: &mut Command) {
     #[cfg(unix)]
     {
@@ -669,8 +586,6 @@ fn detach_from_terminal(command: &mut Command) {
     let _ = command;
 }
 
-/// What Git printed about a failure, without its `error:` and `hint:`
-/// prefixes and advice. Empty when it printed nothing.
 fn failure(output: &Output) -> GitError {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -695,11 +610,8 @@ fn failure(output: &Output) -> GitError {
     GitError::new(lines.join(" "))
 }
 
-/// The `git` to run. Apps opened from Finder get a minimal `PATH`, so
-/// Homebrew's install is looked for by name. `/usr/bin/git` on macOS is a
-/// stub that offers to install the developer tools; it counts only once
-/// they are installed, so a missing Git hides the feature instead of
-/// raising an install dialog.
+// EXTERNAL(macos): GUI apps launched from Finder get a minimal PATH, and /usr/bin/git is a stub
+// that triggers a Command Line Tools install dialog unless developer tools are installed.
 fn git_executable() -> Option<&'static Path> {
     static GIT: OnceLock<Option<PathBuf>> = OnceLock::new();
     GIT.get_or_init(|| {
@@ -739,7 +651,6 @@ fn developer_tools_installed() -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// Parse `git status --porcelain=v2 -z --branch`.
 fn parse_status(output: &str) -> Status {
     let mut status = Status {
         has_commits: true,
@@ -766,27 +677,28 @@ fn parse_status(output: &str) -> Status {
         }
         let (kind, rest) = record.split_at_checked(2).unwrap_or((record, ""));
         let xy = rest.get(..2).unwrap_or("..");
+        // EXTERNAL(git): porcelain v2 -z entry layouts place the path at fixed space-separated field offsets.
         let change = match kind {
-            // XY sub mH mI mW hH hI path
             "1 " => rest
-                .splitn(8, ' ')
-                .nth(7)
+                .splitn(ORDINARY_PATH_FIELD + 1, ' ')
+                .nth(ORDINARY_PATH_FIELD)
                 .map(|path| tracked_change(xy, path, None)),
-            // XY sub mH mI mW hH hI score path, then the original path
             "2 " => {
                 let original = records.next().map(String::from);
-                rest.splitn(9, ' ')
-                    .nth(8)
+                rest.splitn(RENAMED_PATH_FIELD + 1, ' ')
+                    .nth(RENAMED_PATH_FIELD)
                     .map(|path| tracked_change(xy, path, original))
             }
-            // XY sub m1 m2 m3 mW h1 h2 h3 path
-            "u " => rest.splitn(10, ' ').nth(9).map(|path| Change {
-                path: path.into(),
-                original: None,
-                kind: ChangeKind::Conflicted,
-                staged: Staged::No,
-                tracked: true,
-            }),
+            "u " => rest
+                .splitn(UNMERGED_PATH_FIELD + 1, ' ')
+                .nth(UNMERGED_PATH_FIELD)
+                .map(|path| Change {
+                    path: path.into(),
+                    original: None,
+                    kind: ChangeKind::Conflicted,
+                    staged: Staged::No,
+                    tracked: true,
+                }),
             "? " => Some(Change {
                 path: rest.into(),
                 original: None,
@@ -802,7 +714,6 @@ fn parse_status(output: &str) -> Status {
     status
 }
 
-/// A change Git tracks, from its two-letter index and worktree state.
 fn tracked_change(xy: &str, path: &str, original: Option<String>) -> Change {
     let mut letters = xy.chars();
     let index = letters.next().unwrap_or('.');
@@ -827,14 +738,18 @@ fn tracked_change(xy: &str, path: &str, original: Option<String>) -> Change {
     }
 }
 
-/// Parse the `git log` format of [`Repo::log`].
+struct ParsedDecorations {
+    refs: Vec<RefLabel>,
+    is_head: bool,
+}
+
 fn parse_log(output: &str) -> Vec<CommitInfo> {
     output
-        .split('\x1e')
+        .split(LOG_RECORD_SEP)
         .map(|record| record.trim_start_matches('\n'))
         .filter(|record| !record.is_empty())
         .filter_map(|record| {
-            let mut fields = record.split('\x1f');
+            let mut fields = record.split(LOG_FIELD_SEP);
             let id = fields.next()?.to_string();
             let parents = fields
                 .next()?
@@ -845,26 +760,23 @@ fn parse_log(output: &str) -> Vec<CommitInfo> {
             let author = fields.next()?.to_string();
             let time = fields.next()?.parse().unwrap_or(0);
             let subject = fields.next()?.to_string();
-            let (refs, is_head) = parse_decorations(fields.next().unwrap_or(""));
+            let decorations = parse_decorations(fields.next().unwrap_or(""));
             Some(CommitInfo {
                 id,
                 parents,
                 author,
                 time,
                 subject,
-                refs,
-                is_head,
+                refs: decorations.refs,
+                is_head: decorations.is_head,
             })
         })
         .collect()
 }
 
-/// `HEAD -> refs/heads/main, refs/remotes/origin/main, tag: refs/tags/v1`
-/// as labels, and whether HEAD is among them. Remote `HEAD` aliases repeat
-/// a branch, and stashes and notes are not branches, so they are left out.
-fn parse_decorations(decorations: &str) -> (Vec<RefLabel>, bool) {
+fn parse_decorations(decorations: &str) -> ParsedDecorations {
     let mut is_head = false;
-    let mut labels = Vec::new();
+    let mut refs = Vec::new();
     for decoration in decorations.split(", ").filter(|d| !d.is_empty()) {
         let (current, name) = match decoration.strip_prefix("HEAD -> ") {
             Some(name) => (true, name),
@@ -872,26 +784,25 @@ fn parse_decorations(decorations: &str) -> (Vec<RefLabel>, bool) {
         };
         is_head |= current || name == "HEAD";
         if let Some(branch) = name.strip_prefix("refs/heads/") {
-            labels.push(RefLabel::Branch {
+            refs.push(RefLabel::Branch {
                 name: branch.into(),
                 current,
             });
         } else if let Some(tag) = name.strip_prefix("tag: refs/tags/") {
-            labels.push(RefLabel::Tag(tag.into()));
+            refs.push(RefLabel::Tag(tag.into()));
         } else if let Some(remote) = name.strip_prefix("refs/remotes/")
             && !remote.ends_with("/HEAD")
         {
-            labels.push(RefLabel::Remote(remote.into()));
+            refs.push(RefLabel::Remote(remote.into()));
         }
     }
-    // The current branch leads, then other branches, remotes, tags.
-    labels.sort_by_key(|label| match label {
+    refs.sort_by_key(|label| match label {
         RefLabel::Branch { current: true, .. } => 0,
         RefLabel::Branch { .. } => 1,
         RefLabel::Remote(_) => 2,
         RefLabel::Tag(_) => 3,
     });
-    (labels, is_head)
+    ParsedDecorations { refs, is_head }
 }
 
 #[cfg(test)]
@@ -967,7 +878,6 @@ mod tests {
                     name: "main".into(),
                     current: true
                 },
-                // A branch with a slash in its name is still a branch.
                 RefLabel::Branch {
                     name: "feature/storm".into(),
                     current: false
@@ -997,8 +907,6 @@ mod tests {
         );
     }
 
-    /// A repository in a temporary folder, with Git kept away from the
-    /// user's own config.
     struct Fixture {
         _dir: tempfile::TempDir,
         repo: Repo,
@@ -1050,7 +958,6 @@ mod tests {
             Staged::Yes
         );
 
-        // Unstaging works before the first commit too.
         repo.unstage([&a]).unwrap();
         assert_eq!(
             fixture.status().change("a.md").unwrap().staged(),
@@ -1124,7 +1031,6 @@ mod tests {
                 .contains("rename from old.md")
         );
 
-        // Unstaging a rename restores both names in the index.
         repo.unstage([change]).unwrap();
         let kinds: Vec<_> = fixture
             .status()
@@ -1248,10 +1154,8 @@ mod tests {
         assert_eq!(commits[0].parents().len(), 2);
         assert!(commits[0].is_head());
 
-        // A merge shows what it brought in from the side.
         let patch = repo.show(commits[0].id()).unwrap();
         assert!(patch.contains("+side"));
-        // The first commit shows against nothing.
         let first = commits.last().unwrap();
         assert!(repo.show(first.id()).unwrap().contains("+one"));
     }
@@ -1262,7 +1166,6 @@ mod tests {
             return;
         };
         let repo = &fixture.repo;
-        // As a pattern, `a[1].md` would match `a1.md` and not itself.
         fixture.write("a[1].md", "bracket\n");
         fixture.write("a1.md", "plain\n");
         let status = fixture.status();

@@ -1,8 +1,4 @@
-//! Switches macOS to an English keyboard while the editor is in Vim's Normal
-//! mode, and back to the input method the user had for Insert mode, as
-//! vim-barbaric does for Vim. Normal mode's keys are letters: with a Chinese
-//! or Korean input method on, `j` would start a word in the input method
-//! instead of moving down.
+// EXTERNAL(macos): Carbon TIS switches off non-ASCII IMEs so letter keys reach Vim Normal mode instead of IME composition.
 
 #[cfg(target_os = "macos")]
 mod macos {
@@ -27,13 +23,12 @@ mod macos {
     }
 
     thread_local! {
-        /// The input method switched away from, retained until restored.
-        static SAVED: Cell<CFTypeRef> = const { Cell::new(std::ptr::null()) };
+        static SAVED_INPUT_SOURCE: Cell<CFTypeRef> = const { Cell::new(std::ptr::null()) };
     }
 
     pub(crate) fn use_ascii() {
         // SAFETY: the Copy functions return owned references or null, each
-        // released once below or kept in `SAVED`; the IDs they are compared
+        // released once below or kept in `SAVED_INPUT_SOURCE`; the IDs they are compared
         // by are borrowed from sources that outlive the comparison.
         unsafe {
             let current = TISCopyCurrentKeyboardInputSource();
@@ -52,7 +47,7 @@ mod macos {
             if same || TISSelectInputSource(ascii) != 0 {
                 CFRelease(current);
             } else {
-                let replaced = SAVED.with(|saved| saved.replace(current));
+                let replaced = SAVED_INPUT_SOURCE.with(|saved| saved.replace(current));
                 if !replaced.is_null() {
                     CFRelease(replaced);
                 }
@@ -62,7 +57,7 @@ mod macos {
     }
 
     pub(crate) fn restore() {
-        let saved = SAVED.with(|saved| saved.replace(std::ptr::null()));
+        let saved = SAVED_INPUT_SOURCE.with(|saved| saved.replace(std::ptr::null()));
         if saved.is_null() {
             return;
         }
@@ -74,14 +69,11 @@ mod macos {
     }
 }
 
-/// Switch to the English keyboard macOS pairs with the current input
-/// method, remembering that input method. Does nothing when it is English.
 pub(crate) fn use_ascii() {
     #[cfg(target_os = "macos")]
     macos::use_ascii();
 }
 
-/// Switch back to the input method [`use_ascii`] switched away from.
 pub(crate) fn restore() {
     #[cfg(target_os = "macos")]
     macos::restore();

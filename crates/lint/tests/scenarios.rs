@@ -1,7 +1,3 @@
-//! Fake notes and folders on disk, in temporary directories, covering the
-//! situations a vault runs into: no configuration, nested and broken
-//! configuration, odd file names, odd line endings, odd sizes.
-
 use std::path::{Path, PathBuf};
 
 use lint::{CONFIG_FILE_NAME, Config, FixMode, Resolver, fix, lint};
@@ -23,9 +19,6 @@ fn rule_names(config: &Config, source: &str) -> Vec<String> {
     names
 }
 
-/// Lint and fix the note at `path` the way the editor does: read it,
-/// resolve its configuration in `folder`, fix it, and check the fix
-/// settles.
 fn check_note(resolver: &mut Resolver, path: &Path, folder: Option<&Path>) -> Option<String> {
     let source = std::fs::read_to_string(path).unwrap();
     let config = resolver.resolve(Some(path), folder);
@@ -59,7 +52,6 @@ fn a_vault_with_nested_configuration() {
         &format!("Work/Team/{CONFIG_FILE_NAME}"),
         "root = true\n[rules]\nproper-ellipsis = true\n",
     );
-    // One trailing space: two before another line would be a line break.
     let messy = "# 标题A\ntext \nWait...\n";
     let notes = [
         "top.md",
@@ -96,8 +88,6 @@ fn a_vault_with_nested_configuration() {
     assert!(names("Work/Archive/old.md").is_empty());
     assert!(names("Templates/daily.md").is_empty());
     assert!(names("Drawings/a.excalidraw.md").is_empty());
-    // `root = true`: the vault's cjk-spacing and Work's trailing-spaces
-    // stop above the team folder.
     assert_eq!(
         names("Work/Team/standup.md"),
         [
@@ -106,70 +96,111 @@ fn a_vault_with_nested_configuration() {
             "trailing-spaces"
         ]
     );
-    // An untitled note takes the open folder's rules.
     assert_eq!(
         rule_names(&resolver.resolve(None, Some(&vault)), messy),
         all
     );
 }
 
+struct ConfigCase {
+    folder: &'static str,
+    text: &'static str,
+    has_error: bool,
+}
+
 #[test]
 fn configuration_files_that_are_broken_or_odd() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let cases: &[(&str, &str, bool)] = &[
-        // (folder, configuration text, whether an error is reported)
-        ("empty", "", false),
-        ("comments", "# nothing yet\n\n", false),
-        ("bom", "\u{feff}[rules]\ncjk-spacing = true\n", false),
-        ("syntax", "[rules\n", true),
-        ("unknown-key", "colour = \"red\"\n", true),
-        ("unknown-rule", "[rules]\nmd999 = true\n", true),
-        ("wrong-type", "[rules]\ntrailing-spaces = 3\n", true),
-        ("bad-glob", "ignore = [\"[abc\"]\n", true),
-        (
-            "bad-regex",
-            "[[custom]]\nname = \"x\"\npattern = \"(?<=a)b\"\n",
-            true,
-        ),
-        (
-            "huge-regex",
-            "[[custom]]\nname = \"x\"\npattern = '\\w{2000}'\n",
-            true,
-        ),
-        (
-            "nameless",
-            "[[custom]]\nname = \" \"\npattern = \"a\"\n",
-            true,
-        ),
-        ("crlf", "[rules]\r\ncjk-spacing = true\r\n", false),
+    let cases = [
+        ConfigCase {
+            folder: "empty",
+            text: "",
+            has_error: false,
+        },
+        ConfigCase {
+            folder: "comments",
+            text: "# nothing yet\n\n",
+            has_error: false,
+        },
+        ConfigCase {
+            folder: "bom",
+            text: "\u{feff}[rules]\ncjk-spacing = true\n",
+            has_error: false,
+        },
+        ConfigCase {
+            folder: "syntax",
+            text: "[rules\n",
+            has_error: true,
+        },
+        ConfigCase {
+            folder: "unknown-key",
+            text: "colour = \"red\"\n",
+            has_error: true,
+        },
+        ConfigCase {
+            folder: "unknown-rule",
+            text: "[rules]\nmd999 = true\n",
+            has_error: true,
+        },
+        ConfigCase {
+            folder: "wrong-type",
+            text: "[rules]\ntrailing-spaces = 3\n",
+            has_error: true,
+        },
+        ConfigCase {
+            folder: "bad-glob",
+            text: "ignore = [\"[abc\"]\n",
+            has_error: true,
+        },
+        ConfigCase {
+            folder: "bad-regex",
+            text: "[[custom]]\nname = \"x\"\npattern = \"(?<=a)b\"\n",
+            has_error: true,
+        },
+        ConfigCase {
+            folder: "huge-regex",
+            text: "[[custom]]\nname = \"x\"\npattern = '\\w{2000}'\n",
+            has_error: true,
+        },
+        ConfigCase {
+            folder: "nameless",
+            text: "[[custom]]\nname = \" \"\npattern = \"a\"\n",
+            has_error: true,
+        },
+        ConfigCase {
+            folder: "crlf",
+            text: "[rules]\r\ncjk-spacing = true\r\n",
+            has_error: false,
+        },
     ];
     let mut resolver = Resolver::new(None);
-    for (folder, text, has_error) in cases {
-        let path = write(root, &format!("{folder}/{CONFIG_FILE_NAME}"), text);
-        let note = write(root, &format!("{folder}/note.md"), "a  \nb\n\n\n\nc\n");
-        let config = resolver.resolve(Some(&note), Some(&root.join(folder)));
+    for case in &cases {
+        let path = write(root, &format!("{}/{CONFIG_FILE_NAME}", case.folder), case.text);
+        let note = write(root, &format!("{}/note.md", case.folder), "a  \nb\n\n\n\nc\n");
+        let config = resolver.resolve(Some(&note), Some(&root.join(case.folder)));
         assert_eq!(
             !config.errors().is_empty(),
-            *has_error,
-            "{folder}: {:?}",
+            case.has_error,
+            "{}: {:?}",
+            case.folder,
             config.errors()
         );
-        // Whatever the file says, the note is still linted with the rest.
         assert!(
-            !lint("a  \n", &config).is_empty() || *folder == "wrong-type",
-            "{folder}"
+            !lint("a  \n", &config).is_empty() || case.folder == "wrong-type",
+            "{}",
+            case.folder
         );
-        if *has_error {
+        if case.has_error {
             assert!(
                 config.errors()[0].contains(&*path.to_string_lossy())
                     || config.errors()[0].starts_with("trailing-spaces"),
-                "{folder}: errors name the file: {:?}",
+                "{}: errors name the file: {:?}",
+                case.folder,
                 config.errors()
             );
         }
     }
-    // The BOM file's rules applied.
     let bom = resolver.resolve(Some(&root.join("bom/note.md")), Some(&root.join("bom")));
     assert!(rule_names(&bom, "中文abc\n").contains(&"cjk-spacing".to_string()));
 }
@@ -178,7 +209,6 @@ fn configuration_files_that_are_broken_or_odd() {
 fn configuration_that_is_not_a_readable_file() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    // A folder named like the configuration file is not one.
     std::fs::create_dir_all(root.join("dir").join(CONFIG_FILE_NAME)).unwrap();
     let note = write(root, "dir/note.md", "a  \n");
     let mut resolver = Resolver::new(None);
@@ -186,7 +216,6 @@ fn configuration_that_is_not_a_readable_file() {
     assert!(config.errors().is_empty());
     assert_eq!(rule_names(&config, "a  \n"), ["trailing-spaces"]);
 
-    // Unreadable: reported, then skipped.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -194,7 +223,7 @@ fn configuration_that_is_not_a_readable_file() {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
         let note = write(root, "locked/note.md", "a  \n");
         let config = resolver.resolve(Some(&note), Some(&root.join("locked")));
-        // Root can read anything; the check only holds for other users.
+        // EXTERNAL(posix): Root bypasses `chmod 000` read restrictions.
         if std::fs::read(&path).is_err() {
             assert_eq!(config.errors().len(), 1, "{:?}", config.errors());
         }
@@ -215,7 +244,6 @@ fn configuration_that_changes_or_goes_away() {
     assert!(resolve(&mut resolver).is_empty());
     write(root, CONFIG_FILE_NAME, "[rules]\ncjk-spacing = true\n");
     assert_eq!(resolve(&mut resolver), ["cjk-spacing"]);
-    // Same length, other rule: still seen, by modification time.
     std::thread::sleep(std::time::Duration::from_millis(20));
     write(root, CONFIG_FILE_NAME, "[rules]\nproper-ellipsis=true\n");
     assert_eq!(resolve(&mut resolver), ["proper-ellipsis"]);
@@ -228,7 +256,6 @@ fn notes_outside_the_open_folder() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     write(root, CONFIG_FILE_NAME, "[rules]\ncjk-spacing = true\n");
-    // A repository below: the search for a note in it stops at its root.
     std::fs::create_dir_all(root.join("repo/.git")).unwrap();
     let inside = write(root, "repo/docs/a.md", "中文abc\n");
     let other_folder = root.join("elsewhere");
@@ -236,11 +263,9 @@ fn notes_outside_the_open_folder() {
     let mut resolver = Resolver::new(None);
     let config = resolver.resolve(Some(&inside), Some(&other_folder));
     assert!(rule_names(&config, "中文abc\n").is_empty());
-    // Without a repository the search goes up and finds the configuration.
     let loose = write(root, "loose/b.md", "中文abc\n");
     let config = resolver.resolve(Some(&loose), None);
     assert_eq!(rule_names(&config, "中文abc\n"), ["cjk-spacing"]);
-    // Neither a path nor a folder: the defaults.
     let config = resolver.resolve(None, None);
     assert!(rule_names(&config, "中文abc\n").is_empty());
 }
@@ -295,8 +320,6 @@ fn notes_of_every_shape() {
         let path = write(root, name, text);
         let fixed = check_note(&mut resolver, &path, Some(root));
         if let Some(fixed) = &fixed {
-            // Nothing outside the note's own characters appears, and code
-            // and front matter keep their bytes.
             for kept in ["code...   \n\n\n\n", "a: 1  ", "x...y", "comment...  "] {
                 if text.contains(kept) {
                     assert!(fixed.contains(kept), "{name} lost {kept:?}");
@@ -317,8 +340,6 @@ fn notes_of_every_shape() {
                 assert_eq!(fixed.unwrap(), "# A\n\ntext  \r\nmore\n\nend\r\n")
             }
             "cr-only.md" => {
-                // Lines ended by a lone CR are rare; the note is left
-                // whole rather than split wrongly.
                 let fixed = fixed.unwrap_or_else(|| text.to_string());
                 assert!(fixed.starts_with("# A\rtext"), "{fixed:?}");
             }

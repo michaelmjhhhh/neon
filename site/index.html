@@ -142,8 +142,6 @@ kbd {
   letter-spacing: -.02em;
 }
 
-/* Texture buttons, after cult-ui's TextureButton: a 1px gradient rim (the outer element's
-   background, shown through its padding) around a gradient face (the inner span). */
 .tbtn {
   display: inline-flex;
   padding: 1px;
@@ -187,8 +185,6 @@ kbd {
 .tbtn-sm { border-radius: 7px; }
 .tbtn-sm > span { padding: .45em .8em; border-radius: 5px; font-size: .8125rem; }
 
-/* Direction-aware tabs, after cult-ui's DirectionAwareTabs: a recessed pill track with a
-   bubble that springs to the selected tab. Panels slide in from the side you moved toward. */
 .dtabs {
   position: relative;
   display: inline-flex;
@@ -237,7 +233,6 @@ kbd {
 .dtabs-sm button { padding: .38rem .8rem; font: 500 .75rem/1 var(--mono); }
 .dtabs-sm .bubble { top: 2px; bottom: 2px; background: rgba(255, 255, 255, .13); }
 
-/* Extend the painting behind the top of the editor. */
 .hero {
   --sky-ink: #fffaf5;
   --sky-soft: #f4ebff;
@@ -277,7 +272,6 @@ kbd {
 .intro .actions { margin-top: 1.5rem; display: flex; flex-wrap: wrap; justify-content: center; gap: .75rem; }
 .intro .meta { margin-top: 1rem; font-size: .875rem; color: var(--sky-soft); }
 
-/* App window */
 .window {
   position: relative;
   z-index: 2;
@@ -401,7 +395,6 @@ button.tab:focus-visible { outline-offset: -3px; }
 
 .status { display: flex; justify-content: space-between; gap: 1rem; height: 1.75rem; align-items: center; padding: 0 .9rem; background: var(--win-bar); border-top: 1px solid var(--win-line); color: var(--ink-soft); font-size: .75rem; font-variant-numeric: tabular-nums; }
 
-/* Rendered Markdown, set in Charter like Moonlit's preview */
 .md { font: 400 1rem/1.6 var(--book); color: var(--ink); }
 .md > * { margin: 0 0 .9em; }
 .md > :last-child { margin-bottom: 0; }
@@ -432,7 +425,6 @@ button.tab:focus-visible { outline-offset: -3px; }
 .md th { font-weight: 700; background: var(--code-bg); }
 .md .wikilink { color: var(--accent-ink); text-decoration: underline dotted; }
 
-/* Sections */
 .section { padding-block: 7rem; }
 .section + .section { padding-top: 0; }
 .section { content-visibility: auto; contain-intrinsic-size: auto 800px; }
@@ -440,7 +432,6 @@ button.tab:focus-visible { outline-offset: -3px; }
 .head h2 { font-size: clamp(2rem, 1.4rem + 2vw, 3rem); line-height: 1.08; }
 .head p { margin-top: 1rem; font-size: 1.1875rem; line-height: 1.55; color: var(--ink-soft); }
 
-/* Feature tour */
 .tour {
   padding-top: 7rem;
 }
@@ -449,8 +440,6 @@ button.tab:focus-visible { outline-offset: -3px; }
 .tour .head { margin-inline: auto; text-align: center; }
 .tour-stage { max-width: 60rem; margin: 3rem auto 0; }
 .tour-nav { display: flex; justify-content: center; }
-/* Every caption sits in the same grid cell, so the block keeps the tallest caption's height
-   and the text below never jumps when the selection changes. */
 .tour-captions { display: grid; margin: 1.5rem auto 2rem; max-width: 38rem; text-align: center; color: var(--ink-soft); overflow: hidden; }
 .tour-captions p { grid-area: 1 / 1; visibility: hidden; }
 .tour-captions p.on, .tour-captions p.leaving { visibility: visible; }
@@ -459,7 +448,6 @@ button.tab:focus-visible { outline-offset: -3px; }
 .tour .body { position: relative; overflow: hidden; }
 .tour .ghost { position: absolute; inset: 0; pointer-events: none; background: var(--win); }
 
-/* Speed */
 .speed { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 2rem 4rem; align-items: center; }
 .speed .facts { grid-column: 1 / -1; }
 .chart { margin: 0; }
@@ -496,7 +484,6 @@ button.tab:focus-visible { outline-offset: -3px; }
 .facts b { display: block; font-family: var(--display); font-weight: 560; font-size: 1.6rem; line-height: 1.1; margin-bottom: .35rem; }
 .facts p { margin: 0; font-size: .9375rem; color: var(--ink-soft); line-height: 1.5; }
 
-/* Feature grid */
 .grid { margin-top: 2.5rem; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
 .grid > div { padding: 1.75rem 1.5rem 2rem; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .grid > div:nth-child(4n) { border-right: 0; }
@@ -506,14 +493,11 @@ button.tab:focus-visible { outline-offset: -3px; }
 .grid p { font-size: .9375rem; line-height: 1.55; color: var(--ink-soft); }
 .grid code { font-size: .85em; }
 
-/* Install */
 .install { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 4rem; align-items: start; }
 .steps { margin: 2rem 0 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 1.1rem; }
 .steps li { counter-increment: step; display: grid; grid-template-columns: 1.5rem minmax(0, 1fr); align-items: baseline; font-size: 1.0625rem; }
 .steps li::before { content: counter(step) "."; color: var(--ink-faint); font-variant-numeric: tabular-nums; }
 .install .more { margin-top: 1.75rem; color: var(--ink-soft); }
-/* Terminal, after cult-ui's TerminalAnimation: types each command, then prints its output
-   line by line. It rises into place and starts typing when it scrolls into view. */
 .cmds { min-width: 0; }
 .tterm { --ink: #fff; --ink-soft: #bbc3d1; --accent: #ce9bf8; --syn-code: #92daca; border-radius: 12px; overflow: hidden; background: var(--term); color: var(--term-ink); box-shadow: var(--win-shadow); }
 .tterm.rise { transition: transform 1s cubic-bezier(.16, 1, .3, 1), opacity .6s ease; }
@@ -531,7 +515,6 @@ button.tab:focus-visible { outline-offset: -3px; }
 .tterm-notes p { grid-area: 1 / 1; visibility: hidden; }
 .tterm-notes p.on { visibility: visible; }
 
-/* Closing */
 .closing { text-align: center; }
 .app-icon { display: block; width: 84px; height: 84px; margin: 0 auto 1.5rem; }
 .closing h2 { font-size: clamp(2rem, 1.4rem + 2vw, 3rem); line-height: 1.08; }
@@ -946,7 +929,6 @@ At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across t
     return out + onText(s.slice(i));
   }
 
-  // Syntax colors for one source line.
   function hlInline(s) {
     return scan(s, esc, function (kind, t) {
       if (kind === 'b') return '<span class="t-mk">**</span><span class="t-b">' + esc(t.slice(2, -2)) + '</span><span class="t-mk">**</span>';
@@ -972,7 +954,6 @@ At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across t
     return hlInline(line);
   }
 
-  // Rendered inline Markdown.
   function inline(s) {
     return scan(s, esc, function (kind, t) {
       if (kind === 'b') return '<strong>' + inline(t.slice(2, -2)) + '</strong>';
@@ -1127,7 +1108,6 @@ At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across t
         follow.style.top = el.offsetTop + 'px';
         follow.style.height = el.offsetHeight + 'px';
         follow.classList.add('on');
-        // The preview follows the cursor, as in Moonlit's Split layout.
         var top = el.offsetTop, view = preview.clientHeight;
         if (preview.scrollHeight > view + 1 && (top < preview.scrollTop || top + el.offsetHeight > preview.scrollTop + view)) {
           preview.scrollTop = Math.max(0, top - view / 3);
@@ -1144,7 +1124,6 @@ At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across t
       }
     }
 
-    // Lists continue themselves, as in Moonlit.
     src.addEventListener('keydown', function (e) {
       if (e.key !== 'Enter' || e.shiftKey || e.altKey || e.metaKey || e.ctrlKey || e.isComposing) return;
       if (src.selectionStart !== src.selectionEnd) return;
@@ -1278,22 +1257,19 @@ At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across t
   var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   var EASE = 'cubic-bezier(.3, 1.25, .5, 1)';
 
-  // Slide an element in from the side the selection moved toward, or out to the other side.
   function slide(el, dir, out, done) {
     if (reduced || !el.animate) { if (done) done(); return; }
     var off = { transform: 'translateX(' + (out ? -dir : dir) * 120 + 'px)', opacity: 0, filter: 'blur(4px)' };
     var on = { transform: 'none', opacity: 1, filter: 'blur(0)' };
     var anim = el.animate(out ? [on, off] : [off, on], { duration: 400, easing: EASE, fill: out ? 'forwards' : 'none' });
     if (!done) return;
-    // A timer backs up onfinish, which never fires in a tab that stops painting.
+    // EXTERNAL(browser): Web Animations onfinish does not fire when a background tab stops painting.
     var fired = false;
     function finish() { if (fired) return; fired = true; clearTimeout(timer); done(anim); }
     var timer = setTimeout(finish, 450);
     anim.onfinish = anim.oncancel = finish;
   }
 
-  // A tab list with a bubble that springs to the selected tab. onPick gets the tab and the
-  // direction it moved in: 1 to the right, -1 to the left.
   function tablist(list, onPick) {
     var tabs = Array.prototype.slice.call(list.querySelectorAll('[role="tab"]'));
     var bubble = document.createElement('span');
@@ -1329,7 +1305,7 @@ At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across t
       });
     });
     place();
-    // Fonts change tab widths after first layout; turn on the spring only once it has settled.
+    // EXTERNAL(browser): Web fonts change tab widths after initial layout; enable transitions after fonts settle.
     (document.fonts ? document.fonts.ready : Promise.resolve()).then(function () {
       place();
       requestAnimationFrame(function () { bubble.classList.add('ready'); });
@@ -1337,7 +1313,6 @@ At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across t
     window.addEventListener('resize', place);
   }
 
-  // Show the caption for key, sliding the old one out and the new one in.
   function swapCaption(box, key, dir) {
     var old = box.querySelector('p.on'), next = box.querySelector('p[data-for="' + key + '"]');
     if (!next || old === next) return;
@@ -1362,7 +1337,6 @@ At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across t
     var key = tab.getAttribute('data-sample'), s = samples[key];
     tourWin.setAttribute('aria-labelledby', tab.id);
     swapCaption(captions, key, dir);
-    // A static copy of the old example slides out while the new one slides in.
     Array.prototype.forEach.call(tourBody.querySelectorAll('.ghost'), function (g) { g.remove(); });
     if (!reduced && tourPanes.animate) {
       var ghost = tourPanes.cloneNode(true);
@@ -1379,7 +1353,6 @@ At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across t
     slide(tourPanes, dir, false);
   });
 
-  // Terminal. Each step either types a command or prints a line of output after a delay.
   var scripts = {
     build: [
       { cmd: 'git clone https://github.com/michaelmjhhhh/moonlit' },
@@ -1455,7 +1428,6 @@ At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across t
     if (started) play(active); else screen.innerHTML = finished(active);
   });
 
-  // Rise into place and start typing when the terminal scrolls into view.
   if ('IntersectionObserver' in window && !reduced) {
     term.classList.add('pre');
     void term.offsetWidth;
@@ -1473,7 +1445,6 @@ At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across t
     play(active);
   }
 
-  // Copy the active tab's commands.
   copyBtn.addEventListener('click', function () {
     var label = copyBtn.firstChild;
     var text = scripts[active].filter(function (st) { return st.cmd; }).map(function (st) { return st.cmd; }).join('\n');

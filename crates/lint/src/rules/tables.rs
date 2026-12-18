@@ -1,8 +1,3 @@
-//! Table columns padded to line up.
-//!
-//! Only the spaces and pipes between cells change, never a cell's text, so
-//! code or links in a cell stay as written.
-
 use std::ops::Range;
 
 use pulldown_cmark::Alignment;
@@ -27,9 +22,11 @@ pub(super) fn alignment(cx: &Context<'_>, _: &Options, sink: &mut Sink<'_, '_>) 
     }
 }
 
-/// The edits that line up `table`, or `None` for a table this rule cannot
-/// rewrite safely: one that is indented, spans lines oddly, or has text
-/// outside its cells, as in a row with more cells than the header.
+struct ParsedTableRow {
+    line: usize,
+    cells: Vec<Range<usize>>,
+}
+
 fn align(cx: &Context<'_>, table: &Table) -> Option<Vec<Edit>> {
     let source = cx.source;
     let lines = &cx.lines;
@@ -38,18 +35,17 @@ fn align(cx: &Context<'_>, table: &Table) -> Option<Vec<Edit>> {
         return None;
     }
     let columns = table.alignments.len();
-    // Each row's cells, trimmed, padded to the header's width.
-    let mut rows: Vec<(usize, Vec<Range<usize>>)> = Vec::with_capacity(table.rows.len());
-    for (ix, (row, cells)) in table.rows.iter().enumerate() {
-        let line = lines.of(row.start);
-        // The delimiter row sits between the header and the first row.
+    let mut rows: Vec<ParsedTableRow> = Vec::with_capacity(table.rows.len());
+    for (ix, row) in table.rows.iter().enumerate() {
+        let line = lines.of(row.range.start);
         let expected = if ix == 0 { first } else { first + 1 + ix };
-        if line != expected || cells.len() != columns {
+        if line != expected || row.cells.len() != columns {
             return None;
         }
         let content = lines.content(source, line);
-        // A missing cell is reported, empty, past the line's end.
-        let cells: Vec<Range<usize>> = cells
+        // EXTERNAL(pulldown-cmark): Missing trailing table cells are emitted with empty ranges past the line end.
+        let cells: Vec<Range<usize>> = row
+            .cells
             .iter()
             .map(|cell| {
                 trim(
@@ -58,7 +54,6 @@ fn align(cx: &Context<'_>, table: &Table) -> Option<Vec<Edit>> {
                 )
             })
             .collect();
-        // Text outside the cells, other than pipes and spaces, would be lost.
         let mut at = content.start;
         for cell in cells.iter().chain([&(content.end..content.end)]) {
             if cell.start < at || !only(&source[at..cell.start], &['|', ' ', '\t']) {
@@ -66,7 +61,7 @@ fn align(cx: &Context<'_>, table: &Table) -> Option<Vec<Edit>> {
             }
             at = cell.end.max(at);
         }
-        rows.push((line, cells));
+        rows.push(ParsedTableRow { line, cells });
     }
     let delimiter = lines.content(source, first + 1);
     if !only(&source[delimiter.clone()], &['|', '-', ':', ' ', '\t']) {
@@ -75,8 +70,8 @@ fn align(cx: &Context<'_>, table: &Table) -> Option<Vec<Edit>> {
 
     let cell_widths: Vec<Vec<usize>> = rows
         .iter()
-        .map(|(_, cells)| {
-            cells
+        .map(|row| {
+            row.cells
                 .iter()
                 .map(|cell| {
                     let s = &source[cell.clone()];
@@ -97,12 +92,12 @@ fn align(cx: &Context<'_>, table: &Table) -> Option<Vec<Edit>> {
         .collect();
 
     let mut edits = Vec::new();
-    for ((line, cells), row_widths) in rows.iter().zip(&cell_widths) {
-        let content = lines.content(source, *line);
+    for (row, row_widths) in rows.iter().zip(&cell_widths) {
+        let content = lines.content(source, row.line);
         let row_start = edits.len();
         let mut gap_start = content.start;
         let mut gap = String::from("| ");
-        for (column, cell) in cells.iter().enumerate() {
+        for (column, cell) in row.cells.iter().enumerate() {
             let padding = widths[column] - row_widths[column];
             let (left, right) = match table.alignments[column] {
                 Alignment::Right => (padding, 0),
@@ -117,8 +112,6 @@ fn align(cx: &Context<'_>, table: &Table) -> Option<Vec<Edit>> {
             gap_start = cell.end;
         }
         replace(source, &mut edits, gap_start..content.end, &gap);
-        // An empty cell's spaces can move from one gap to the next without
-        // changing the row; such edits would never settle.
         let row_edits = &edits[row_start..];
         if !row_edits.is_empty()
             && rewritten(source, &content, row_edits) == source[content.clone()]
@@ -153,7 +146,6 @@ fn replace(source: &str, edits: &mut Vec<Edit>, range: Range<usize>, text: &str)
     }
 }
 
-/// The text of `range` with `edits`, which lie inside it, applied.
 fn rewritten(source: &str, range: &Range<usize>, edits: &[Edit]) -> String {
     let mut text = String::with_capacity(range.len());
     let mut at = range.start;

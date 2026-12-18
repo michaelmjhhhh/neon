@@ -1,10 +1,3 @@
-//! Syntax colors for fenced code blocks.
-//!
-//! Tokens are found with the same tree-sitter grammars and theme colors as
-//! the editor, on the parse's background thread, so rendering a code block
-//! only looks its tokens up. A block keeps its tokens across parses while its
-//! text and language stay the same; typing elsewhere highlights nothing again.
-
 use std::ops::Range;
 use std::sync::{Arc, Mutex, Once};
 
@@ -14,13 +7,8 @@ use gpui_kit::component::highlighter::{HighlightTheme, LanguageRegistry, SyntaxH
 use gpui_kit::{HighlightStyle, SharedString};
 use markdown::{Block, BlockKind, CodeBlock, MarkdownDocument};
 
-/// Longer blocks are shown plain: their tokens would cost more to keep and
-/// lay out than the colors are worth.
 const MAX_HIGHLIGHT_BYTES: usize = 128 * 1024;
 
-/// Names fences use for the grammars Moonlit builds in, beyond those GPUI Kit
-/// already knows (`sh`, `js`, `py`, `rs`, `ts`, `yml` and the like). Each
-/// maps to the grammar's own name.
 const ALIASES: &[(&str, &str)] = &[
     ("shell", "bash"),
     ("shellscript", "bash"),
@@ -45,9 +33,6 @@ const ALIASES: &[(&str, &str)] = &[
     ("sqlite", "sql"),
 ];
 
-/// The grammars Moonlit builds in. Fences also write these, and the short
-/// names in [`SHORT_NAMES`], capitalized or in capitals, such as `Python` or
-/// `JSON`; the editor matches fence names as written.
 const NAMES: &[&str] = &[
     "bash",
     "diff",
@@ -65,13 +50,9 @@ const NAMES: &[&str] = &[
     "yaml",
 ];
 
-/// Short names GPUI Kit already resolves, but only in lowercase.
+// EXTERNAL(gpui-kit): Built-in language registry resolves short aliases in lowercase only.
 const SHORT_NAMES: &[&str] = &["sh", "js", "ts", "py", "rs", "yml", "jsonc"];
 
-/// Teach the shared language registry the names in [`ALIASES`] and the
-/// capitalized forms of every grammar. The editor's Markdown highlighter
-/// resolves fences through the same registry, so both panes agree on which
-/// fences get colors. Runs once; later calls return at once.
 pub fn register_languages() {
     static REGISTER: Once = Once::new();
     REGISTER.call_once(|| {
@@ -101,8 +82,6 @@ fn capitalized(word: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The grammar a fence's language names, such as `rust` for `Rust` or `rs`,
-/// or `None` when Moonlit has no grammar for it.
 fn grammar_for(language: &str) -> Option<SharedString> {
     let registry = LanguageRegistry::singleton();
     registry
@@ -112,11 +91,8 @@ fn grammar_for(language: &str) -> Option<SharedString> {
         .map(|config| config.name)
 }
 
-/// The tokens of a code block: byte ranges of its code and their styles.
 pub(crate) type CodeTokens = Arc<[(Range<usize>, HighlightStyle)]>;
 
-/// The colored code blocks of one document, in one theme. Blocks without a
-/// grammar, or too long to color, are absent and render plain.
 #[derive(Default)]
 pub(crate) struct CodeHighlights {
     theme: Option<Arc<HighlightTheme>>,
@@ -124,9 +100,6 @@ pub(crate) struct CodeHighlights {
 }
 
 impl CodeHighlights {
-    /// Highlight every code block in `document`, reusing the tokens in
-    /// `previous` for blocks that did not change when the theme is the
-    /// same. `None` when `cancelled` says the result is no longer wanted.
     pub(crate) fn compute(
         document: &MarkdownDocument,
         previous: &CodeHighlights,
@@ -196,9 +169,6 @@ impl CodeHighlights {
         })
     }
 
-    /// Incrementally update `previous` when only `old_blocks` were replaced by
-    /// `new_blocks`. When no code block changed and the theme matches, reuses
-    /// `previous` in O(1) without walking the document.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn update_incremental(
         old_document: &MarkdownDocument,
@@ -256,7 +226,6 @@ impl CodeHighlights {
         }))
     }
 
-    /// Whether these tokens were styled with `theme`.
     pub(crate) fn is_for(&self, theme: &Arc<HighlightTheme>) -> bool {
         self.theme
             .as_ref()
@@ -303,33 +272,26 @@ fn document_contains_code(document: &MarkdownDocument, target: &CodeBlock) -> bo
     false
 }
 
-/// One highlighter per grammar, kept across parses so each grammar's
-/// queries are compiled once rather than on every parse that changes one of
-/// its blocks.
 #[derive(Default)]
 pub(crate) struct Highlighters(Mutex<HashMap<SharedString, SyntaxHighlighter>>);
 
-/// The tokens of `code`, parsed by a highlighter that holds no text.
 fn highlight(
     highlighter: &mut SyntaxHighlighter,
     code: &str,
     theme: &HighlightTheme,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
-    // Every highlighter is left empty below, so this inserts into empty text.
+    debug_assert!(highlighter.is_empty());
     highlighter.update(None, &Rope::from(code), None);
     let tokens = highlighter
         .styles(&(0..code.len()), theme)
         .into_iter()
         .filter(|(_, style)| *style != HighlightStyle::default())
         .collect();
-    // Only the compiled queries are worth keeping between blocks. The text
-    // and its tree would stay until the next block of this language, several
-    // megabytes for a long one.
+    // EXTERNAL(gpui-kit): SyntaxHighlighter retains its Rope and tree-sitter Tree until overwritten; clear it to drop memory while keeping compiled queries.
     empty(highlighter);
     tokens
 }
 
-/// Replace all of the highlighter's text with nothing.
 fn empty(highlighter: &mut SyntaxHighlighter) {
     let old = highlighter.text();
     let end = old.offset_to_point(old.len());
@@ -391,9 +353,6 @@ mod tests {
         assert_eq!(grammar_for("no-such-language"), None);
     }
 
-    /// These grammars are left out to keep the binary small (C++ alone is
-    /// 3.4 MB); this fails if one comes back, such as through a feature
-    /// another crate turns on. Update the list when adding one on purpose.
     #[test]
     fn left_out_grammars_are_not_built_in() {
         register_languages();
@@ -431,8 +390,6 @@ mod tests {
         let document = MarkdownDocument::parse(source);
         let highlights = highlights(source);
         let blocks = code_blocks(&document);
-        // The second block is shorter than the first; tokens from the first
-        // parse must not reach past its end.
         if let Some(tokens) = highlights.get(&blocks[1]) {
             assert!(
                 tokens
@@ -510,7 +467,6 @@ mod tests {
             .chain(SHORT_NAMES)
             .chain(ALIASES.iter().map(|(alias, _)| alias));
         for name in names {
-            // Exactly as written, as the editor looks fences up.
             for form in [name.to_string(), name.to_uppercase(), capitalized(name)] {
                 let config = registry.language(&form);
                 assert!(

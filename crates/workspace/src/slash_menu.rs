@@ -1,9 +1,3 @@
-//! The slash menu drawn over the editor: the templates on offer for the
-//! command being typed, beside a preview of the highlighted one.
-//!
-//! Every size comes from the editor's text size, so the menu grows and
-//! shrinks with the editor font instead of keeping a fixed UI size.
-
 use std::rc::Rc;
 
 use gpui_kit::component::input::{EditorState, Enter};
@@ -18,19 +12,29 @@ use gpui_kit::{
 
 use crate::slash_commands::{MenuItem, SlashMenu};
 
-/// Menu text relative to the editor's text.
-const TEXT_SCALE: f32 = 0.875;
-/// Width ranges of the list and the preview, in menu text sizes. Each fits
-/// its content within its range.
-const LIST_WIDTH: (f32, f32) = (12., 24.);
-const PREVIEW_WIDTH: (f32, f32) = (12., 26.);
-/// Space between the caret's line and the menu, and between the menu and
-/// the window's edges, in menu text sizes.
-const GAP: f32 = 0.25;
-const MARGIN: f32 = 0.5;
+struct WidthBounds {
+    min_em: f32,
+    max_em: f32,
+}
 
-/// The menu over `editor`, when it is open there. `font` and `text_size` are
-/// the editor's.
+const MENU_TEXT_SCALE: f32 = 0.875;
+const LIST_WIDTH: WidthBounds = WidthBounds {
+    min_em: 12.,
+    max_em: 24.,
+};
+const PREVIEW_WIDTH: WidthBounds = WidthBounds {
+    min_em: 12.,
+    max_em: 26.,
+};
+const MENU_GAP_EM: f32 = 0.25;
+const VIEWPORT_MARGIN_EM: f32 = 0.5;
+
+fn keep_editor_focus(window: &mut Window, cx: &mut App) {
+    // EXTERNAL(gpui): prevent_default stops mouse-down from blurring the editor so it can receive Enter.
+    window.prevent_default();
+    cx.stop_propagation();
+}
+
 pub(crate) fn render(
     menu: &Entity<SlashMenu>,
     editor: &Entity<EditorState>,
@@ -40,7 +44,7 @@ pub(crate) fn render(
 ) -> Option<AnyElement> {
     let (start, items, selected) = menu.read(cx).shown(editor.entity_id())?;
     let items: Rc<[MenuItem]> = items.into();
-    let size = text_size * TEXT_SCALE;
+    let size = text_size * MENU_TEXT_SCALE;
     let menu = menu.clone();
     let build = move |stacked: bool, cx: &App| {
         let theme = cx.theme();
@@ -48,8 +52,8 @@ pub(crate) fn render(
             .popover_style(cx)
             .rounded(theme.radius_lg)
             .occlude()
-            .min_w(size * LIST_WIDTH.0)
-            .max_w(size * LIST_WIDTH.1)
+            .min_w(size * LIST_WIDTH.min_em)
+            .max_w(size * LIST_WIDTH.max_em)
             .p(size * 0.25)
             .flex()
             .flex_col()
@@ -74,9 +78,7 @@ pub(crate) fn render(
                         }
                     })
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        // Keeps focus in the editor, which takes the Enter.
-                        window.prevent_default();
-                        cx.stop_propagation();
+                        keep_editor_focus(window, cx);
                         menu.update(cx, |menu, _| menu.select(ix));
                         let enter = Enter {
                             secondary: false,
@@ -114,8 +116,8 @@ pub(crate) fn render(
             .popover_style(cx)
             .rounded(theme.radius_lg)
             .occlude()
-            .min_w(size * PREVIEW_WIDTH.0)
-            .max_w(size * PREVIEW_WIDTH.1)
+            .min_w(size * PREVIEW_WIDTH.min_em)
+            .max_w(size * PREVIEW_WIDTH.max_em)
             .p(size * 0.75)
             .flex()
             .flex_col()
@@ -146,12 +148,10 @@ pub(crate) fn render(
             .flex()
             .when(stacked, |this| this.flex_col())
             .items_start()
-            .gap(size * GAP)
+            .gap(size * MENU_GAP_EM)
             .text_color(theme.popover_foreground)
-            // A click between the items keeps focus in the editor too.
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
+                keep_editor_focus(window, cx);
             })
             .child(list)
             .child(preview)
@@ -166,11 +166,10 @@ pub(crate) fn render(
         build: Box::new(build),
         content: None,
     };
+    // EXTERNAL(gpui): Wrapped in `deferred(...)` so prepaint runs after `EditorState` records its caret geometry for the current frame.
     Some(deferred(popup).with_priority(1).into_any_element())
 }
 
-/// `hint` with its backticks dropped and the examples they marked shown in
-/// `example`, against the muted rest.
 fn hint_text(hint: &str, example: gpui_kit::Hsla) -> StyledText {
     let mut text = String::new();
     let mut highlights = Vec::new();
@@ -187,36 +186,26 @@ fn hint_text(hint: &str, example: gpui_kit::Hsla) -> StyledText {
     StyledText::new(text).with_highlights(highlights)
 }
 
-/// Builds the menu, side by side or, with `true`, stacked.
 type BuildMenu = Box<dyn Fn(bool, &App) -> AnyElement>;
 
-/// The menu placed under the command's `/`, from the editor's caret in the
-/// frame being drawn.
-///
-/// The editor's prepaint records its caret, and a deferred element prepaints
-/// after it, so the menu follows the caret as text is typed and the editor
-/// scrolls, without trailing a frame behind.
+struct CaretAnchor {
+    left: Pixels,
+    top: Pixels,
+    bottom: Pixels,
+}
+
 struct CaretPopup {
     editor: WeakEntity<EditorState>,
-    /// Where the command's `/` is.
     start: usize,
-    /// The editor's font and text size, to measure the command typed.
     font: SharedString,
     text_size: Pixels,
-    /// The menu's text size.
     size: Pixels,
-    /// Stacked when the window is too narrow for side by side.
     build: BuildMenu,
     content: Option<AnyElement>,
 }
 
 impl CaretPopup {
-    /// The left end of the caret's line, at the `/`, and its top and bottom.
-    fn anchor(
-        &self,
-        editor: &EditorState,
-        window: &mut Window,
-    ) -> Option<(Pixels, Pixels, Pixels)> {
+    fn anchor(&self, editor: &EditorState, window: &mut Window) -> Option<CaretAnchor> {
         let geometry = editor.prepaint_caret_geometry()?;
         let caret = geometry.cursor_bounds();
         let top = caret.origin.y + geometry.scroll_offset().y;
@@ -239,7 +228,11 @@ impl CaretPopup {
             .shape_line(typed.into(), self.text_size, &[run], None)
             .width;
         let left = (caret.origin.x - typed_width).max(geometry.input_bounds().origin.x);
-        Some((left, top, top + geometry.line_height()))
+        Some(CaretAnchor {
+            left,
+            top,
+            bottom: top + geometry.line_height(),
+        })
     }
 }
 
@@ -262,7 +255,6 @@ impl Element for CaretPopup {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        // The menu is laid out in prepaint, once the caret is known.
         (window.request_layout(Style::default(), [], cx), ())
     }
 
@@ -278,12 +270,12 @@ impl Element for CaretPopup {
         let Some(editor) = self.editor.upgrade() else {
             return;
         };
-        let Some((left, top, bottom)) = self.anchor(editor.read(cx), window) else {
+        let Some(anchor) = self.anchor(editor.read(cx), window) else {
             return;
         };
         let viewport = window.viewport_size();
-        let (gap, margin) = (self.size * GAP, self.size * MARGIN);
-        let side_by_side = self.size * (LIST_WIDTH.1 + GAP + PREVIEW_WIDTH.1);
+        let (gap, margin) = (self.size * MENU_GAP_EM, self.size * VIEWPORT_MARGIN_EM);
+        let side_by_side = self.size * (LIST_WIDTH.max_em + MENU_GAP_EM + PREVIEW_WIDTH.max_em);
         let stacked = side_by_side + margin * 2. > viewport.width;
         let mut content = (self.build)(stacked, cx);
         let size: Size<Pixels> = content.layout_as_root(
@@ -294,15 +286,15 @@ impl Element for CaretPopup {
             window,
             cx,
         );
-        let x = left.min(viewport.width - margin - size.width).max(margin);
-        // Under the caret's line, or over it when there is no room below.
-        // Kept in the window even when the line scrolls out of view, since
-        // the menu still takes Enter and the arrow keys.
-        let below = bottom + gap;
+        let x = anchor
+            .left
+            .min(viewport.width - margin - size.width)
+            .max(margin);
+        let below = anchor.bottom + gap;
         let y = if below + size.height + margin <= viewport.height {
             below
         } else {
-            top - gap - size.height
+            anchor.top - gap - size.height
         };
         let y = y.min(viewport.height - margin - size.height).max(margin);
         content.prepaint_at(point(x, y), window, cx);

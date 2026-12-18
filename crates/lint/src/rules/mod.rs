@@ -1,5 +1,3 @@
-//! The built-in rules and how they run.
-
 mod headings;
 mod lists;
 mod spacing;
@@ -14,20 +12,13 @@ use crate::config::{ActiveRule, Config, Level};
 use crate::context::Context;
 use crate::{Edit, Finding, RuleName};
 
-/// What a built-in rule is and how it behaves by default.
 pub struct RuleInfo {
-    /// The name configuration files and comments use.
     pub name: &'static str,
-    /// The matching markdownlint rule, accepted in place of the name.
     pub alias: Option<&'static str>,
     pub description: &'static str,
-    /// [`Level::Off`] for a rule that runs only when configured.
     pub default_level: Level,
-    /// Whether saving applies the rule's fixes unless configured otherwise.
-    /// Only rules that change spacing do: others change what the text says.
     pub fix_on_save: bool,
     pub fixable: bool,
-    /// See [`Finding::transient`].
     pub transient: bool,
     pub(crate) options: fn(&toml::Table) -> Result<Options, String>,
     pub(crate) check: fn(&Context<'_>, &Options, &mut Sink<'_, '_>),
@@ -39,25 +30,20 @@ impl RuleInfo {
     }
 }
 
-/// Every built-in rule, in the order they run.
 pub fn rules() -> &'static [RuleInfo] {
     RULES
 }
 
-/// A rule's options, read once when its configuration is resolved.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Options {
     None,
     Max(usize),
     Chars(Vec<char>),
-    /// A marker style: the document's first marker, or the one given.
     Marker(Option<char>),
     Ascending(bool),
     Language(String),
 }
 
-/// Collects one rule's findings, dropping those comments turn off and
-/// fixes that would touch protected text.
 pub(crate) struct Sink<'a, 'c> {
     context: &'a Context<'c>,
     rule: &'a ActiveRule,
@@ -84,8 +70,6 @@ impl Sink<'_, '_> {
             .iter()
             .any(|edit| self.context.is_protected(&edit.range))
         {
-            // A rule's own checks should keep it off protected text; a fix
-            // that reaches it anyway is a finding to distrust.
             return;
         }
         self.out.push(Finding {
@@ -100,9 +84,6 @@ impl Sink<'_, '_> {
     }
 }
 
-/// A finding's edits sorted, with edits that touch joined into one, as two
-/// insertions at one place; `None` if two overlap, which no rule should
-/// make.
 fn normalize(mut edits: Vec<Edit>) -> Option<Vec<Edit>> {
     if edits.len() <= 1 {
         return Some(edits);
@@ -122,7 +103,6 @@ fn normalize(mut edits: Vec<Edit>) -> Option<Vec<Edit>> {
     Some(joined)
 }
 
-/// Run `config`'s rules over `context`.
 pub(crate) fn run(context: &Context<'_>, config: &Config) -> Vec<Finding> {
     let mut findings = Vec::new();
     for rule in config.active_rules() {
@@ -166,7 +146,6 @@ impl RuleInfo {
         self
     }
 
-    /// Fixes that change what the text says wait for an explicit fix.
     const fn content(mut self) -> Self {
         self.fix_on_save = false;
         self
@@ -362,7 +341,6 @@ pub(crate) fn no_options(table: &toml::Table) -> Result<Options, String> {
     Ok(Options::None)
 }
 
-/// An error naming the first key not in `known`.
 pub(crate) fn reject_unknown(table: &toml::Table, known: &[&str]) -> Result<(), String> {
     match table.keys().find(|key| !known.contains(&key.as_str())) {
         Some(key) => Err(format!("unknown option `{key}`")),
@@ -370,7 +348,6 @@ pub(crate) fn reject_unknown(table: &toml::Table, known: &[&str]) -> Result<(), 
     }
 }
 
-/// A `style` option naming one of `choices`, or `consistent`.
 pub(crate) fn marker_style(
     table: &toml::Table,
     choices: &[(&str, char)],
@@ -398,13 +375,11 @@ pub(crate) mod test_support {
     use super::*;
     use crate::config::Config;
 
-    /// The findings of the rule `name` alone, with `options`.
     pub fn findings(name: &str, options: &str, source: &str) -> Vec<Finding> {
         let config = Config::only(name, options);
         crate::lint(source, &config)
     }
 
-    /// `source` with the rule `name`'s fixes applied, alone.
     pub fn fixed(name: &str, options: &str, source: &str) -> String {
         let config = Config::only(name, options);
         match crate::fix(source, &config, crate::FixMode::All) {
@@ -425,7 +400,6 @@ pub(crate) mod test_support {
         names.sort_unstable();
         let before = names.len();
         names.dedup();
-        // A rule without an alias lists its name twice.
         let aliasless = RULES.iter().filter(|rule| rule.alias.is_none()).count();
         assert_eq!(names.len(), before - aliasless);
     }

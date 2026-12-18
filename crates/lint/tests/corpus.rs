@@ -1,7 +1,3 @@
-//! Every rule at once over documents that mix the constructs rules must
-//! leave alone. Fixing must settle, keep code and links as written, and
-//! find nothing more to fix the second time.
-
 use lint::{Config, FixMode, fix, lint};
 
 const EVERYTHING: &str = r#"
@@ -50,7 +46,6 @@ fn fixes_settle_and_keep_what_must_stay() {
         let Some(first) = fix(source, &config, FixMode::All) else {
             continue;
         };
-        // Code blocks, inline code, math and link targets survive.
         for kept in [
             "中文abc...  \n\n\n\n",
             "`code  ...`",
@@ -116,7 +111,6 @@ fn crlf_documents_keep_their_line_endings() {
 #[test]
 fn ignored_files_are_left_alone() {
     let config = Config::from_toml("[[overrides]]\nfiles = [\"*\"]\nignore = true\n");
-    // Without a path the overrides never match.
     assert!(!config.is_ignored());
 }
 
@@ -128,7 +122,6 @@ fn positions_count_characters() {
     assert_eq!(positions.at(2), (0, 2));
     assert_eq!(positions.at(3), (1, 0));
     assert_eq!(positions.at(9), (1, 2));
-    // Inside a character, the position is the character's.
     assert_eq!(positions.at(4), (1, 0));
     assert_eq!(positions.at(11), (2, 0));
     assert_eq!(positions.at(source.len() + 5), (3, 4));

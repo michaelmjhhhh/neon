@@ -1,4 +1,3 @@
-//! Color is confined to file identities, including matching paths in Changes.
 use crate::folder::{AttachmentKind, FileKind, file_kind};
 use std::path::Path;
 

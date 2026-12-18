@@ -1,18 +1,3 @@
-//! Vim keys in the editor, after Zed's vim mode (`crates/vim` and
-//! `assets/keymaps/vim.json` in zed-industries/zed): a Normal mode where
-//! keys move and edit, with operators such as `d`, `c` and `y`, text
-//! objects such as `iw`, Visual and Visual Line modes that select, and an
-//! Insert mode that types as usual. `.` repeats the last change. There is
-//! no Visual Block mode, `:`, register or macro.
-//!
-//! As in Zed, the keys are ordinary key bindings, picked by the editor
-//! pane's key context: `vim_mode` is `normal`, `operator` while an operator
-//! waits for its motion, `waiting` while a key such as `f` waits for a
-//! character, `visual` or `insert`; `VimControl` marks the modes where
-//! motions work, and `VimCount` a count being typed. See [`bindings`].
-//! The pane runs each action with [`motion`], [`object`] and [`normal`],
-//! which read the text alone.
-
 pub(crate) mod markdown;
 pub(crate) mod motion;
 pub(crate) mod normal;
@@ -139,7 +124,6 @@ gpui_kit::actions!(
     ]
 );
 
-/// `gj` and `gk`: down or up a row on screen, through wrapped lines.
 #[derive(Clone, Debug, PartialEq, gpui_kit::Action)]
 #[action(namespace = vim, no_json)]
 pub(crate) struct DisplayDown;
@@ -166,36 +150,30 @@ pub(crate) struct PreviousWordStart {
     pub(crate) ignore_punctuation: bool,
 }
 
-/// `f` and `t`, which wait for the character to find.
 #[derive(Clone, Debug, PartialEq, gpui_kit::Action)]
 #[action(namespace = vim, no_json)]
 pub(crate) struct FindForward {
     pub(crate) before: bool,
 }
 
-/// `F` and `T`.
 #[derive(Clone, Debug, PartialEq, gpui_kit::Action)]
 #[action(namespace = vim, no_json)]
 pub(crate) struct FindBackward {
     pub(crate) after: bool,
 }
 
-/// `/` and `?`.
 #[derive(Clone, Debug, PartialEq, gpui_kit::Action)]
 #[action(namespace = vim, no_json)]
 pub(crate) struct Search {
     pub(crate) backward: bool,
 }
 
-/// `i` and `a` after an operator or in Visual mode, which wait for the
-/// object's key.
 #[derive(Clone, Debug, PartialEq, gpui_kit::Action)]
 #[action(namespace = vim, no_json)]
 pub(crate) struct PushObject {
     pub(crate) around: bool,
 }
 
-/// The `w` and `W` of `iw` and `iW`.
 #[derive(Clone, Debug, PartialEq, gpui_kit::Action)]
 #[action(namespace = vim, no_json)]
 pub(crate) struct Word {
@@ -208,15 +186,11 @@ pub(crate) struct Paste {
     pub(crate) before: bool,
 }
 
-/// A digit of a count, such as the 5 of `5j`.
 #[derive(Clone, Debug, PartialEq, gpui_kit::Action)]
 #[action(namespace = vim, no_json)]
 pub(crate) struct Number(pub(crate) usize);
 
-/// Motions and counts: Normal mode, Visual mode, and an operator waiting
-/// for a motion. Each context matches at the editor's own depth, so bound
-/// after GPUI Kit's keys, these win over the editor's Enter, Backspace and
-/// arrows.
+// EXTERNAL(gpui-kit): Matching `> Input` puts these bindings at the editor's context depth so they override gpui-kit's Input bindings when registered after them.
 const CONTROL: &str = "VimControl > Input";
 const COUNT: &str = "(VimControl && VimCount) > Input";
 const NORMAL: &str = "vim_mode == normal > Input";
@@ -226,7 +200,6 @@ const WAITING: &str = "vim_mode == waiting > Input";
 const OBJECT: &str = "(vim_operator == i || vim_operator == a) > Input";
 const INSERT: &str = "vim_mode == insert > Input";
 
-/// The keys, as Zed's `vim.json` binds them.
 pub(crate) fn bindings() -> Vec<KeyBinding> {
     let control = Some(CONTROL);
     let normal = Some(NORMAL);
@@ -239,7 +212,6 @@ pub(crate) fn bindings() -> Vec<KeyBinding> {
     let word_end = |ignore_punctuation| NextWordEnd { ignore_punctuation };
     let word_back = |ignore_punctuation| PreviousWordStart { ignore_punctuation };
     let mut bindings = vec![
-        // Motions.
         KeyBinding::new("h", Left, control),
         KeyBinding::new("left", Left, control),
         KeyBinding::new("backspace", WrappingLeft, control),
@@ -299,10 +271,8 @@ pub(crate) fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-n", MoveToPreviousMatch, control),
         KeyBinding::new("*", MoveToNext, control),
         KeyBinding::new("#", MoveToPrevious, control),
-        // Normal mode types nothing; the editor would indent.
         KeyBinding::new("tab", Tab, control),
         KeyBinding::new("shift-tab", Tab, control),
-        // Commands.
         KeyBinding::new("i", InsertBefore, normal),
         KeyBinding::new("a", InsertAfter, normal),
         KeyBinding::new("shift-i", InsertFirstNonWhitespace, normal),
@@ -339,7 +309,6 @@ pub(crate) fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("v", ToggleVisual, normal),
         KeyBinding::new("shift-v", ToggleVisualLine, normal),
         KeyBinding::new("g v", RestoreVisualSelection, normal),
-        // An operator's own key again takes the current line: `dd`.
         KeyBinding::new("d", CurrentLine, Some("vim_operator == d > Input")),
         KeyBinding::new("c", CurrentLine, Some("vim_operator == c > Input")),
         KeyBinding::new("y", CurrentLine, Some("vim_operator == y > Input")),
@@ -376,7 +345,6 @@ pub(crate) fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", ClearOperators, operator),
         KeyBinding::new("ctrl-c", ClearOperators, operator),
         KeyBinding::new("ctrl-[", ClearOperators, operator),
-        // Visual mode.
         KeyBinding::new("escape", SwitchToNormalMode, visual),
         KeyBinding::new("ctrl-c", SwitchToNormalMode, visual),
         KeyBinding::new("ctrl-[", SwitchToNormalMode, visual),
@@ -412,7 +380,6 @@ pub(crate) fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("?", Search { backward: true }, visual),
         KeyBinding::new("i", PushObject { around: false }, visual),
         KeyBinding::new("a", PushObject { around: true }, visual),
-        // Text objects, after `i` or `a`.
         KeyBinding::new(
             "w",
             Word {
@@ -447,8 +414,6 @@ pub(crate) fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("h", Section, object),
         KeyBinding::new("l", ListItem, object),
         KeyBinding::new("c", CodeBlock, object),
-        // A key waiting for a character takes the next one typed; these
-        // would otherwise reach the editor and edit.
         KeyBinding::new("escape", ClearOperators, waiting),
         KeyBinding::new("ctrl-c", ClearOperators, waiting),
         KeyBinding::new("ctrl-[", ClearOperators, waiting),
@@ -457,13 +422,11 @@ pub(crate) fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-tab", ClearOperators, waiting),
         KeyBinding::new("backspace", ClearOperators, waiting),
         KeyBinding::new("delete", ClearOperators, waiting),
-        // `r` then Enter splits the line, as in Vim and Zed.
         KeyBinding::new(
             "enter",
             ReplaceWithNewline,
             Some("vim_operator == r > Input"),
         ),
-        // Insert mode.
         KeyBinding::new("escape", NormalBefore, insert),
         KeyBinding::new("ctrl-c", NormalBefore, insert),
         KeyBinding::new("ctrl-[", NormalBefore, insert),
@@ -473,8 +436,7 @@ pub(crate) fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-d", InsertOutdent, insert),
     ];
     bindings.extend((1..=9).map(|n| KeyBinding::new(&n.to_string(), Number(n), control)));
-    // After `0` as a motion and `%` as one, so they win while a count is
-    // being typed.
+    // EXTERNAL(gpui): Later bindings at the same context depth win, so `0` and `%` for counts must follow their motion bindings.
     bindings.push(KeyBinding::new("0", Number(0), Some(COUNT)));
     bindings.push(KeyBinding::new("%", GoToPercentage, Some(COUNT)));
     bindings
@@ -503,7 +465,6 @@ impl Mode {
     }
 }
 
-/// A command waiting for a motion or object to say which text it acts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Operator {
     Delete,
@@ -514,14 +475,11 @@ pub(crate) enum Operator {
     Lowercase,
     Uppercase,
     OppositeCase,
-    /// `J`, which acts on lines without waiting.
     Join,
-    /// `gJ`.
     JoinNoSpace,
 }
 
 impl Operator {
-    /// The name key bindings match it by, as `vim_operator == d`.
     fn id(self) -> &'static str {
         match self {
             Operator::Delete => "d",
@@ -537,7 +495,6 @@ impl Operator {
         }
     }
 
-    /// The keys typed for it, for the mode indicator.
     fn keys(self) -> &'static str {
         match self {
             Operator::Delete => "d",
@@ -554,8 +511,6 @@ impl Operator {
     }
 }
 
-/// A key waiting for the next one: `f` for the character to find, `r` for
-/// the one to put in, `i` for the object to take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Waiting {
     Find { forward: bool, till: bool },
@@ -589,8 +544,6 @@ impl Waiting {
     }
 }
 
-/// Where Insert mode started after a change `.` repeats, to record what
-/// it typed once it ends.
 #[derive(Clone, Debug)]
 pub(crate) struct InsertStart {
     pub(crate) change: Change,
@@ -598,38 +551,30 @@ pub(crate) struct InsertStart {
     pub(crate) caret: usize,
 }
 
-/// An editor pane's Vim state while Vim keys are on.
+#[derive(Clone, Copy, Debug)]
+struct CaretGoal {
+    caret: usize,
+    goal: Goal,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Vim {
     pub(crate) mode: Mode,
     pub(crate) operator: Option<Operator>,
     pub(crate) waiting: Option<Waiting>,
-    /// The count before an operator, as the 2 of `2dw`, or before a motion.
     pre_count: Option<usize>,
-    /// The count after an operator, as the 3 of `d3w`.
     post_count: Option<usize>,
-    /// Where the last move up or down aimed, and the caret it left, so the
-    /// next one keeps aiming there unless the caret moved since.
-    goal: Option<(usize, Goal)>,
-    /// In Visual mode, the character the selection started on and the one
-    /// the caret is on, which motions move.
+    goal: Option<CaretGoal>,
     pub(crate) anchor: usize,
     pub(crate) head: usize,
-    /// The last Visual selection, for `gv`.
     pub(crate) last_visual: Option<(Mode, usize, usize)>,
-    /// The last `f`, `t`, `F` or `T`, for `;` and `,`.
     pub(crate) last_find: Option<Motion>,
-    /// The last search, for `n` and `N`.
     pub(crate) last_search: Option<search::Search>,
-    /// The last change, for `.`.
     pub(crate) last_change: Option<Change>,
     pub(crate) insert_start: Option<InsertStart>,
-    /// `.` is making a change again, which records nothing new.
     pub(crate) replaying: bool,
 }
 
-/// The largest count a command takes, so a mistyped `99999j` cannot stall
-/// the window.
 const MAX_COUNT: usize = 9999;
 
 impl Vim {
@@ -652,9 +597,6 @@ impl Vim {
         }
     }
 
-    /// The pane's key context, which decides which bindings are live.
-    /// Built on each render, so it is assembled directly rather than
-    /// parsed from text.
     pub(crate) fn key_context(&self) -> KeyContext {
         let mut context = KeyContext::default();
         context.add("Vim");
@@ -697,8 +639,6 @@ impl Vim {
         *count = Some((count.unwrap_or(0).saturating_mul(10) + digit).min(MAX_COUNT));
     }
 
-    /// The count for the next command, both counts multiplied, as `2d3w`
-    /// deletes six words; `None` when none was typed. Clears them.
     pub(crate) fn take_count(&mut self) -> Option<usize> {
         let (pre, post) = (self.pre_count.take(), self.post_count.take());
         if pre.is_none() && post.is_none() {
@@ -712,8 +652,6 @@ impl Vim {
         self.goal = None;
     }
 
-    /// Drop a waiting operator, key and counts. Returns whether there were
-    /// any.
     pub(crate) fn clear_operators(&mut self) -> bool {
         let had = self.operator.is_some()
             || self.waiting.is_some()
@@ -726,19 +664,16 @@ impl Vim {
         had
     }
 
-    /// The goal of the last move up or down, if the caret is where it left it.
     pub(crate) fn goal_at(&self, caret: usize) -> Option<Goal> {
         self.goal
-            .filter(|(offset, _)| *offset == caret)
-            .map(|(_, goal)| goal)
+            .filter(|saved| saved.caret == caret)
+            .map(|saved| saved.goal)
     }
 
     pub(crate) fn set_goal(&mut self, caret: usize, goal: Option<Goal>) {
-        self.goal = goal.map(|goal| (caret, goal));
+        self.goal = goal.map(|goal| CaretGoal { caret, goal });
     }
 
-    /// The keys typed toward a command so far, as Zed's mode indicator
-    /// shows them: counts, the waiting operator and key, as `2d3i`.
     pub(crate) fn status(&self) -> String {
         let mut status = String::new();
         if let Some(count) = self.pre_count {
@@ -757,8 +692,6 @@ impl Vim {
     }
 }
 
-/// How keys waiting for the rest of a binding show, such as the `g` of
-/// `gg`.
 pub(crate) fn keystrokes_text(keystrokes: &[Keystroke]) -> String {
     keystrokes
         .iter()
@@ -771,10 +704,6 @@ pub(crate) fn keystrokes_text(keystrokes: &[Keystroke]) -> String {
         .collect()
 }
 
-/// The mode indicator, as Zed's: the mode in a colored pill, NORMAL in the
-/// accent color, INSERT in green and VISUAL in yellow, and the keys typed
-/// toward a command. Here the pill comes first, as it sits at the status
-/// bar's left edge, so it stays put while keys are typed.
 pub(crate) fn mode_indicator(mode: Mode, pending: SharedString, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let (bg, fg) = match mode {
@@ -803,14 +732,10 @@ pub(crate) fn mode_indicator(mode: Mode, pending: SharedString, cx: &App) -> imp
         })
 }
 
-/// Put `text` on the clipboard, as Zed does with `use_system_clipboard`
-/// set to `always`, its default: every yank, delete and change. Whole
-/// lines end in a newline, which is how `p` knows them, as in Zed.
 pub(crate) fn write_register(text: String, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text));
 }
 
-/// The clipboard's text, from Vim or any other app.
 pub(crate) fn read_register(cx: &App) -> Option<String> {
     cx.read_from_clipboard()?.text()
 }
@@ -822,13 +747,11 @@ pub(crate) mod test {
 
     use super::*;
 
-    /// The text with `|` taken out, and the offset it marked.
     pub(crate) fn at(marked: &str) -> (Rope, usize) {
         let offset = marked.find('|').expect("a caret");
         (Rope::from(marked.replacen('|', "", 1).as_str()), offset)
     }
 
-    /// The text with `|` at `offset`.
     pub(crate) fn mark(text: &Rope, offset: usize) -> String {
         let mut text = text.to_string();
         text.insert(offset, '|');
@@ -846,7 +769,6 @@ pub(crate) mod test {
     fn bindings_follow_the_mode() {
         let mut vim = Vim::new();
         let normal = vim.key_context();
-        // At the editor's depth, so they outrank its own Enter and Tab.
         assert_eq!(depth(CONTROL, &normal), Some(3));
         assert_eq!(depth(NORMAL, &normal), Some(3));
         assert_eq!(depth(OPERATOR, &normal), None);
@@ -868,7 +790,6 @@ pub(crate) mod test {
         let insert = vim.key_context();
         assert_eq!(depth(CONTROL, &insert), None);
         assert_eq!(depth(INSERT, &insert), Some(3));
-        // The find bar's field is not the editor.
         assert_eq!(
             depth(INSERT, &KeyContext::parse("Workspace").unwrap()),
             None
@@ -889,7 +810,6 @@ pub(crate) mod test {
         assert_eq!(depth(VISUAL, &visual), Some(3));
         assert_eq!(depth(NORMAL, &visual), None);
 
-        // `vi` waits for the object's key, and motions are off.
         vim.waiting = Some(Waiting::Object { around: false });
         let object = vim.key_context();
         assert_eq!(depth(OBJECT, &object), Some(3));

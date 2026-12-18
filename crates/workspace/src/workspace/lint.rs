@@ -1,11 +1,3 @@
-//! Lint issues in the editor, and fixes on request or on save; the rules
-//! and their configuration live in the `lint` crate.
-//!
-//! Everything that reads the disk or the whole document runs off the main
-//! thread: resolving a note's configuration costs a few `stat` calls, and
-//! linting a ten-thousand-line note about two milliseconds. The main thread
-//! only hands the editor the issues found, once typing pauses.
-
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -19,17 +11,10 @@ use lint::{Config, FixMode, FixOutcome, Level, Resolver};
 
 use super::{FixLintIssues, Workspace};
 
-/// How long typing pauses before the note is linted again. Longer than the
-/// outline's wait: an issue that appears mid-word is noise.
 const LINT_DELAY: Duration = Duration::from_millis(500);
 
-/// At most this many issues are marked, those nearest the caret, so a note
-/// full of them stays as quick to edit as any other. Fixing still fixes them
-/// all.
 const MAX_ISSUES: usize = 1000;
 
-/// Finds each note's configuration, shared by every window so files are
-/// read once.
 struct LintResolver(Arc<Mutex<Resolver>>);
 
 impl Global for LintResolver {}
@@ -49,23 +34,19 @@ fn resolve(resolver: &Mutex<Resolver>, file: Option<&Path>, folder: Option<&Path
         .resolve(file, folder)
 }
 
-/// An issue ready for the editor.
 struct Issue {
     diagnostic: Diagnostic,
-    /// See [`lint::Finding::transient`].
     transient: bool,
     line: u32,
 }
 
-/// The issues `config` finds in `source`: at most [`MAX_ISSUES`], those
-/// nearest the caret, where the writer is looking.
 fn issues(source: &str, config: &Config, caret: usize) -> Vec<Issue> {
     let mut findings = lint::lint(source, config);
     if findings.is_empty() {
         return Vec::new();
     }
+    debug_assert!(findings.is_sorted_by_key(|finding| finding.range.start));
     if findings.len() > MAX_ISSUES {
-        // Findings are in source order: take a run around the caret.
         let at = findings.partition_point(|finding| finding.range.start < caret);
         let start = at
             .saturating_sub(MAX_ISSUES / 2)
@@ -73,8 +54,6 @@ fn issues(source: &str, config: &Config, caret: usize) -> Vec<Issue> {
         findings.drain(..start);
         findings.truncate(MAX_ISSUES);
     }
-    // Findings are sorted by start and `range.end >= range.start`, so one
-    // position table serves both endpoints without scanning newlines twice.
     let positions = lint::Positions::new(source);
     findings
         .into_iter()
@@ -101,8 +80,6 @@ fn issues(source: &str, config: &Config, caret: usize) -> Vec<Issue> {
         .collect()
 }
 
-/// Mark `issues` in `editor`, replacing those marked before. Issues that go
-/// stale as the writer types on are held back on the caret's line.
 fn mark(editor: &Entity<EditorState>, issues: Vec<Issue>, cx: &mut App) {
     editor.update(cx, |editor, cx| {
         let caret_line = editor.text().offset_to_point(editor.cursor()).row as u32;
@@ -123,8 +100,6 @@ fn mark(editor: &Entity<EditorState>, issues: Vec<Issue>, cx: &mut App) {
     });
 }
 
-/// Apply `outcome`, the fix of `source`, to `editor` as one change, so one
-/// undo reverts it. The selection follows the text it was in.
 fn apply_fix(
     editor: &Entity<EditorState>,
     source: &str,
@@ -142,31 +117,31 @@ fn apply_fix(
         editor.replace(edit.text, window, cx);
         let selection = outcome.map_offset(selection.start)..outcome.map_offset(selection.end);
         editor.set_selected_range(selection, cx);
-        // Selecting the edited range scrolled to it; the reader stays put.
+        // EXTERNAL(gpui-kit): set_selected_range and replace scroll the editor to the edited range; restore the prior scroll offset.
         editor.set_scroll_offset(scroll, cx);
     });
 }
 
+struct LintInputs {
+    resolver: Arc<Mutex<Resolver>>,
+    file: Option<PathBuf>,
+    folder: Option<PathBuf>,
+}
+
 impl Workspace {
-    /// The configuration inputs for the tab at `ix`, to resolve off the main
-    /// thread.
-    fn lint_inputs(
-        &self,
-        ix: usize,
-        cx: &mut App,
-    ) -> (Arc<Mutex<Resolver>>, Option<PathBuf>, Option<PathBuf>) {
-        let file = self.tabs[ix].document.path().map(Path::to_path_buf);
-        (resolver(cx), file, self.folder.clone())
+    fn lint_inputs(&self, ix: usize, cx: &mut App) -> LintInputs {
+        LintInputs {
+            resolver: resolver(cx),
+            file: self.tabs[ix].document.path().map(Path::to_path_buf),
+            folder: self.folder.clone(),
+        }
     }
 
-    /// Record an edit to the tab at `ix` and lint it once typing pauses.
     pub(super) fn text_changed(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.tabs[ix].text_version += 1;
         self.lint_tab(ix, true, cx);
     }
 
-    /// Lint the documents on screen whose text changed since their last
-    /// lint, as when a tab is shown.
     pub(super) fn lint_visible_tabs(&mut self, cx: &mut Context<Self>) {
         let other = self.other_pane_tab().map(|tab| tab.id);
         for ix in 0..self.tabs.len() {
@@ -178,7 +153,6 @@ impl Workspace {
         }
     }
 
-    /// Lint every open document again, as when the settings change.
     pub(super) fn relint(&mut self, cx: &mut Context<Self>) {
         for tab in &mut self.tabs {
             tab.linted_version = None;
@@ -186,11 +160,13 @@ impl Workspace {
         self.lint_visible_tabs(cx);
     }
 
-    /// Lint the tab at `ix`, after [`LINT_DELAY`] if `wait`, and mark its
-    /// issues. A later edit replaces the task, so only the last lint lands.
     fn lint_tab(&mut self, ix: usize, wait: bool, cx: &mut Context<Self>) {
         let settings = crate::settings_file::lint_settings(cx);
-        let (resolver, file, folder) = self.lint_inputs(ix, cx);
+        let LintInputs {
+            resolver,
+            file,
+            folder,
+        } = self.lint_inputs(ix, cx);
         let tab = &mut self.tabs[ix];
         let version = tab.text_version;
         tab.linted_version = Some(version);
@@ -226,7 +202,6 @@ impl Workspace {
         }));
     }
 
-    /// Fix every issue the active document's rules can fix.
     pub(super) fn fix_lint_issues(
         &mut self,
         _: &FixLintIssues,
@@ -244,7 +219,11 @@ impl Workspace {
             return;
         }
         let ix = self.active_tab;
-        let (resolver, file, folder) = self.lint_inputs(ix, cx);
+        let LintInputs {
+            resolver,
+            file,
+            folder,
+        } = self.lint_inputs(ix, cx);
         let tab = &self.tabs[ix];
         let (editor, version) = (tab.editor.clone(), tab.text_version);
         let text: Rope = editor.read(cx).text().clone();
@@ -252,16 +231,15 @@ impl Workspace {
             let config = resolve(&resolver, file.as_deref(), folder.as_deref());
             let source = text.to_string();
             let outcome = lint::fix(&source, &config, FixMode::All);
-            // What is left needs a person: a heading level, say.
-            let left = lint::lint(
+            let remaining_manual_issues = lint::lint(
                 outcome.as_ref().map_or(&source, |outcome| &outcome.text),
                 &config,
             )
             .len();
-            (config, source, outcome, left)
+            (config, source, outcome, remaining_manual_issues)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let (config, source, outcome, left) = run.await;
+            let (config, source, outcome, remaining_manual_issues) = run.await;
             this.update_in(cx, |this, window, cx| {
                 let Some(tab) = this.tabs.iter().find(|tab| tab.editor == editor) else {
                     return;
@@ -276,7 +254,7 @@ impl Workspace {
                 if let Some(outcome) = &outcome {
                     apply_fix(&editor, &source, outcome, window, cx);
                 }
-                let notification = fix_summary(&config, outcome.as_ref(), left);
+                let notification = fix_summary(&config, outcome.as_ref(), remaining_manual_issues);
                 window.push_notification(notification, cx);
             })
             .ok();
@@ -284,9 +262,6 @@ impl Workspace {
         .detach();
     }
 
-    /// Whether saving should first fix the document: the setting, unless the
-    /// note's configuration says otherwise, which is only known once
-    /// resolved, so this is checked again off the main thread.
     pub(super) fn fix_before_save(
         &mut self,
         tab_id: u64,
@@ -298,8 +273,9 @@ impl Workspace {
             return None;
         }
         let ix = self.tabs.iter().position(|tab| tab.id == tab_id)?;
-        // Saved as a new file, the note takes the rules where it lands.
-        let (resolver, _, folder) = self.lint_inputs(ix, cx);
+        let LintInputs {
+            resolver, folder, ..
+        } = self.lint_inputs(ix, cx);
         let file = Some(path.to_path_buf());
         let text: Rope = self.tabs[ix].editor.read(cx).text().clone();
         Some(cx.background_spawn(async move {
@@ -313,8 +289,6 @@ impl Workspace {
         }))
     }
 
-    /// Apply a fix made by [`Self::fix_before_save`] to the tab with
-    /// `tab_id`, if its text is still the text fixed.
     pub(super) fn apply_save_fix(
         &mut self,
         tab_id: u64,
@@ -336,7 +310,6 @@ impl Workspace {
     }
 }
 
-/// What a fix did, for a notification.
 fn fix_summary(config: &Config, outcome: Option<&FixOutcome>, left: usize) -> Notification {
     if config.is_ignored() {
         return Notification::info("This note is ignored by its folder’s .neonlint.toml.");

@@ -1,13 +1,3 @@
-//! PDF export: WebKit prints the exported HTML page, in a child process.
-//!
-//! Printing the same page as the HTML export makes the two formats match.
-//! WebKit loads pages asynchronously and needs the main run loop to turn
-//! while it does; running that loop inside the app would hand GPUI events
-//! back to code that is mid-update. So the app starts its own executable
-//! again with [`WORKER_ARG`], and that process, with nothing else on its
-//! main thread, does the layout. The parent waits with a time limit and moves the PDF
-//! into place only after the worker reports success and the file checks out.
-
 use std::ffi::OsString;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -18,19 +8,12 @@ use anyhow::{Context as _, Result, bail};
 
 use crate::{ExportSource, ExportStyle, MARGIN_PT, temp_path_beside};
 
-/// Starts the executable as the PDF worker rather than the app.
 pub const WORKER_ARG: &str = "--export-pdf-worker";
 
-/// Marks the worker's error report among WebKit's own log lines.
 const ERROR_PREFIX: &str = "moonlit-export-error: ";
 
-/// How long the worker may take before the export is abandoned. Generous:
-/// a long document with many images can take several seconds to lay out.
 const TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Export the document to `path`, laid out by a worker started from
-/// `executable`. Blocks until the worker finishes, so call it off the main
-/// thread.
 pub fn export(
     source: &ExportSource,
     style: &ExportStyle,
@@ -39,8 +22,7 @@ pub fn export(
 ) -> Result<()> {
     let html = crate::render_html(source, style);
     let temp = temp_path_beside(path)?;
-    // Creating the file here fails fast on a missing or read-only folder,
-    // which AppKit would otherwise report with an alert no one can see.
+    // EXTERNAL(appkit): Pre-creating the target file fails fast instead of letting AppKit raise an unseen alert.
     std::fs::File::create(&temp)
         .with_context(|| format!("couldn’t write to {}", folder_of(path).display()))?;
     let result = run_worker_process(executable, html, style.paper, &temp)
@@ -78,16 +60,13 @@ fn run_worker_process(
         .spawn()
         .context("couldn’t start the PDF exporter")?;
 
-    // Drain stderr on its own thread so a chatty worker can't fill the pipe
-    // and stall.
+    // EXTERNAL(posix): Drain stderr and feed stdin on separate threads to avoid OS pipe buffer deadlocks.
     let mut stderr = child.stderr.take().context("no worker stderr")?;
     let errors = std::thread::spawn(move || {
         let mut text = String::new();
         stderr.read_to_string(&mut text).ok();
         text
     });
-    // Send the page from its own thread too, so a worker that stops reading
-    // can't hold the export past the time limit.
     let mut stdin = child.stdin.take().context("no worker stdin")?;
     let written = std::thread::spawn(move || stdin.write_all(html.as_bytes()));
 
@@ -105,7 +84,7 @@ fn run_worker_process(
     };
     let errors = errors.join().unwrap_or_default();
     if !status.success() {
-        // WebKit logs to stderr as well; only the worker's own report counts.
+        // EXTERNAL(webkit): WebKit writes diagnostic lines to stderr; filter for our prefix.
         let message = errors
             .lines()
             .rev()
@@ -121,7 +100,6 @@ fn run_worker_process(
     }
 }
 
-/// Trust the worker's file only if it is a complete PDF.
 fn check_pdf(path: &Path) -> Result<()> {
     let bytes = std::fs::read(path).context("the PDF exporter wrote no file")?;
     let tail = &bytes[bytes.len().saturating_sub(1024)..];
@@ -132,9 +110,6 @@ fn check_pdf(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Run as the PDF worker when started with [`WORKER_ARG`]: returns the exit
-/// code to quit with, or `None` for a normal launch. Call first thing in
-/// `main`, before the app starts.
 pub fn run_worker_if_requested() -> Option<i32> {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if args.first()? != WORKER_ARG {
@@ -171,8 +146,6 @@ fn worker(args: &[OsString]) -> Result<()> {
     macos::print_html_to_pdf(&html, paper, Path::new(output))
 }
 
-/// The paper size chosen in the system's page setup, in points. Call on the
-/// main thread.
 pub fn default_paper() -> Option<(f32, f32)> {
     macos::default_paper()
 }
@@ -206,12 +179,9 @@ mod macos {
             .then_some((size.width as f32, size.height as f32))
     }
 
-    /// What WebKit and AppKit have reported back so far.
     #[derive(Default)]
     struct Progress {
-        /// How the page load ended.
         loaded: Option<Result<(), String>>,
-        /// Whether printing succeeded, once it has finished.
         printed: Option<bool>,
     }
 
@@ -281,8 +251,6 @@ mod macos {
         }
     }
 
-    /// Load WebKit only in the PDF worker so normal app launches do not link or
-    /// initialize WebKit and JavaScriptCore at startup.
     fn load_webkit() -> Result<(&'static AnyClass, &'static AnyClass)> {
         let path = NSString::from_str("/System/Library/Frameworks/WebKit.framework");
         let bundle = NSBundle::bundleWithPath(&path).context("WebKit framework not found")?;
@@ -301,8 +269,6 @@ mod macos {
             MainThreadMarker::new().context("the PDF exporter must run on the main thread")?;
         let html = std::str::from_utf8(html).context("the document isn’t valid UTF-8")?;
         let (config_class, web_view_class) = load_webkit()?;
-        // A background process: no Dock icon or menu bar, and the light
-        // appearance whatever the system uses.
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
         app.setAppearance(
@@ -317,8 +283,7 @@ mod macos {
         // signatures.
         let configuration: Retained<AnyObject> = unsafe { msg_send![config_class, new] };
         let preferences: Retained<AnyObject> = unsafe { msg_send![&configuration, preferences] };
-        // Code blocks and table headers keep their shading. The setting is
-        // new in macOS 13.3; the stylesheet asks for the same on older ones.
+        // EXTERNAL(webkit): `setShouldPrintBackgrounds:` was added in macOS 13.3.
         let responds: Bool = unsafe {
             msg_send![&preferences, respondsToSelector: sel!(setShouldPrintBackgrounds:)]
         };
@@ -335,7 +300,7 @@ mod macos {
         unsafe {
             let _: () = msg_send![&web_view, setNavigationDelegate: Some(&*delegate)];
         }
-        // The print operation runs against a window. It is never shown.
+        // EXTERNAL(appkit): NSPrintOperation requires an NSWindow host even when never shown.
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 NSWindow::alloc(mtm),
@@ -377,9 +342,7 @@ mod macos {
             unsafe { msg_send![&web_view, printOperationWithPrintInfo: &*info] };
         operation.setShowsPrintPanel(false);
         operation.setShowsProgressPanel(false);
-        // WebKit lays out print pages asynchronously; the synchronous
-        // `runOperation` never finishes. The modal form reports back to the
-        // delegate instead.
+        // EXTERNAL(webkit): WKWebView print layout is asynchronous so synchronous `runOperation` never finishes.
         unsafe {
             operation.runOperationModalForWindow_delegate_didRunSelector_contextInfo(
                 &window,
@@ -396,8 +359,6 @@ mod macos {
         Ok(())
     }
 
-    /// Turn the run loop, so WebKit can work and call back, until `done`
-    /// has an answer or the deadline passes.
     fn run_until<T>(deadline: Instant, mut done: impl FnMut() -> Option<T>) -> Option<T> {
         let run_loop = NSRunLoop::currentRunLoop();
         loop {
@@ -413,7 +374,6 @@ mod macos {
     }
 }
 
-/// Where a test or a caller can find the exporter executable.
 pub fn current_executable() -> Result<PathBuf> {
     std::env::current_exe().context("couldn’t locate Moonlit to start the PDF exporter")
 }
@@ -453,9 +413,7 @@ mod tests {
 
     #[test]
     fn rejects_a_worker_that_writes_no_pdf() {
-        // The worker must read the whole document before exiting: one that
-        // exits first, like `/usr/bin/true`, races the parent's write and
-        // fails the export with a broken pipe instead.
+        // EXTERNAL(posix): Drain stdin before exiting so the parent writer does not hit EPIPE first.
         let scripts = tempfile::tempdir().unwrap();
         let worker = scripts.path().join("worker");
         std::fs::write(&worker, "#!/bin/sh\ncat > /dev/null\n").unwrap();

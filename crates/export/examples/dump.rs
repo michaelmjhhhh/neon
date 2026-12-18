@@ -1,6 +1,3 @@
-//! Write a Markdown file as HTML, Word and PDF, for checking exports by eye:
-//! `cargo run -p export --example dump -- notes.md out/notes [path/to/moonlit]`.
-
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let markdown = std::fs::read_to_string(&args[1])?;

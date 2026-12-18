@@ -1,36 +1,32 @@
-//! The Markdown structure Vim keys move and select by: headings, code
-//! blocks and list items, read from the text line by line.
-
 use std::ops::RangeInclusive;
 
 use gpui_kit::component::input::Rope;
 
 use crate::slash_commands::step_fence;
 
-/// The level of an ATX heading line such as `## Notes`: 2.
+const MAX_ATX_HEADING_INDENT: usize = 3;
+const MAX_ATX_HEADING_LEVEL: usize = 6;
+
 pub(crate) fn heading_level(line: &str) -> Option<usize> {
     let line = line.trim_end_matches(['\n', '\r']);
     let indent = line.len() - line.trim_start_matches(' ').len();
-    if indent > 3 {
+    if indent > MAX_ATX_HEADING_INDENT {
         return None;
     }
     let rest = &line[indent..];
     let level = rest.len() - rest.trim_start_matches('#').len();
     let after = &rest[level..];
-    ((1..=6).contains(&level) && (after.is_empty() || after.starts_with([' ', '\t'])))
+    ((1..=MAX_ATX_HEADING_LEVEL).contains(&level)
+        && (after.is_empty() || after.starts_with([' ', '\t'])))
         .then_some(level)
 }
 
-/// A code block, from its opening fence to its closing one, or to the end
-/// of the text when it is never closed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CodeBlock {
     pub(crate) rows: RangeInclusive<usize>,
     pub(crate) closed: bool,
 }
 
-/// The headings outside code blocks, as rows and levels, and the code
-/// blocks.
 #[derive(Debug, Default)]
 pub(crate) struct Outline {
     pub(crate) headings: Vec<(usize, usize)>,
@@ -70,8 +66,6 @@ impl Outline {
         outline
     }
 
-    /// The code block `row` is in, its fences included. The blocks come
-    /// in order, so this is a binary search: `il` asks for each line above.
     pub(crate) fn code_block_at(&self, row: usize) -> Option<&CodeBlock> {
         let after = self
             .code_blocks
@@ -86,7 +80,6 @@ impl Outline {
     }
 }
 
-/// Call `f` with the index and text of each line, its line break included.
 fn for_each_line(text: &Rope, mut f: impl FnMut(usize, &str)) {
     let mut line = String::new();
     let mut row = 0;

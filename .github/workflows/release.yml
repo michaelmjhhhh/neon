@@ -1,21 +1,3 @@
-# Push a tag such as v0.1.0 to test, package and publish a macOS release.
-# Running it by hand from the Actions tab builds the same packages and keeps
-# them as a workflow artifact, without publishing anything.
-#
-# Compilation and tests run in parallel jobs with no signing secrets attached.
-# The package job runs only after both succeed, combines the prebuilt arm64 and
-# x86_64 binaries into a universal app, signs with Developer ID and notarizes.
-#
-# The signing secrets live in the "release" environment, which only tags and
-# main may use:
-#
-#   MACOS_CERTIFICATE_P12       base64 of the exported Developer ID .p12
-#   MACOS_CERTIFICATE_PASSWORD  password of that .p12
-#   NOTARY_KEY_P8               base64 of the App Store Connect API key .p8
-#   NOTARY_KEY_ID               its key ID
-#   NOTARY_ISSUER_ID            its issuer ID
-#   SPARKLE_ED_PRIVATE_KEY      the EdDSA key that signs updates, as
-#                               `generate_keys -x` exports it
 name: Release
 
 on:
@@ -57,18 +39,21 @@ jobs:
           rustup toolchain install
           rustc --version
 
-      # GPUI compiles its Metal shaders at build time.
+      # EXTERNAL(gpui): GPUI compiles Metal shaders at build time.
       - name: Make sure the Metal compiler is available
         run: xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
 
-      # Tag runs inherit caches warmed on main; skip saving unreachable tag-scoped caches.
+      # EXTERNAL(github-actions): Tag runs inherit caches warmed on main; skip saving unreachable tag-scoped caches.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           shared-key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # Override Cargo.toml's local dev opt-level=3 for dependencies so CI tests
-      # do not spend minutes optimizing crates just to run unit tests.
+      - name: Lint comments
+        run: |
+          script/lint-comments --self-test
+          script/lint-comments
+
       - name: Test
         run: cargo test --workspace --locked --config 'profile.dev.package."*".opt-level=0'
 
@@ -104,12 +89,11 @@ jobs:
           rustup toolchain install
           rustc --version
 
-      # GPUI compiles its Metal shaders at build time.
+      # EXTERNAL(gpui): GPUI compiles Metal shaders at build time.
       - name: Make sure the Metal compiler is available
         run: xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
 
-      # Match script/bundle-mac's path remapping before rust-cache hashes RUSTFLAGS
-      # so this job shares the exact cache key and Cargo fingerprints warmed on main.
+      # EXTERNAL(cargo): rust-cache hashes RUSTFLAGS into the Cargo fingerprint.
       - name: Set build flags
         run: echo "RUSTFLAGS=--remap-path-prefix=$HOME=~ --remap-path-prefix=$GITHUB_WORKSPACE=." >> "$GITHUB_ENV"
 
@@ -192,7 +176,6 @@ jobs:
           NEON_NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER_ID }}
         run: script/bundle-mac --prebuilt
 
-      # Runs before any action's post step, so nothing later sees the key.
       - name: Remove the signing keychain and notary key
         if: always()
         run: |
@@ -203,8 +186,6 @@ jobs:
         working-directory: dist
         run: shasum -a 256 Moonlit-*.dmg Moonlit-*.zip | tee SHA256SUMS
 
-      # Installed copies read this feed from the latest release to find the
-      # update. It names this release's ZIP, so it is published with it.
       - name: Write the update feed
         env:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}

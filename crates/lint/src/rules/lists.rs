@@ -1,5 +1,3 @@
-//! List markers and numbering.
-
 use super::{Options, Sink, marker_style, reject_unknown};
 use crate::Edit;
 use crate::context::Context;
@@ -106,8 +104,6 @@ mod tests {
     #[test]
     fn bullets_that_would_change_the_lists_are_left_alone() {
         let config = crate::Config::only("unordered-list-marker", "");
-        // A change of bullet starts a new list: one bullet would join them.
-        // `- ---` is a horizontal rule, not an item holding one.
         for source in ["- a\n\n* b\n", "- a\n\ntext\n\n* ---\n"] {
             let outcome = crate::fix(source, &config, crate::FixMode::All).unwrap();
             assert_eq!(outcome.text, source);

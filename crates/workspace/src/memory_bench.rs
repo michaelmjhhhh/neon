@@ -1,7 +1,3 @@
-//! Deterministic real-window workloads for `script/memory-bench`.
-//! The external runner samples OS memory at checkpoints and acknowledges each
-//! sample. Nothing in this module is compiled into the normal application.
-
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -78,7 +74,7 @@ impl MemoryBench {
             "images" => {
                 for ix in 0..3 {
                     self.open(&format!("image-{ix}.md"), workspace, cx).await?;
-                    // Decode/upload is asynchronous and independent of Markdown parsing.
+                    // EXTERNAL(gpui): image decode and texture upload run asynchronously outside Markdown parsing.
                     cx.background_executor().timer(Duration::from_secs(2)).await;
                     self.checkpoint(&format!("image_{ix}"), workspace, cx)
                         .await?;
@@ -100,8 +96,6 @@ impl MemoryBench {
             }
             scenario => anyhow::bail!("unknown scenario: {scenario}"),
         }
-        // Only weak handles are held here, so removing the window can reclaim
-        // the workspace and its tasks before the final process-level sample.
         let control = self.control.join("closed.ack");
         cx.update(|window, cx| {
             cx.spawn(async move |cx| {
@@ -194,8 +188,7 @@ impl MemoryBench {
                 .await;
         }
         cx.background_executor().timer(Duration::from_secs(1)).await;
-        // A real draw makes the workload deterministic when the user briefly
-        // covers the benchmark window. Metal submission remains real.
+        // EXTERNAL(macos): occluded windows may stop receiving display-link draws, so force a real draw and Metal submission.
         cx.update(|window, cx| window.draw(cx).clear(cx))?;
         Ok(())
     }

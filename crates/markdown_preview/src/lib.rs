@@ -1,10 +1,3 @@
-//! A virtualized, incrementally updated Markdown preview.
-//!
-//! [`MarkdownPreview`] parses on a background thread and renders top-level
-//! blocks through GPUI's `list`, so only visible blocks are laid out. After an
-//! edit, only the blocks whose content changed are re-measured; every other
-//! block keeps its cached height and the scroll position stays put.
-
 mod blocks;
 mod code_highlight;
 mod image_cache;
@@ -22,9 +15,6 @@ pub use preview::{
 
 const KEY_CONTEXT: &str = "MarkdownPreview";
 
-/// Register the preview's keyboard scrolling. Call once at startup.
-/// Code block language aliases register lazily on first highlight so startup
-/// does not eagerly initialize the global language registry.
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("up", ScrollUp, Some(KEY_CONTEXT)),

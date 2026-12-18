@@ -1,23 +1,18 @@
-//! Enter on a Markdown list item starts the next item.
-
 use std::ops::Range;
 
 use gpui_kit::component::input::{Rope, RopeExt as _};
 
 use crate::slash_commands::in_code_block;
 
-/// The edit Enter makes at `cursor`, if the cursor ends a list item's text.
-///
-/// After `- milk` it inserts a newline and `- `, after `3. eggs` a newline and
-/// `4. `, and after a task a new unchecked task. Enter on an empty item removes
-/// its marker, which ends the list. Returns the range to replace and its text.
+// EXTERNAL(commonmark): Ordered list markers have at most 9 digits.
+const MAX_ORDERED_LIST_DIGITS: usize = 9;
+
 pub(crate) fn on_enter(text: &Rope, cursor: usize) -> Option<(Range<usize>, String)> {
     let row = text.offset_to_point(cursor).row;
     let line_start = text.line_start_offset(row);
     let line_end = text.line_end_offset(row);
     let line = text.slice(line_start..line_end).to_string();
     let item = ListItem::parse(&line)?;
-    // A cursor inside the indent or marker splits the line as usual.
     if cursor - line_start < item.prefix_len || in_code_block(text, row) {
         return None;
     }
@@ -31,7 +26,6 @@ pub(crate) fn on_enter(text: &Rope, cursor: usize) -> Option<(Range<usize>, Stri
     ))
 }
 
-/// Whether the line at `cursor` is a list item outside a code block.
 pub(crate) fn is_list_item(text: &Rope, cursor: usize) -> bool {
     let row = text.offset_to_point(cursor).row;
     let line = text
@@ -40,14 +34,11 @@ pub(crate) fn is_list_item(text: &Rope, cursor: usize) -> bool {
     ListItem::parse(&line).is_some() && !in_code_block(text, row)
 }
 
-/// The byte range of the marker, such as `-` or `12.`, if `line` is a list item.
 pub(crate) fn marker(line: &str) -> Option<Range<usize>> {
     let item = ListItem::parse(line)?;
     Some(item.indent.len()..item.marker_end)
 }
 
-/// The bytes from the line's start to the item's text, past its marker and
-/// checkbox, if `line` is a list item: 6 for `- [ ] milk`.
 pub(crate) fn prefix_len(line: &str) -> Option<usize> {
     Some(ListItem::parse(line)?.prefix_len)
 }
@@ -56,9 +47,7 @@ struct ListItem<'a> {
     indent: &'a str,
     marker: Marker,
     task: bool,
-    /// Bytes from the line start to the end of the marker.
     marker_end: usize,
-    /// Bytes from the line start to the item's text.
     prefix_len: usize,
 }
 
@@ -76,8 +65,7 @@ impl<'a> ListItem<'a> {
             _ => {
                 let digits =
                     rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-                // CommonMark allows at most nine digits.
-                if !(1..=9).contains(&digits) {
+                if !(1..=MAX_ORDERED_LIST_DIGITS).contains(&digits) {
                     return None;
                 }
                 let delimiter = rest[digits..]
@@ -115,7 +103,6 @@ impl<'a> ListItem<'a> {
 mod tests {
     use super::*;
 
-    /// The document after Enter at the end of `text`, if Enter continues a list.
     fn enter_at_end(text: &str) -> Option<String> {
         let rope = Rope::from(text);
         let (range, insert) = on_enter(&rope, text.len())?;

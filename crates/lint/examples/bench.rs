@@ -1,15 +1,7 @@
-//! Times linting and fixing a long generated note:
-//! `cargo run --release -p lint --example bench`.
-//!
-//! `-- <name> <seconds>` repeats one step for that long instead, to sample
-//! it with a profiler.
-
 use std::time::{Duration, Instant};
 
 use lint::{Config, FixMode, fix, lint};
 
-/// About 10,000 lines of mixed prose, lists, code, tables and Chinese text,
-/// with a problem every few lines.
 fn document(sections: usize) -> String {
     let mut text = String::new();
     for ix in 0..sections {

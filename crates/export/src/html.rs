@@ -1,6 +1,3 @@
-//! A standalone HTML page: the document's markup, the preview's typography
-//! as CSS, and local images embedded so the file can be moved or shared.
-
 use std::fmt::Write as _;
 
 use base64::Engine as _;
@@ -15,10 +12,6 @@ use crate::{
 const TEXT_FALLBACKS: &str = "-apple-system, BlinkMacSystemFont, \"Helvetica Neue\", sans-serif";
 const CODE_FALLBACKS: &str = "ui-monospace, Menlo, monospace";
 
-/// Render the document as a self-contained HTML page.
-///
-/// On screen the text sits in a centered reading column; printed, it fills
-/// the page between the margins. PDF export prints this same page.
 pub fn render_html(source: &ExportSource, style: &ExportStyle) -> String {
     let mut body = String::with_capacity(source.markdown.len() * 3 / 2);
     let events = Events {
@@ -41,14 +34,10 @@ pub fn render_html(source: &ExportSource, style: &ExportStyle) -> String {
     page
 }
 
-/// The document's events, adjusted to read like the preview.
 struct Events<'a, 'b> {
     inner: std::vec::IntoIter<MarkdownEvent<'a>>,
     source: &'b ExportSource<'b>,
-    /// pulldown-cmark matches `[^Note]` to `[^note]:` but numbers and links
-    /// them by the label as written, so the two would get different numbers
-    /// and the reference's `#Note` would miss the note's `id="note"`. Every
-    /// spelling is written as the first one.
+    // EXTERNAL(pulldown-cmark): Matches `[^Note]` and `[^note]:` case-insensitively but emits original spellings, breaking HTML ids unless canonicalized.
     footnotes: markdown::FootnoteNumbers,
 }
 
@@ -80,15 +69,11 @@ impl<'a> Iterator for Events<'a, '_> {
             }
         };
         Some(match event {
-            // The preview shows HTML as its source rather than rendering it.
             Event::Start(Tag::HtmlBlock) => Event::Html("<pre class=\"html-source\">".into()),
             Event::End(TagEnd::HtmlBlock) => Event::Html("</pre>\n".into()),
             Event::Html(html) => Event::Text(html),
             Event::InlineHtml(html) => Event::Code(html),
-            // The preview breaks the line at a single newline.
             Event::SoftBreak => Event::HardBreak,
-            // A glyph rather than a form control, so every format, and
-            // print, shows the same mark.
             Event::TaskListMarker(done) => Event::InlineHtml(CowStr::Borrowed(if done {
                 "<span class=\"task done\">\u{2611}</span> "
             } else {
@@ -111,8 +96,6 @@ impl<'a> Iterator for Events<'a, '_> {
     }
 }
 
-/// Front matter as the preview shows it: quiet properties above the text,
-/// each key in a muted column beside its value.
 fn properties_table(properties: &[Property]) -> String {
     let mut table = String::from("<table class=\"properties\">\n<tbody>\n");
     for property in properties {
@@ -127,9 +110,6 @@ fn properties_table(properties: &[Property]) -> String {
     table
 }
 
-/// The headings in place of `[TOC]`, as nested lists of links to their
-/// ids, stepped in as the preview steps them. Nothing when the document has
-/// no headings.
 fn contents(entries: &[TocEntry]) -> String {
     if entries.is_empty() {
         return String::new();
@@ -140,7 +120,7 @@ fn contents(entries: &[TocEntry]) -> String {
     for (ix, (entry, depth)) in entries.iter().zip(depths).enumerate() {
         if ix > 0 {
             if depth > open {
-                // `indent_levels` steps in one level at a time.
+                debug_assert_eq!(depth, open + 1);
                 html.push_str("\n<ul>\n");
             } else {
                 html.push_str("</li>\n");
@@ -194,8 +174,6 @@ impl Events<'_, '_> {
     }
 }
 
-/// The plain text of an image's description, consuming events through the
-/// image's end.
 pub(crate) fn collect_alt<'a>(events: &mut impl Iterator<Item = MarkdownEvent<'a>>) -> String {
     let mut alt = String::new();
     let mut depth = 1usize;
@@ -279,8 +257,6 @@ nav.toc a {{ text-decoration: none; }}
 }}
 "#
     );
-    // Each tone tints its panel, and the highlights inside it, in its own
-    // color, as the preview does.
     for tone in [
         CalloutTone::Note,
         CalloutTone::Tip,
@@ -302,7 +278,6 @@ nav.toc a {{ text-decoration: none; }}
     sheet
 }
 
-/// A CSS `font-family` list: the chosen family, quoted, then the fallbacks.
 fn font_stack(family: Option<&str>, fallbacks: &str) -> String {
     match family {
         Some(family) => {
@@ -313,7 +288,7 @@ fn font_stack(family: Option<&str>, fallbacks: &str) -> String {
                         quoted.push('\\');
                         quoted.push(c);
                     }
-                    // Keeps a family name from closing the style element.
+                    // EXTERNAL(html): Escape `<` inside `<style>` so a font name cannot close the element.
                     '<' => quoted.push_str("\\3C "),
                     c if c.is_control() => {}
                     c => quoted.push(c),
@@ -418,8 +393,6 @@ mod tests {
             "One[^Note], two[^b], again[^NOTE].\n\n[^b]: B.\n[^note]: N.\n",
             &ExportStyle::default(),
         );
-        // Every spelling is written as the first, so all three references
-        // link to the note's id and share its number.
         assert_eq!(html.matches("href=\"#Note\">1</a>").count(), 2);
         assert!(html.contains("href=\"#b\">2</a>"));
         assert!(html.contains("id=\"Note\"><sup class=\"footnote-definition-label\">1</sup>"));

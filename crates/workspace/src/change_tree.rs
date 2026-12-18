@@ -1,46 +1,38 @@
-//! Changed files grouped into the folders they are in, for the Changes
-//! view: one row per folder or file, in the order the list shows them.
-//!
-//! A folder holding only one folder joins it in a single row, `notes/2026`,
-//! so a deep path does not cost a row per level.
-
 use std::collections::{BTreeMap, HashSet};
 
 use crate::git::{Change, Staged};
 
-/// One row of the grouped list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ChangeRow {
     Folder {
-        /// The folder's path from the repository root, without a trailing
-        /// slash; the key for collapsing it.
         path: String,
-        /// What the row shows: the folder's name, or several joined ones.
         label: String,
         depth: usize,
-        /// Changes inside it, at any depth.
         count: usize,
-        /// How many changes inside are staged, at least in part.
         staged: usize,
         expanded: bool,
     },
     File {
-        /// Index into the changes the rows were built from.
         index: usize,
         depth: usize,
     },
 }
 
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct FileEntry {
+    lowercase_name: String,
+    change_index: usize,
+}
+
 #[derive(Default)]
 struct Folder {
     folders: BTreeMap<String, Folder>,
-    /// Indexes of the changes directly inside, with their names.
-    files: Vec<(String, usize)>,
+    files: Vec<FileEntry>,
 }
 
 impl Folder {
     fn changes(&self) -> Vec<usize> {
-        let mut changes: Vec<usize> = self.files.iter().map(|(_, ix)| *ix).collect();
+        let mut changes: Vec<usize> = self.files.iter().map(|entry| entry.change_index).collect();
         for folder in self.folders.values() {
             changes.extend(folder.changes());
         }
@@ -48,8 +40,6 @@ impl Folder {
     }
 }
 
-/// The rows for `changes`, folders first and by name, as in the Files
-/// view. A folder in `collapsed` shows without its contents.
 pub(crate) fn change_rows(changes: &[Change], collapsed: &HashSet<String>) -> Vec<ChangeRow> {
     let mut root = Folder::default();
     for (ix, change) in changes.iter().enumerate() {
@@ -58,7 +48,10 @@ pub(crate) fn change_rows(changes: &[Change], collapsed: &HashSet<String>) -> Ve
         let folder = parts.into_iter().fold(&mut root, |folder, part| {
             folder.folders.entry(part.to_string()).or_default()
         });
-        folder.files.push((name.to_lowercase(), ix));
+        folder.files.push(FileEntry {
+            lowercase_name: name.to_lowercase(),
+            change_index: ix,
+        });
     }
     let mut rows = Vec::new();
     push_rows(&root, "", 0, changes, collapsed, &mut rows);
@@ -73,8 +66,6 @@ fn push_rows(
     collapsed: &HashSet<String>,
     rows: &mut Vec<ChangeRow>,
 ) {
-    // By name regardless of case, as files are, so `alpha` comes before
-    // `Zeta`.
     let mut folders: Vec<_> = folder.folders.iter().collect();
     folders.sort_by_cached_key(|(name, _)| name.to_lowercase());
     for (name, child) in folders {
@@ -112,14 +103,12 @@ fn push_rows(
     }
     let mut files = folder.files.clone();
     files.sort();
-    rows.extend(
-        files
-            .into_iter()
-            .map(|(_, index)| ChangeRow::File { index, depth }),
-    );
+    rows.extend(files.into_iter().map(|entry| ChangeRow::File {
+        index: entry.change_index,
+        depth,
+    }));
 }
 
-/// The paths of every change inside the folder at `path`.
 pub(crate) fn paths_inside(changes: &[Change], path: &str) -> Vec<String> {
     let prefix = format!("{path}/");
     changes
@@ -135,7 +124,6 @@ mod tests {
     use crate::git::Status;
 
     fn changes(paths: &[&str]) -> Vec<Change> {
-        // Built through the status parser, the only way changes are made.
         let output: String = paths.iter().map(|path| format!("? {path}\0")).collect();
         Status::parse_for_tests(&output).changes().to_vec()
     }

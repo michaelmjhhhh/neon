@@ -1,23 +1,3 @@
-//! Keystroke-to-screen latency benchmark, run inside the real app.
-//!
-//! `NEON_LATENCY_BENCH=1 moonlit` opens a large generated document, types into
-//! the editor on a timer, and reports how long each keystroke took to reach
-//! a presented frame. Keystrokes go through the same dispatch path as
-//! AppKit's `insertText:` (key-down dispatch, then the focused input
-//! handler), and frames are drawn by the real display link and submitted to
-//! Metal, so the numbers include vsync waits and missed frames.
-//!
-//! Each keystroke is matched to the first frame whose draw started after the
-//! keystroke was dispatched; latency runs from the start of dispatch to the
-//! end of that frame's submission. The OS input path before dispatch and the
-//! display scanout after submission are outside the app and not included.
-//!
-//! Environment:
-//! - `NEON_LATENCY_BENCH=1` runs the benchmark, prints a report and quits.
-//! - `NEON_LATENCY_KEYS=N` sets the number of measured keystrokes (default 400).
-//! - `NEON_LATENCY_OUT=path` also writes the report as JSON.
-//! - `NEON_LATENCY_LABEL=name` names the run in the report.
-
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -29,17 +9,15 @@ use crate::Workspace;
 
 const WARMUP_KEYSTROKES: usize = 40;
 const DEFAULT_KEYSTROKES: usize = 400;
-/// Typing cadence: 45-55 ms between keys, about 20 characters per second.
-/// The jitter spreads keystrokes across the display's refresh phase.
 const BASE_INTERVAL: Duration = Duration::from_millis(45);
 const JITTER_MS: u64 = 10;
 const TYPED_TEXT: &str = "the quick brown fox jumps over the lazy dog. ";
 const FIXTURE_SECTIONS: usize = 300;
-/// Give up on keystrokes not typed by then, e.g. while the window stayed in
-/// the background, and report what was measured.
 const TIME_LIMIT: Duration = Duration::from_secs(90);
+const SETTLE_DELAY: Duration = Duration::from_secs(1);
+const RESUME_RECOVERY_DELAY: Duration = Duration::from_millis(500);
+const FINAL_FRAME_DRAIN_DELAY: Duration = Duration::from_millis(250);
 
-/// Benchmark settings read from the environment.
 #[derive(Clone, Debug)]
 pub struct LatencyBench {
     keystrokes: usize,
@@ -48,7 +26,6 @@ pub struct LatencyBench {
 }
 
 impl LatencyBench {
-    /// `Some` when `NEON_LATENCY_BENCH` is set.
     pub fn from_env() -> Option<Self> {
         std::env::var_os("NEON_LATENCY_BENCH")?;
         Some(Self {
@@ -61,15 +38,12 @@ impl LatencyBench {
         })
     }
 
-    /// Write the fixture document and return its path.
     pub fn fixture_path(&self) -> std::io::Result<PathBuf> {
         let path = std::env::temp_dir().join("moonlit-latency-fixture.md");
-        std::fs::write(&path, fixture().0)?;
+        std::fs::write(&path, fixture().text)?;
         Ok(path)
     }
 
-    /// Type into `workspace` once its document has loaded, then print the
-    /// report and quit.
     pub fn start(self, workspace: Entity<Workspace>, window: &mut Window, cx: &mut App) {
         let window_id = window.window_handle().window_id();
 
@@ -89,7 +63,7 @@ impl LatencyBench {
                         .await;
                 }
 
-                let cursor_line = fixture().1;
+                let cursor_line = fixture().cursor_line;
                 cx.update(|window, cx| {
                     workspace.update(cx, |workspace, cx| {
                         workspace.editor().update(cx, |editor, cx| {
@@ -104,8 +78,7 @@ impl LatencyBench {
                 .ok();
                 cx.update(|window, _| window.activate_window()).ok();
 
-                // Let the window settle: first layout, focus, font loading.
-                cx.background_executor().timer(Duration::from_secs(1)).await;
+                cx.background_executor().timer(SETTLE_DELAY).await;
 
                 let mut rng = 0x2545_f491_4f6c_dd1d_u64;
                 let mut typed = TYPED_TEXT.chars().cycle();
@@ -126,16 +99,12 @@ impl LatencyBench {
                     let jitter = Duration::from_millis(rng % (JITTER_MS + 1));
                     cx.background_executor().timer(BASE_INTERVAL + jitter).await;
 
-                    // GPUI limits an inactive window to 30 frames per second.
-                    // Pause rather than take focus back from the user.
+                    // EXTERNAL(gpui): inactive windows are throttled to 30 FPS, so pause measurement until active again.
                     let active = cx.update(|window, _| window.is_window_active());
                     match active {
                         Ok(true) if !was_active => {
                             was_active = true;
-                            // Let frame pacing recover before measuring again.
-                            cx.background_executor()
-                                .timer(Duration::from_millis(500))
-                                .await;
+                            cx.background_executor().timer(RESUME_RECOVERY_DELAY).await;
                             continue;
                         }
                         Ok(true) => {}
@@ -169,10 +138,7 @@ impl LatencyBench {
                     }
                     typed_count += 1;
                 }
-                // Leave time for the last keystroke's frame.
-                cx.background_executor()
-                    .timer(Duration::from_millis(250))
-                    .await;
+                cx.background_executor().timer(FINAL_FRAME_DRAIN_DELAY).await;
                 let events = collector
                     .map(|mut c| c.collect_unseen())
                     .unwrap_or_default();
@@ -208,11 +174,9 @@ fn key_name(c: char) -> &'static str {
 struct KeystrokeSample {
     start: Instant,
     dispatched: Instant,
-    /// Inactive windows are frame-rate limited, which skews the result.
     window_active: bool,
 }
 
-/// Distribution summary in milliseconds.
 #[derive(Default)]
 struct Stats {
     mean: f64,
@@ -246,37 +210,28 @@ impl Stats {
     }
 }
 
+struct DrawPhaseMeans {
+    request_layout: f64,
+    prepaint: f64,
+    paint: f64,
+}
+
 struct Report {
     label: String,
     keystrokes: usize,
     matched: usize,
     inactive: usize,
     refresh_hz: Option<f64>,
-    /// Dispatch start to frame submitted.
     latency: Stats,
-    /// Dispatch start to the first refresh after the frame was submitted:
-    /// when the frame can first reach the screen. Display scanout and
-    /// compositor delays after that are the same for every frame.
     on_screen: Stats,
-    /// Main-thread time spent on the keystroke: dispatch, then the frame's
-    /// draw and submission. Independent of the vsync phase.
     work: Stats,
-    /// Key dispatch alone, including any draw it forced first.
     dispatch: Stats,
-    /// Every frame drawn while typing.
     draw: Stats,
-    /// Submitting each frame to the GPU, including waits for a drawable.
     present: Stats,
     draws_per_keystroke: f64,
-    /// Share of keystrokes whose dispatch first had to draw a pending frame,
-    /// because the window was already invalidated when the key arrived.
     forced_draw_percent: f64,
-    /// Mean time per draw in each phase: render and request layout,
-    /// layout and prepaint, paint.
-    phases: [f64; 3],
-    /// Per-keystroke latency in typing order, for plotting.
+    phases: DrawPhaseMeans,
     latency_samples: Vec<f64>,
-    /// Share of keystrokes shown later than the first refresh after dispatch.
     missed_refresh_percent: f64,
 }
 
@@ -350,11 +305,11 @@ impl Report {
         let phase_mean = |phase: fn(&gpui_kit::FrameTiming) -> Duration| {
             draws.iter().map(|draw| ms(phase(draw))).sum::<f64>() / draws.len().max(1) as f64
         };
-        let phases = [
-            phase_mean(|draw| draw.phases.request_layout),
-            phase_mean(|draw| draw.phases.prepaint),
-            phase_mean(|draw| draw.phases.paint),
-        ];
+        let phases = DrawPhaseMeans {
+            request_layout: phase_mean(|draw| draw.phases.request_layout),
+            prepaint: phase_mean(|draw| draw.phases.prepaint),
+            paint: phase_mean(|draw| draw.phases.paint),
+        };
         let latency_samples = latency.clone();
         Self {
             label: label.to_string(),
@@ -433,7 +388,10 @@ impl Report {
         writeln!(
             text,
             "  keystrokes that forced a draw first {:.1}%, draw phases render {:.2} / layout {:.2} / paint {:.2}",
-            self.forced_draw_percent, self.phases[0], self.phases[1], self.phases[2]
+            self.forced_draw_percent,
+            self.phases.request_layout,
+            self.phases.prepaint,
+            self.phases.paint
         )
         .ok();
         text
@@ -457,9 +415,9 @@ impl Report {
             self.draws_per_keystroke,
             self.missed_refresh_percent,
             self.forced_draw_percent,
-            self.phases[0],
-            self.phases[1],
-            self.phases[2],
+            self.phases.request_layout,
+            self.phases.prepaint,
+            self.phases.paint,
             self.latency_samples
                 .iter()
                 .map(|ms| format!("{ms:.3}"))
@@ -469,13 +427,10 @@ impl Report {
     }
 }
 
-/// Display-link frame signals, which arrive at the display's refresh.
-///
-/// Frames drawn outside the display link also carry a signal time, at an
-/// arbitrary phase. The refresh signals share one phase modulo the refresh
-/// interval, so keep the signals in the most common phase.
+// EXTERNAL(gpui): non-display-link draws also emit signal_at timestamps at arbitrary phases, so keep only timestamps matching the modal refresh phase.
 fn vsync_ticks(draws: &[gpui_kit::FrameTiming], refresh: Duration) -> Vec<Instant> {
-    const BIN: f64 = 0.000_25;
+    const PHASE_BIN_SECS: f64 = 0.000_25;
+    const PHASE_TOLERANCE_SECS: f64 = 0.000_75;
     let signals: Vec<Instant> = draws.iter().filter_map(|draw| draw.signal_at).collect();
     let Some(&origin) = signals.first() else {
         return Vec::new();
@@ -489,27 +444,26 @@ fn vsync_ticks(draws: &[gpui_kit::FrameTiming], refresh: Duration) -> Vec<Instan
         };
         since.rem_euclid(period)
     };
-    let bins = (period / BIN).ceil() as usize;
+    let bins = (period / PHASE_BIN_SECS).ceil() as usize;
     let mut counts = vec![0usize; bins];
     for &at in &signals {
-        counts[(phase(at) / BIN) as usize % bins] += 1;
+        counts[(phase(at) / PHASE_BIN_SECS) as usize % bins] += 1;
     }
     let Some(mode) = (0..bins).max_by_key(|&bin| counts[bin]) else {
         return Vec::new();
     };
-    let center = (mode as f64 + 0.5) * BIN;
+    let center = (mode as f64 + 0.5) * PHASE_BIN_SECS;
     let mut ticks: Vec<Instant> = signals
         .into_iter()
         .filter(|&at| {
             let distance = (phase(at) - center).abs();
-            distance.min(period - distance) <= 0.000_75
+            distance.min(period - distance) <= PHASE_TOLERANCE_SECS
         })
         .collect();
     ticks.sort();
     ticks
 }
 
-/// The first refresh at or after `at`, from the nearest earlier tick.
 fn next_refresh(ticks: &[Instant], refresh: Duration, at: Instant) -> Option<Instant> {
     let ix = ticks.partition_point(|&tick| tick <= at);
     let tick = *ticks.get(ix.checked_sub(1)?)?;
@@ -517,9 +471,12 @@ fn next_refresh(ticks: &[Instant], refresh: Duration, at: Instant) -> Option<Ins
     Some(tick + refresh.mul_f64(periods))
 }
 
-/// A large, varied Markdown document, and the 0-based line to type at: the
-/// end of a paragraph near the middle.
-fn fixture() -> (String, usize) {
+struct Fixture {
+    text: String,
+    cursor_line: usize,
+}
+
+fn fixture() -> Fixture {
     let mut text = String::from("# Latency fixture\n\n");
     let mut cursor_line = 0;
     for section in 0..FIXTURE_SECTIONS {
@@ -552,7 +509,7 @@ fn fixture() -> (String, usize) {
         )
         .ok();
     }
-    (text, cursor_line)
+    Fixture { text, cursor_line }
 }
 
 #[cfg(test)]
@@ -561,8 +518,8 @@ mod tests {
 
     #[test]
     fn fixture_cursor_is_at_a_paragraph_end() {
-        let (text, line) = fixture();
-        let target = text.lines().nth(line).unwrap();
+        let fixture = fixture();
+        let target = fixture.text.lines().nth(fixture.cursor_line).unwrap();
         assert!(target.ends_with("editor has real tokens to highlight."));
     }
 

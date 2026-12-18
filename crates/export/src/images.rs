@@ -1,27 +1,18 @@
-//! Local images referenced by a document, read so an export can carry them.
-
 use std::path::{Path, PathBuf};
 
-/// Larger files are left out rather than inflating the export.
 const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 
-/// An image file's bytes and what they hold.
 pub(crate) struct LocalImage {
     pub bytes: Vec<u8>,
     pub mime: &'static str,
-    /// Width and height in pixels.
-    pub size: (u32, u32),
+    pub width_px: u32,
+    pub height_px: u32,
 }
 
-/// Whether `url` names a web resource the export can't embed.
 pub(crate) fn is_remote(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")
 }
 
-/// Read the image a Markdown `url` points at the way the preview resolves
-/// it: absolute paths as they are, relative ones against the document's
-/// folder. `None` for web images, other schemes, and files that are missing,
-/// too large or not an image this export understands.
 pub(crate) fn load(url: &str, base_dir: Option<&Path>) -> Option<LocalImage> {
     let path = resolve_path(url, base_dir)?;
     if std::fs::metadata(&path).ok()?.len() > MAX_IMAGE_BYTES {
@@ -36,15 +27,20 @@ pub(crate) fn load(url: &str, base_dir: Option<&Path>) -> Option<LocalImage> {
         image::ImageFormat::WebP => "image/webp",
         _ => return None,
     };
-    let size = image::ImageReader::with_format(std::io::Cursor::new(&bytes), format)
-        .into_dimensions()
-        .ok()
-        .filter(|(width, height)| *width > 0 && *height > 0)?;
-    Some(LocalImage { bytes, mime, size })
+    let (width_px, height_px) =
+        image::ImageReader::with_format(std::io::Cursor::new(&bytes), format)
+            .into_dimensions()
+            .ok()
+            .filter(|(width, height)| *width > 0 && *height > 0)?;
+    Some(LocalImage {
+        bytes,
+        mime,
+        width_px,
+        height_px,
+    })
 }
 
 impl LocalImage {
-    /// The image as PNG, which is all Word documents built here can hold.
     pub(crate) fn to_png(&self) -> Option<Vec<u8>> {
         if self.mime == "image/png" {
             return Some(self.bytes.clone());
@@ -55,9 +51,8 @@ impl LocalImage {
         Some(png.into_inner())
     }
 
-    /// Width and height scaled down, never up, to fit `max_width`.
     pub(crate) fn fitted(&self, max_width: f32) -> (f32, f32) {
-        let (width, height) = (self.size.0 as f32, self.size.1 as f32);
+        let (width, height) = (self.width_px as f32, self.height_px as f32);
         if width <= max_width {
             (width, height)
         } else {
@@ -93,8 +88,6 @@ fn has_scheme(url: &str) -> bool {
     })
 }
 
-/// `my%20photo.png` as `my photo.png`; `None` when nothing is encoded or the
-/// result isn't UTF-8.
 fn percent_decode(path: &str) -> Option<String> {
     if !path.contains('%') {
         return None;
@@ -122,7 +115,6 @@ fn percent_decode(path: &str) -> Option<String> {
 pub(crate) mod tests {
     use super::*;
 
-    /// A 2×1 PNG.
     pub(crate) fn png() -> Vec<u8> {
         let image = image::RgbImage::from_pixel(2, 1, image::Rgb([200, 30, 30]));
         let mut png = std::io::Cursor::new(Vec::new());
@@ -136,7 +128,7 @@ pub(crate) mod tests {
         std::fs::write(dir.path().join("my photo.png"), png()).unwrap();
         let relative = load("my%20photo.png", Some(dir.path())).unwrap();
         assert_eq!(relative.mime, "image/png");
-        assert_eq!(relative.size, (2, 1));
+        assert_eq!((relative.width_px, relative.height_px), (2, 1));
         let absolute = dir.path().join("my photo.png");
         assert!(load(absolute.to_str().unwrap(), None).is_some());
         assert!(load("my photo.png", None).is_none());
@@ -157,7 +149,8 @@ pub(crate) mod tests {
         let image = LocalImage {
             bytes: Vec::new(),
             mime: "image/png",
-            size: (1000, 500),
+            width_px: 1000,
+            height_px: 500,
         };
         assert_eq!(image.fitted(400.), (400., 200.));
         assert_eq!(image.fitted(2000.), (1000., 500.));

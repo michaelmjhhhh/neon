@@ -1,7 +1,3 @@
-//! Normal mode's commands, after Zed's `vim::normal`: what an operator does
-//! to the text a motion picked, pasting, and where the insert commands put
-//! the caret. Each returns the change to make; the editor pane makes it.
-
 use std::ops::Range;
 
 use gpui_kit::component::input::{Rope, RopeExt as _};
@@ -13,9 +9,6 @@ use super::motion::{
 };
 use crate::list_continuation;
 
-/// What a command does: replace `edit.0` with `edit.1`, put the caret at
-/// `cursor` in the changed text, put `yank` on the clipboard (whole lines
-/// end in a newline), and switch to Insert mode with `insert`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Outcome {
     pub(crate) edit: Option<(Range<usize>, String)>,
@@ -31,14 +24,12 @@ fn apply(text: &Rope, range: Range<usize>, insert: &str) -> Rope {
     text
 }
 
-/// Whole lines `rows`, each ending in a newline, as `yy` copies them.
 fn lines_text(text: &Rope, first: usize, last: usize) -> String {
     let mut lines = text.slice_lines(first..last + 1).to_string();
     lines.push('\n');
     lines
 }
 
-/// `operator` applied to `target`, the caret at `caret` before it.
 pub(crate) fn operate(text: &Rope, caret: usize, target: Target, operator: Operator) -> Outcome {
     match operator {
         Operator::Indent | Operator::Outdent => {
@@ -66,8 +57,6 @@ pub(crate) fn operate(text: &Rope, caret: usize, target: Target, operator: Opera
                 | Operator::OppositeCase
                 | Operator::Join
                 | Operator::JoinNoSpace => Outcome {
-                    // `yk` goes up to the first line, keeping the column;
-                    // `yj` stays.
                     cursor: if row(text, caret) == first {
                         caret
                     } else {
@@ -77,17 +66,16 @@ pub(crate) fn operate(text: &Rope, caret: usize, target: Target, operator: Opera
                     ..Outcome::default()
                 },
                 Operator::Delete => {
-                    let (range, caret_row) = delete_lines_range(text, first, last);
-                    let changed = apply(text, range.clone(), "");
+                    let deletion = delete_lines_range(text, first, last);
+                    let changed = apply(text, deletion.range.clone(), "");
                     Outcome {
-                        edit: Some((range, String::new())),
-                        cursor: first_non_blank(&changed, caret_row),
+                        edit: Some((deletion.range, String::new())),
+                        cursor: first_non_blank(&changed, deletion.caret_row),
                         yank,
                         insert: false,
                     }
                 }
                 Operator::Change => {
-                    // The lines' text goes; their indent stays, to type after.
                     let indent = indent(text, first);
                     let start = text.line_start_offset(first);
                     Outcome {
@@ -138,12 +126,8 @@ pub(crate) fn operate(text: &Rope, caret: usize, target: Target, operator: Opera
     }
 }
 
-/// The indent `>` adds, as Tab adds on a list item.
-const SHIFT: &str = "  ";
+const INDENT_STEP: &str = "  ";
 
-/// `>` and `<`: indent the target's lines by `levels`, as `3>` in Visual
-/// mode does, or take as many away, leaving blank lines alone, with the
-/// caret on the first one's text.
 pub(crate) fn shift_lines(text: &Rope, target: &Target, outdent: bool, levels: usize) -> Outcome {
     let (first, last) = target.rows(text);
     let start = text.line_start_offset(first);
@@ -163,7 +147,6 @@ pub(crate) fn shift_lines(text: &Rope, target: &Target, outdent: bool, levels: u
     }
 }
 
-/// `line` indented one level more, or one less.
 fn shift_line(line: &str, outdent: bool) -> String {
     if outdent {
         let strip = if line.starts_with('\t') {
@@ -171,16 +154,14 @@ fn shift_line(line: &str, outdent: bool) -> String {
         } else {
             line.len() - line.trim_start_matches(' ').len()
         };
-        line[strip.min(SHIFT.len())..].to_string()
+        line[strip.min(INDENT_STEP.len())..].to_string()
     } else if line.trim().is_empty() {
         line.to_string()
     } else {
-        format!("{SHIFT}{line}")
+        format!("{INDENT_STEP}{line}")
     }
 }
 
-/// Insert mode's Ctrl-T and Ctrl-D: indent the caret's line one level more
-/// or less, the caret staying with the text it was in.
 pub(crate) fn shift_line_keeping_caret(text: &Rope, caret: usize, outdent: bool) -> Outcome {
     let row = row(text, caret);
     let start = text.line_start_offset(row);
@@ -214,8 +195,6 @@ fn case_converted(text: &str, operator: Operator) -> String {
     }
 }
 
-/// `gu`, `gU` and `g~`, with the caret at the start of the text changed,
-/// or where it was for whole lines.
 fn convert_case(text: &Rope, caret: usize, target: Target, operator: Operator) -> Outcome {
     let (range, cursor) = match target {
         Target::Chars(range) => (range.clone(), range.start),
@@ -234,8 +213,6 @@ fn convert_case(text: &Rope, caret: usize, target: Target, operator: Operator) -
     }
 }
 
-/// `~`: switch the case of `times` characters from the caret and move past
-/// them, staying on the line.
 pub(crate) fn toggle_case_forward(text: &Rope, caret: usize, times: usize) -> Option<Outcome> {
     let caret = clamp(text, caret);
     let line_end = text.line_end_offset(row(text, caret));
@@ -258,9 +235,6 @@ pub(crate) fn toggle_case_forward(text: &Rope, caret: usize, times: usize) -> Op
     })
 }
 
-/// `r`: put `ch` in place of `times` characters from the caret, with the
-/// caret on the last. Nothing when the line has fewer left. As in Vim and
-/// Zed, `r` then Enter puts one line break in place of them all.
 pub(crate) fn replace_chars(text: &Rope, caret: usize, ch: char, times: usize) -> Option<Outcome> {
     let caret = clamp(text, caret);
     let line_end = text.line_end_offset(row(text, caret));
@@ -287,8 +261,6 @@ pub(crate) fn replace_chars(text: &Rope, caret: usize, ch: char, times: usize) -
     })
 }
 
-/// `r` in Visual mode: `ch` in place of every character of the selection
-/// but its line breaks.
 pub(crate) fn replace_selection(text: &Rope, target: Target, ch: char) -> Outcome {
     let range = target.offsets(text);
     let changed: String = text
@@ -303,10 +275,6 @@ pub(crate) fn replace_selection(text: &Rope, target: Target, ch: char) -> Outcom
     }
 }
 
-/// `J` and `gJ`: join lines `first..=last` into one, or with the next line
-/// when that is just one. `J` drops the joined lines' indent and puts a
-/// space between, and in Markdown, the next list item's marker and a
-/// quote's `>`, so `- a` and `- b` join into `- a b`.
 fn join_lines(text: &Rope, caret: usize, first: usize, last: usize, spaces: bool) -> Outcome {
     let last = last.max(first + 1);
     if last > last_row(text) {
@@ -354,9 +322,6 @@ fn join_lines(text: &Rope, caret: usize, first: usize, last: usize, spaces: bool
     }
 }
 
-/// `p` and `P` in Visual mode: `content` in place of the selection, which
-/// `p` puts on the clipboard. Lines replace lines; lines pasted over
-/// characters go on lines of their own.
 pub(crate) fn paste_over(text: &Rope, target: Target, content: &str, keep: bool) -> Outcome {
     let content = content.replace("\r\n", "\n");
     let linewise = content.ends_with('\n');
@@ -376,7 +341,6 @@ pub(crate) fn paste_over(text: &Rope, target: Target, content: &str, keep: bool)
             (range.clone(), insert, text.slice(range.clone()).to_string())
         }
     };
-    // On the last character pasted, or the first of pasted lines.
     let cursor = if linewise {
         range.start + usize::from(matches!(target, Target::Chars(_)))
     } else {
@@ -391,25 +355,30 @@ pub(crate) fn paste_over(text: &Rope, target: Target, content: &str, keep: bool)
     }
 }
 
-/// The text deleting lines `first..=last` removes, and the line the caret
-/// goes to after.
-fn delete_lines_range(text: &Rope, first: usize, last: usize) -> (Range<usize>, usize) {
+struct LineDeletion {
+    range: Range<usize>,
+    caret_row: usize,
+}
+
+fn delete_lines_range(text: &Rope, first: usize, last: usize) -> LineDeletion {
     if last < last_row(text) {
-        (
-            text.line_start_offset(first)..text.line_start_offset(last + 1),
-            first,
-        )
+        LineDeletion {
+            range: text.line_start_offset(first)..text.line_start_offset(last + 1),
+            caret_row: first,
+        }
     } else if first > 0 {
-        // The last lines, with the newline that ended the line above.
-        (text.line_end_offset(first - 1)..text.len(), first - 1)
+        LineDeletion {
+            range: text.line_end_offset(first - 1)..text.len(),
+            caret_row: first - 1,
+        }
     } else {
-        (0..text.len(), 0)
+        LineDeletion {
+            range: 0..text.len(),
+            caret_row: 0,
+        }
     }
 }
 
-/// `p` and `P`: paste `times` copies after or before the caret's
-/// character. As in Zed, text that ends in a newline is whole lines, which
-/// go below or above the caret's line.
 pub(crate) fn paste(
     text: &Rope,
     caret: usize,
@@ -446,7 +415,6 @@ pub(crate) fn paste(
         } else {
             insert_after(text, caret)
         };
-        // On the last character pasted, or the first of several lines.
         let cursor = if content.contains('\n') {
             at
         } else {
@@ -461,12 +429,10 @@ pub(crate) fn paste(
     })
 }
 
-/// `i`: before the caret's character.
 pub(crate) fn insert_before(text: &Rope, caret: usize) -> usize {
     clamp(text, caret)
 }
 
-/// `a`: after the caret's character.
 pub(crate) fn insert_after(text: &Rope, caret: usize) -> usize {
     let caret = clamp(text, caret);
     if caret >= text.line_end_offset(row(text, caret)) {
@@ -476,22 +442,17 @@ pub(crate) fn insert_after(text: &Rope, caret: usize) -> usize {
     }
 }
 
-/// `I`: before the line's first non-blank character.
 pub(crate) fn insert_first_non_whitespace(text: &Rope, caret: usize) -> usize {
     let row = row(text, caret);
     text.line_start_offset(row) + indent(text, row).len()
 }
 
-/// `A`: at the end of the line.
 pub(crate) fn insert_end_of_line(text: &Rope, caret: usize) -> usize {
     text.line_end_offset(row(text, caret))
 }
 
-/// `o` and `O`: a new line below or above the caret's, indented as it is,
-/// with the caret on it.
 pub(crate) fn insert_line(text: &Rope, caret: usize, above: bool) -> Outcome {
     let row = row(text, caret);
-    // Below a list item, the next item starts, as Enter at its end does.
     let line_end = text.line_end_offset(row);
     if !above
         && let Some((range, insert)) = list_continuation::on_enter(text, line_end)
@@ -520,8 +481,6 @@ pub(crate) fn insert_line(text: &Rope, caret: usize, above: bool) -> Outcome {
     }
 }
 
-/// Esc in Insert mode: back onto the character before the caret, as Vim
-/// does, unless the caret starts the line.
 pub(crate) fn normal_before(text: &Rope, caret: usize) -> usize {
     if caret > text.line_start_offset(row(text, caret)) {
         prev_char(text, caret)
@@ -536,8 +495,6 @@ mod tests {
     use crate::vim::motion::Motion;
     use crate::vim::test::{at, mark};
 
-    /// The text and caret after `operator` then `motion`, and what it put
-    /// on the clipboard.
     fn op(
         marked: &str,
         operator: Operator,
@@ -591,7 +548,6 @@ mod tests {
         assert_eq!(dd("a|a\nb\nc", Some(2)), ("|c".into(), "aa\nb\n".into()));
         assert_eq!(dd("a\nb|b", Some(9)), ("|a".into(), "bb\n".into()));
         assert_eq!(dd("o|nly", None), ("|".into(), "only\n".into()));
-        // The empty line after a final newline is a line, as in Zed.
         assert_eq!(dd("a\n\nl|ast\n", None), ("a\n\n|".into(), "last\n".into()));
         assert_eq!(dd("o|nly\n", None), ("|".into(), "only\n".into()));
     }
@@ -605,7 +561,6 @@ mod tests {
         assert_eq!(d("ab|c", Motion::StartOfLine), "|c");
         assert_eq!(d("a\nb|b\nc\nd", Motion::Down), "a\n|d");
         assert_eq!(d("a\nb|b\nc", Motion::EndOfDocument), "|a");
-        // The last word: to the end of the text, or of its line.
         assert_eq!(d("foo |bar", W), "foo| ");
         assert_eq!(d("foo |bar\nbaz", W), "foo| \nbaz");
         assert_eq!(d("foo |bar\n", W), "foo| \n");
@@ -619,12 +574,10 @@ mod tests {
             c("a|bc", Motion::EndOfLine),
             ("a|".into(), yanked("bc"), true)
         );
-        // `cc` keeps the indent.
         assert_eq!(
             c("x\n  a|b\ny", Motion::CurrentLine),
             ("x\n  |\ny".into(), yanked("  ab\n"), true)
         );
-        // `cl` on an empty line just types.
         assert_eq!(c("x\n|\ny", Motion::Right), ("x\n|\ny".into(), None, true));
     }
 
@@ -689,10 +642,8 @@ mod tests {
             let (text, caret) = at(marked);
             show(&text, &paste(&text, caret, content, before, 1).unwrap())
         };
-        // Several lines of characters: the caret goes to the first one.
         assert_eq!(p("a|bc", "X\nY", false), "ab|X\nYc");
         assert_eq!(p("a|bc", "X\nY", true), "a|X\nYbc");
-        // Text from another app that ends in a newline pastes as lines.
         assert_eq!(p("a|a\nb", "new\r\n", false), "aa\n|new\nb");
     }
 
@@ -705,7 +656,6 @@ mod tests {
         assert_eq!(o("- a|b\nc", false), "- ab\n- |\nc");
         assert_eq!(o("1. a|b", false), "1. ab\n2. |");
         assert_eq!(o("- [x] d|one", false), "- [x] done\n- [ ] |");
-        // An empty item, or above one, opens a plain line.
         assert_eq!(o("-| ", false), "- \n|");
         assert_eq!(o("- a|b", true), "|\n- ab");
     }
@@ -757,9 +707,7 @@ mod tests {
             shift("\ta|b", Operator::Outdent, Motion::CurrentLine),
             "|ab"
         );
-        // A motion within a line indents the line.
         assert_eq!(shift("a|b c", Operator::Indent, W), "  |ab c");
-        // `2>` in Visual mode: two levels.
         let (text, _) = at("|a\n\nb");
         let twice = shift_lines(&text, &Target::Lines(0..=2), false, 2);
         assert_eq!(show(&text, &twice), "    |a\n\n    b");
@@ -842,7 +790,6 @@ mod tests {
         assert_eq!(j("f(|a\n)", None, true), "f(a|)");
         assert_eq!(j("a|b\n  cd", None, false), "ab|  cd");
         assert_eq!(j("o|nly", None, true), "o|nly");
-        // Markdown: the next item's marker and a quote's `>` go.
         assert_eq!(j("- a|\n- b", None, true), "- a| b");
         assert_eq!(j("- [ ] a|\n- [ ] b", None, true), "- [ ] a| b");
         assert_eq!(j("> a|\n> b", None, true), "> a| b");

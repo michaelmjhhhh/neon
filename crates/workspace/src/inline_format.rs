@@ -1,18 +1,3 @@
-//! Cmd+B and Cmd+I toggle Markdown bold or italic.
-//!
-//! What is already styled is read from the Markdown parser with the
-//! preview's options, not guessed from asterisks, so the shortcut agrees
-//! with what the preview shows. The rules follow word processors:
-//!
-//! - text that has the style loses it, text that has it only in part gets
-//!   it as a whole;
-//! - with no selection the word at the cursor is styled, and nothing is
-//!   typed away from a word;
-//! - each paragraph, heading, list item or table cell of a selection is
-//!   styled on its own, since markers cannot span blocks;
-//! - code, HTML, front matter, callout kinds and link targets are never
-//!   touched, and an edit whose markers would not render is not made.
-
 use std::ops::Range;
 
 use gpui_kit::component::input::{Rope, RopeExt as _};
@@ -20,7 +5,6 @@ use pulldown_cmark::{BrokenLink, CowStr, Event, LinkType, Parser, Tag, TagEnd};
 
 use crate::slash_commands::{for_each_line_above, step_fence};
 
-/// An inline style that Markdown marks with asterisks.
 #[derive(Clone, Copy)]
 pub(crate) enum Style {
     Bold,
@@ -43,8 +27,6 @@ impl Style {
     }
 }
 
-/// An edit to the document: replace `range` with `text`, then select
-/// `selection`.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Edit {
     pub range: Range<usize>,
@@ -52,13 +34,6 @@ pub(crate) struct Edit {
     pub selection: Range<usize>,
 }
 
-/// The edit that toggles `style` on `selection` in `text`, or `None` when
-/// there is nothing to do. `text` must hold whole blocks, as
-/// [`toggle_in_rope`] passes it.
-///
-/// `milk` becomes `**milk**` with `milk` still selected, `**two [words]**`
-/// becomes `two [words]`, `[buy **milk**]` becomes `**[buy milk]**`, and
-/// with only a cursor `mi|lk` becomes `**mi|lk**`.
 pub(crate) fn toggle(text: &str, selection: Range<usize>, style: Style) -> Option<Edit> {
     let parsed = Parsed::new(text, style);
     if selection.is_empty() {
@@ -68,9 +43,7 @@ pub(crate) fn toggle(text: &str, selection: Range<usize>, style: Style) -> Optio
         let plan = parsed.cursor_plan(text, selection.start, style)?;
         return plan.apply(text, style);
     }
-    // CommonMark only opens a span next to punctuation when a space or
-    // punctuation comes before it, so `我喜欢**“牛奶”**` stays plain. Styling
-    // inside the punctuation instead, `我喜欢“**牛奶**”`, does render.
+    // EXTERNAL(commonmark): A left-flanking delimiter run before punctuation requires preceding whitespace or punctuation, so retry inside punctuation when outside fails to parse.
     [false, true].into_iter().find_map(|inside_punctuation| {
         parsed
             .selection_plan(text, selection.clone(), style, inside_punctuation)?
@@ -78,9 +51,6 @@ pub(crate) fn toggle(text: &str, selection: Range<usize>, style: Style) -> Optio
     })
 }
 
-/// [`toggle`] on a rope, parsing only the blocks the selection spans: inline
-/// styles never cross a blank line, so the rest of the document cannot
-/// change the edit, and a long document is not parsed per keypress.
 pub(crate) fn toggle_in_rope(text: &Rope, selection: Range<usize>, style: Style) -> Option<Edit> {
     let start =
         text.line_start_offset(block_start(text, text.offset_to_point(selection.start).row));
@@ -98,10 +68,7 @@ pub(crate) fn toggle_in_rope(text: &Rope, selection: Range<usize>, style: Style)
     })
 }
 
-/// The first row of the top-level block holding `row`: the last unindented
-/// line after a blank line, outside code fences and front matter. Indented
-/// lines are skipped because, read alone, they could parse as code. Fences
-/// can only be told apart from the top, so this reads every line above.
+// EXTERNAL(commonmark): An indented block parsed without its parent list item parses as an indented code block, and fences can only be tracked from the start of the document.
 fn block_start(text: &Rope, row: usize) -> usize {
     let mut scan = BlockScan::default();
     for_each_line_above(text, row, |ix, line| scan.line(ix, line));
@@ -114,7 +81,6 @@ struct BlockScan {
     start: usize,
     fence: Option<(char, usize)>,
     front_matter: bool,
-    /// Whether the previous line had text; not at the first line.
     after_text: bool,
 }
 
@@ -136,7 +102,6 @@ impl BlockScan {
     }
 }
 
-/// The offset where the block holding `row` ends: the next blank line.
 fn block_end(text: &Rope, row: usize) -> usize {
     text.iter_lines()
         .enumerate()
@@ -145,8 +110,6 @@ fn block_end(text: &Rope, row: usize) -> usize {
         .map_or(text.len(), |(ix, _)| text.line_start_offset(ix))
 }
 
-/// A change to the text: drop a range, or insert the style's marker that
-/// opens or closes a span.
 #[derive(Clone, Debug)]
 enum Op {
     Remove(Range<usize>),
@@ -169,8 +132,6 @@ impl Op {
         }
     }
 
-    /// The order to apply ops in: by position, and at one position, close
-    /// one span, open the next, then remove the markers after them.
     fn key(&self) -> (usize, u8) {
         let rank = match self {
             Op::Close(_) => 0,
@@ -181,8 +142,6 @@ impl Op {
     }
 }
 
-/// The ops of an edit, the range to select once they are applied, and the
-/// ranges that gain the style.
 struct Plan {
     ops: Vec<Op>,
     kept: Range<usize>,
@@ -197,7 +156,6 @@ impl Plan {
         let mut replaced = String::with_capacity(range.len() + 4 * marker.len());
         let mut at = range.start;
         for op in &self.ops {
-            // Overlapping ops would garble the text; make no edit instead.
             if op.start() < at {
                 return None;
             }
@@ -210,7 +168,6 @@ impl Plan {
         replaced.push_str(&text[at..range.end]);
 
         let map = |offset: usize| map_offset(&self.ops, offset, marker.len());
-        // Markers that do not render, as in `a**(b)**`, would only add clutter.
         if !self.added.is_empty() {
             let result = format!("{}{replaced}{}", &text[..range.start], &text[range.end..]);
             let spans = Parsed::new(&result, style).spans;
@@ -231,9 +188,6 @@ impl Plan {
     }
 }
 
-/// Where `offset` lands after `ops`. A cursor at an opening marker moves
-/// past it and one at a closing marker stays before it, so `|milk` and
-/// `milk|` stay inside the new span.
 fn map_offset(ops: &[Op], offset: usize, marker_len: usize) -> usize {
     let mut mapped = offset;
     for op in ops {
@@ -252,46 +206,34 @@ fn contains(outer: &Range<usize>, inner: &Range<usize>) -> bool {
     outer.start <= inner.start && inner.end <= outer.end
 }
 
-/// What the parser reports about one style in a run of whole blocks.
 #[derive(Default)]
 struct Parsed {
-    /// Spans with the style, markers included.
     spans: Vec<Range<usize>>,
-    /// Every inline element, as a styled span, link or code span, markers
-    /// included: a new span must hold each one whole or not at all.
     atoms: Vec<Range<usize>>,
-    /// Ranges whose inside is not prose: code, HTML, front matter, callout
-    /// kinds and link targets.
     literal: Vec<Range<usize>>,
-    /// The inline content of each paragraph, heading, list item and table
-    /// cell.
     leaves: Vec<Range<usize>>,
 }
 
-/// A block the parser has opened and not yet closed.
 struct OpenBlock {
-    /// Whether it holds inline content directly, as a paragraph does.
     leaf: bool,
-    /// Its inline content so far.
     content: Option<Range<usize>>,
-    /// Where its content may start: after a callout's `[!kind]`.
     floor: usize,
+}
+
+struct OpenLink {
+    range: Range<usize>,
+    is_whole_literal: bool,
+    label: Option<Range<usize>>,
 }
 
 impl Parsed {
     fn new(text: &str, style: Style) -> Self {
         let mut parsed = Self::default();
         let mut blocks: Vec<OpenBlock> = Vec::new();
-        // The open links and images: their range, whether all of it is a
-        // target, and the range of their text so far.
-        let mut links: Vec<(Range<usize>, bool, Option<Range<usize>>)> = Vec::new();
-        // Whether the next block opens a block quote, where a callout's
-        // `[!kind]` would be.
+        let mut links: Vec<OpenLink> = Vec::new();
         let mut quote_opened = false;
 
-        // Reference definitions usually sit at the end of the document, out
-        // of these blocks; read every reference as a link so `[text][ref]`
-        // keeps its label.
+        // EXTERNAL(pulldown-cmark): Parsing a slice of blocks omits reference definitions elsewhere in the document; resolve all broken links so `[text][ref]` still parses as a link.
         let mut any_reference = |_: BrokenLink| Some((CowStr::Borrowed(""), CowStr::Borrowed("")));
         let parser = Parser::new_with_broken_link_callback(
             text,
@@ -306,17 +248,20 @@ impl Parsed {
                         parsed.spans.push(range.clone());
                     }
                     if let Tag::Link { link_type, .. } | Tag::Image { link_type, .. } = tag {
-                        let whole = matches!(tag, Tag::Image { .. })
+                        let is_whole_literal = matches!(tag, Tag::Image { .. })
                             || matches!(
                                 link_type,
                                 LinkType::Autolink
                                     | LinkType::Email
                                     | LinkType::WikiLink { has_pothole: false }
                             );
-                        // Extend the outer link and block before this one opens.
-                        extend(links.last_mut().map(|link| &mut link.2), &range);
+                        extend(links.last_mut().map(|link| &mut link.label), &range);
                         extend(leaf(&mut blocks), &range);
-                        links.push((range, whole, None));
+                        links.push(OpenLink {
+                            range,
+                            is_whole_literal,
+                            label: None,
+                        });
                         continue;
                     }
                     true
@@ -345,13 +290,13 @@ impl Parsed {
                     false
                 }
                 Event::End(TagEnd::Link | TagEnd::Image) => {
-                    if let Some((link, whole, text)) = links.pop() {
-                        match text {
-                            Some(text) if !whole => {
-                                parsed.literal.push(link.start..text.start);
-                                parsed.literal.push(text.end..link.end);
+                    if let Some(link) = links.pop() {
+                        match link.label {
+                            Some(label) if !link.is_whole_literal => {
+                                parsed.literal.push(link.range.start..label.start);
+                                parsed.literal.push(label.end..link.range.end);
                             }
-                            _ => parsed.literal.push(link),
+                            _ => parsed.literal.push(link.range),
                         }
                     }
                     false
@@ -383,21 +328,19 @@ impl Parsed {
             };
             if inline {
                 quote_opened = false;
-                extend(links.last_mut().map(|link| &mut link.2), &range);
+                extend(links.last_mut().map(|link| &mut link.label), &range);
                 extend(leaf(&mut blocks), &range);
             }
         }
         parsed
     }
 
-    /// Whether `offset` falls strictly inside code, HTML or a link target.
     fn is_literal(&self, offset: usize) -> bool {
         self.literal
             .iter()
             .any(|range| range.start < offset && offset < range.end)
     }
 
-    /// The innermost span with the style that holds `range`.
     fn span_around(&self, range: &Range<usize>) -> Option<&Range<usize>> {
         self.spans
             .iter()
@@ -424,9 +367,6 @@ impl Parsed {
         })
     }
 
-    /// The plan for a selection, split into the content of each block it
-    /// touches, without spaces at either end, and with `inside_punctuation`
-    /// without punctuation either.
     fn selection_plan(
         &self,
         text: &str,
@@ -449,15 +389,10 @@ impl Parsed {
                 (start < end).then_some(start..end)
             })
             .collect();
-        // A list item closes after the items nested in it, so leaves are not
-        // in document order.
+        // EXTERNAL(pulldown-cmark): Nested list items emit `End` before their enclosing item, so `leaves` is not in document order.
         segments.sort_by_key(|segment| segment.start);
         let kept = segments.first()?.start..segments.last()?.end;
 
-        // Whether text has the style is judged by its words alone, without
-        // markers or punctuation at its ends: after `*x*` gains bold,
-        // `***x***` reads as italic around bold, and a selection from the
-        // line start takes in the `*`.
         let styled = |segment: &Range<usize>| {
             let inner = &text[segment.clone()];
             let core = inner.trim_start_matches(|ch: char| !ch.is_alphanumeric());
@@ -490,11 +425,6 @@ impl Parsed {
         Some(Plan { ops, kept, added })
     }
 
-    /// The ops that give `range` the style as one span: grow it over inline
-    /// elements it cuts into, and drop the markers of spans inside it, so
-    /// `bu[y **mi]lk**` becomes `bu**y milk**`, not nested markers, and
-    /// `[see [the] docs](url)` keeps its link whole. A range that reaches into
-    /// code or a link target takes the whole code span or link.
     fn wrap(&self, mut range: Range<usize>, style: Style) -> Vec<Op> {
         let overlaps = |a: &Range<usize>, b: &Range<usize>| a.start < b.end && b.start < a.end;
         loop {
@@ -526,7 +456,6 @@ impl Parsed {
     }
 }
 
-/// The ops that remove the markers of `span`.
 fn unwrap(span: &Range<usize>, style: Style) -> Vec<Op> {
     let len = style.marker().len();
     vec![
@@ -535,8 +464,6 @@ fn unwrap(span: &Range<usize>, style: Style) -> Vec<Op> {
     ]
 }
 
-/// The inline content of the innermost open block, when it holds inline
-/// content directly.
 fn leaf(blocks: &mut [OpenBlock]) -> Option<&mut Option<Range<usize>>> {
     blocks
         .last_mut()
@@ -579,7 +506,6 @@ fn is_inline_end(end: &TagEnd) -> bool {
     )
 }
 
-/// Blocks whose content is inline text rather than other blocks.
 fn is_leaf(tag: &Tag) -> bool {
     matches!(
         tag,
@@ -592,8 +518,6 @@ fn is_leaf(tag: &Tag) -> bool {
     )
 }
 
-/// The word the cursor sits in or touches at either end. An apostrophe
-/// between letters joins a word, as in `don't`.
 fn word_at(text: &str, cursor: usize) -> Option<Range<usize>> {
     let joins = |before: Option<char>, ch: char, after: Option<char>| {
         ch.is_alphanumeric()
@@ -628,9 +552,6 @@ fn word_at(text: &str, cursor: usize) -> Option<Range<usize>> {
 mod tests {
     use super::*;
 
-    /// Toggle `style` on the part of `text` between `{` and `}`, and return
-    /// the document with the new selection marked the same way. Braces stand
-    /// in for the selection because brackets are Markdown links.
     fn toggle_marked(text: &str, style: Style) -> String {
         let start = text.find('{').unwrap();
         let end = text.find('}').unwrap() - 1;
@@ -646,7 +567,6 @@ mod tests {
         mark(&text, edit)
     }
 
-    /// The same through [`toggle_in_rope`], which finds the blocks itself.
     fn toggle_marked_in_rope(text: &str, style: Style) -> String {
         let start = text.find('{').unwrap();
         let end = text.find('}').unwrap() - 1;
@@ -834,7 +754,6 @@ mod tests {
         );
     }
 
-    /// Press the key on the selection, then again on the new selection.
     fn toggle_twice(text: &str, style: Style) -> String {
         let once = toggle_marked(text, style);
         toggle_marked(&once, style)
@@ -944,7 +863,6 @@ mod tests {
             toggle_marked_in_rope("**two\nwo{}rds**", Style::Bold),
             "two\nwo{}rds"
         );
-        // Read alone, the indented paragraph would be a code block.
         assert_eq!(
             toggle_marked_in_rope("- item\n\n    more **mi{}lk**", Style::Bold),
             "- item\n\n    more mi{}lk"

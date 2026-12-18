@@ -11,19 +11,14 @@ use gpui_kit::{
 use markdown_preview::PreviewImageCache;
 
 pub(crate) const KEY_CONTEXT: &str = "ImageViewer";
+const VIEWPORT_HEIGHT_RATIO: f32 = 0.6;
 
 actions!(image_viewer, [PreviousImage, NextImage]);
 
-/// The image area of the image viewer: one image from the sidebar, scaled
-/// down to fit and never up, with Left and Right stepping through the
-/// images beside it. The dialog around it shows its name and actions.
 pub(crate) struct ImageViewer {
-    /// The images in the shown one's folder, in the sidebar's order.
     images: Vec<PathBuf>,
     index: usize,
     pub(crate) focus_handle: FocusHandle,
-    /// Holds the shown image alone, so stepping through a folder of
-    /// photos frees each one as the next shows.
     cache: Entity<PreviewImageCache>,
 }
 
@@ -41,8 +36,6 @@ impl ImageViewer {
         &self.images[self.index]
     }
 
-    /// The shown image's place among its folder's images, from 1, and
-    /// how many there are.
     pub(crate) fn position(&self) -> (usize, usize) {
         (self.index + 1, self.images.len())
     }
@@ -63,8 +56,7 @@ impl ImageViewer {
         self.index = index;
         self.cache = PreviewImageCache::new(cx);
         cx.notify();
-        // The dialog's title and buttons are built with the window, not
-        // with this view.
+        // EXTERNAL(gpui-kit): dialog chrome renders in the window overlay, so notifying this view alone does not rebuild its title and buttons.
         window.refresh();
     }
 }
@@ -79,7 +71,7 @@ impl Render for ImageViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        // Each image has state of its own, such as how long it has loaded.
+        // EXTERNAL(gpui): img caches loading state per element id, so each image path needs its own id.
         let id: SharedString = self.path().to_string_lossy().into_owned().into();
         let fallback = move || {
             div()
@@ -105,11 +97,9 @@ impl Render for ImageViewer {
             .items_center()
             .justify_center()
             .w_full()
-            // Room for the title and buttons in the window's height.
-            .h(window.viewport_size().height * 0.6)
+            .h(window.viewport_size().height * VIEWPORT_HEIGHT_RATIO)
             .p_2()
             .rounded(theme.radius)
-            // A ground for transparent images and white edges.
             .bg(theme.muted)
             .child(
                 img(self.path().to_path_buf())

@@ -1,41 +1,38 @@
-//! Footnote numbers, shared by the preview and the exports so every format
-//! numbers a note the same way.
-
 use std::sync::Arc;
 
 use foldhash::HashMap;
 use unicase::UniCase;
 
-/// Numbers footnotes in the order their labels first appear, by reference
-/// or definition, as pulldown-cmark's HTML writer does.
-///
-/// Labels match without regard to case, as the parser matches a reference
-/// to its definition: `[^Note]` refers to `[^note]:` and gets its number.
-/// pulldown-cmark reports each label as written, so numbering by the raw
-/// label would give the two different numbers.
+#[derive(Debug)]
+struct FootnoteEntry {
+    number: usize,
+    first_spelling: Arc<str>,
+}
+
+// EXTERNAL(pulldown-cmark): Matches footnote labels case-insensitively but emits raw spellings.
 #[derive(Debug, Default)]
 pub struct FootnoteNumbers {
-    notes: HashMap<UniCase<Arc<str>>, (usize, Arc<str>)>,
+    notes: HashMap<UniCase<Arc<str>>, FootnoteEntry>,
 }
 
 impl FootnoteNumbers {
-    /// The number of the note `label`, the next one if the label is new.
     pub fn number(&mut self, label: &str) -> usize {
-        self.note(label).0
+        self.note(label).number
     }
 
-    /// The label as first written, so every spelling of a label can be
-    /// written as one: the HTML export links a reference to its note by it.
     pub fn first_spelling(&mut self, label: &str) -> Arc<str> {
-        self.note(label).1.clone()
+        self.note(label).first_spelling.clone()
     }
 
-    fn note(&mut self, label: &str) -> &(usize, Arc<str>) {
+    fn note(&mut self, label: &str) -> &FootnoteEntry {
         let next = self.notes.len() + 1;
         let shared: Arc<str> = Arc::from(label);
         self.notes
             .entry(UniCase::new(shared.clone()))
-            .or_insert_with(|| (next, shared))
+            .or_insert_with(|| FootnoteEntry {
+                number: next,
+                first_spelling: shared,
+            })
     }
 }
 

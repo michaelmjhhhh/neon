@@ -1,6 +1,3 @@
-//! Settings: sections in a sidebar on the window chrome, the chosen section
-//! on the document sheet, in one reading-width column.
-
 mod shortcuts;
 
 use gpui_kit::assets::IconName as AssetIcon;
@@ -31,30 +28,28 @@ use crate::workspace::{
     TITLE_BAR_REMS,
 };
 
-/// Minimum inner reading width once the sheet has room to center the column.
 const INNER_MIN_REMS: f32 = 38.;
-/// Maximum inner reading width on large displays, avoiding long label-to-control scans.
 const INNER_MAX_REMS: f32 = 45.5;
-/// Share of the sheet's inner width the reading column targets between min and max.
 const COLUMN_SHEET_SHARE: f32 = 0.78;
-/// Horizontal padding inside the column: 20px on compact windows, 36px on wide ones.
 const PAD_X_MIN_REMS: f32 = 1.25;
 const PAD_X_MAX_REMS: f32 = 2.25;
 const PAD_X_SHEET_SHARE: f32 = 0.04;
-/// Choice-card thumbnail aspect ratio and bounds, scaled from the card's width.
 const THUMBNAIL_ASPECT: f32 = 0.46;
 const THUMBNAIL_MIN_REMS: f32 = 4.5;
 const THUMBNAIL_MAX_REMS: f32 = 5.75;
-/// Typography picker width as a share of inner column width.
+const THUMBNAIL_MIN_WIDTH_REMS: f32 = 7.;
+const CHOICE_CARD_COUNT: f32 = 3.;
+const CHOICE_CARD_GAP_REMS: f32 = 0.75;
+const CHOICE_CARD_PADDING_REMS: f32 = 0.375;
 const PICKER_COLUMN_SHARE: f32 = 0.34;
 const PICKER_MIN_REMS: f32 = 11.5;
 const PICKER_MAX_REMS: f32 = 15.;
-/// Minimum width reserved for the Settings sheet before clamping a wide sidebar.
 const SHEET_MIN_REMS: f32 = 28.;
+const SHEET_FLOOR_REMS: f32 = 24.;
+const INNER_FLOOR_REMS: f32 = 20.;
+const COMPACT_VIEWPORT_HEIGHT_REMS: f32 = 35.;
+const TALL_VIEWPORT_HEIGHT_REMS: f32 = 55.;
 
-/// Responsive layout metrics derived from the current window viewport, in rems.
-/// Keeps typography on the fixed macOS/rem scale while adapting column width,
-/// padding, vertical rhythm, and media proportions smoothly as the window scales.
 #[derive(Clone, Copy)]
 struct SettingsLayout {
     sidebar_rems: f32,
@@ -76,30 +71,30 @@ impl SettingsLayout {
         let vp_w = f32::from(viewport.width) / rem;
         let vp_h = f32::from(viewport.height) / rem;
 
-        // Preserve the workspace sidebar's exact resting edge unless a wide sidebar
-        // (or large zoom level) would squeeze the Settings sheet below SHEET_MIN_REMS.
         let raw_sidebar = sidebar_width.map_or(SIDEBAR_WIDTH_REMS, |width| f32::from(width) / rem);
         let sidebar_cap = (vp_w - SHEET_MIN_REMS - SHEET_INSET_REMS).max(SIDEBAR_MIN_WIDTH_REMS);
         let sidebar_rems = raw_sidebar.min(sidebar_cap).max(SIDEBAR_MIN_WIDTH_REMS);
 
-        let sheet_rems = (vp_w - sidebar_rems - SHEET_INSET_REMS).max(24.);
+        let sheet_rems = (vp_w - sidebar_rems - SHEET_INSET_REMS).max(SHEET_FLOOR_REMS);
         let pad_x_rems = (sheet_rems * PAD_X_SHEET_SHARE).clamp(PAD_X_MIN_REMS, PAD_X_MAX_REMS);
-        // Compute inner width first so widening the window never shrinks cards or pickers.
-        let avail_inner_rems = (sheet_rems - 2. * pad_x_rems).max(20.);
+        let avail_inner_rems = (sheet_rems - 2. * pad_x_rems).max(INNER_FLOOR_REMS);
         let inner_rems = (avail_inner_rems * COLUMN_SHEET_SHARE)
             .clamp(INNER_MIN_REMS, INNER_MAX_REMS)
             .min(avail_inner_rems);
         let column_rems = inner_rems + 2. * pad_x_rems;
 
-        // Three equal choice cards with gap_3 (0.75rem * 2) and p_1p5 (0.375rem * 2) per card.
-        let thumb_width_rems = ((inner_rems - 1.5) / 3. - 0.75).max(7.);
+        let card_gaps_rems = CHOICE_CARD_GAP_REMS * (CHOICE_CARD_COUNT - 1.);
+        let thumb_width_rems = ((inner_rems - card_gaps_rems) / CHOICE_CARD_COUNT
+            - 2. * CHOICE_CARD_PADDING_REMS)
+            .max(THUMBNAIL_MIN_WIDTH_REMS);
         let thumbnail_height_rems =
             (thumb_width_rems * THUMBNAIL_ASPECT).clamp(THUMBNAIL_MIN_REMS, THUMBNAIL_MAX_REMS);
         let picker_width_rems =
             (inner_rems * PICKER_COLUMN_SHARE).clamp(PICKER_MIN_REMS, PICKER_MAX_REMS);
 
-        // Relax vertical breathing room smoothly from compact (560px) to tall (880px+) windows.
-        let t = ((vp_h - 35.) / 20.).clamp(0., 1.);
+        let t = ((vp_h - COMPACT_VIEWPORT_HEIGHT_REMS)
+            / (TALL_VIEWPORT_HEIGHT_REMS - COMPACT_VIEWPORT_HEIGHT_REMS))
+            .clamp(0., 1.);
         let lerp = |a: f32, b: f32| a + (b - a) * t;
 
         Self {
@@ -152,24 +147,16 @@ impl Section {
     }
 }
 
-/// The saved line-numbers setting changed; the window applies it at once.
 pub(crate) struct LineNumbersChanged(pub(crate) bool);
 
-/// The saved relative-line-numbers setting changed; the window applies it
-/// at once.
 pub(crate) struct RelativeLineNumbersChanged(pub(crate) bool);
 
 pub(crate) struct SettingsView {
-    /// Whether Settings is currently shown, so resize updates skip work while closed.
     open: bool,
-    /// Last seen window viewport size, so moving the window without resizing does not redraw.
     viewport_size: Option<gpui_kit::Size<gpui_kit::Pixels>>,
-    /// The workspace sidebar's width, so the sheet's edge stays put as
-    /// Settings opens. Unset, the sidebar's default.
     sidebar_width: Option<gpui_kit::Pixels>,
     section: Section,
     typography: Entity<Typography>,
-    /// The saved setting, not a window's temporary toggle.
     line_numbers: bool,
     relative_line_numbers: bool,
     readable_line_length: bool,
@@ -179,13 +166,9 @@ pub(crate) struct SettingsView {
     attachments_in_assets: bool,
     vim_mode: bool,
     absolute_line_numbers_in_insert: bool,
-    /// The layout new windows open in.
     default_layout: LayoutMode,
-    /// The app Finder opens Markdown files in; `None` when Moonlit can't be it.
     markdown_handler: Option<Handler>,
-    /// macOS's confirmation to make Moonlit that app is showing.
     asking_default_app: bool,
-    /// Filters the Shortcuts section by command name.
     shortcut_query: Entity<InputState>,
     shortcuts: Vec<shortcuts::Group>,
     focus_handle: FocusHandle,
@@ -209,7 +192,6 @@ impl SettingsView {
                     cx.notify();
                 }
             }),
-            // Toggle Vim Mode flips the setting while this may be showing.
             settings_file::observe(cx, |this, cx| {
                 let vim_mode = settings_file::vim_mode(cx);
                 if this.vim_mode != vim_mode {
@@ -217,7 +199,6 @@ impl SettingsView {
                     cx.notify();
                 }
             }),
-            // Recompute responsive column, padding and card proportions on resize.
             cx.observe_window_bounds(window, |this, window, cx| {
                 let size = window.viewport_size();
                 if this.open && this.viewport_size != Some(size) {
@@ -243,12 +224,9 @@ impl SettingsView {
             vim_mode: saved.vim_mode,
             absolute_line_numbers_in_insert: saved.absolute_line_numbers_in_insert,
             default_layout: saved.default_layout,
-            // Read when Settings opens: asking macOS on every new window
-            // would slow it down for a row that may never be seen.
             markdown_handler: None,
             asking_default_app: false,
             shortcut_query,
-            // Built on first open so launching a window does not walk every keybinding.
             shortcuts: Vec::new(),
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -262,14 +240,10 @@ impl SettingsView {
         }
     }
 
-    /// Keep picker entities only while their settings section is visible.
     pub(crate) fn set_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.open = open;
         if open {
             self.viewport_size = Some(window.viewport_size());
-        }
-        // Another window may have changed the saved settings since this opened.
-        if open {
             if self.shortcuts.is_empty() {
                 self.shortcuts = shortcuts::all(cx);
             }
@@ -284,7 +258,6 @@ impl SettingsView {
             self.vim_mode = saved.vim_mode;
             self.absolute_line_numbers_in_insert = saved.absolute_line_numbers_in_insert;
             self.default_layout = saved.default_layout;
-            // The user may have picked another app in Finder since.
             self.markdown_handler = default_app::current();
         }
         self.typography.update(cx, |typography, cx| {
@@ -305,7 +278,6 @@ impl SettingsView {
         }
     }
 
-    /// The settings navigation keeps the file sidebar's width, capped on narrow windows.
     fn render_sidebar(
         &self,
         layout: SettingsLayout,
@@ -347,7 +319,6 @@ impl SettingsView {
                             .small()
                             .w_full()
                             .h_7()
-                            // Icons start under the "Settings" title.
                             .px_1()
                             .selected(selected)
                             .accessibility_label(section.title())
@@ -383,7 +354,6 @@ impl SettingsView {
             )
     }
 
-    /// The active settings section on the document sheet.
     fn render_sheet(
         &self,
         layout: SettingsLayout,
@@ -517,7 +487,6 @@ impl SettingsView {
                     }))
                 })),
         );
-        // One row inside a shared settings card, matching Typography and Shortcuts.
         let card = |rows: Vec<AnyElement>| {
             div()
                 .flex()
@@ -619,7 +588,6 @@ impl SettingsView {
                     .checked(self.readable_line_length)
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
                         this.readable_line_length = *checked;
-                        // Every window follows the saved setting.
                         settings_file::update(cx, |settings| {
                             settings.readable_line_length = *checked
                         });
@@ -634,12 +602,10 @@ impl SettingsView {
                 .checked(self.vim_mode)
                 .on_click(cx.listener(|this, checked: &bool, _, cx| {
                     this.vim_mode = *checked;
-                    // Every window follows the saved setting.
                     settings_file::update(cx, |settings| settings.vim_mode = *checked);
                     cx.notify();
                 })),
         )];
-        // Off, there is no Insert mode for the option to follow.
         if self.vim_mode {
             vim_rows.push(switch_row(
                 "Absolute line numbers in Insert mode",
@@ -648,7 +614,6 @@ impl SettingsView {
                     .checked(self.absolute_line_numbers_in_insert)
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
                         this.absolute_line_numbers_in_insert = *checked;
-                        // Every window follows the saved setting.
                         settings_file::update(cx, |settings| {
                             settings.absolute_line_numbers_in_insert = *checked
                         });
@@ -697,7 +662,6 @@ impl SettingsView {
                     cx.notify();
                 })),
         )];
-        // Off, nothing is linted, so the options below would do nothing.
         if self.linting {
             lint_rows.push(switch_row(
                 "Mark issues in the editor",
@@ -831,8 +795,6 @@ impl SettingsView {
             .child(linting)
     }
 
-    /// Ask macOS to open Markdown files with Moonlit, then show what the user
-    /// chose in its confirmation.
     fn make_default_app(&mut self, cx: &mut Context<Self>) {
         self.asking_default_app = true;
         cx.notify();
@@ -849,8 +811,6 @@ impl SettingsView {
         .detach();
     }
 
-    /// The keys of the command the Shortcuts section names `label`, if it
-    /// has any.
     fn shortcut(&self, label: &str) -> Option<&shortcuts::Shortcut> {
         self.shortcuts
             .iter()
@@ -858,7 +818,6 @@ impl SettingsView {
             .find(|shortcut| shortcut.label == label)
     }
 
-    /// Keep the filter above the scrolling list so it stays available in every group.
     fn shortcut_filter(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let theme = cx.theme();
         let search = Input::new(&self.shortcut_query)
@@ -870,7 +829,6 @@ impl SettingsView {
             )
             .cleanable(true)
             .aria_label("Search shortcuts");
-        // Escape clears the search first, then closes Settings.
         div()
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
                 if this.shortcut_query.read(cx).value().is_empty() {
@@ -959,7 +917,6 @@ impl SettingsView {
             )
     }
 
-    /// One pane's sample, font and size, as a card of rows.
     fn render_pane(
         &self,
         pane: Pane,
@@ -1002,7 +959,7 @@ impl SettingsView {
                 .h_10()
                 .px_4()
                 .child(div().text_size(crate::chrome::label_size()).child(label))
-                // A Select sizes against its wrapper, so it gets a definite one.
+                // EXTERNAL(gpui-kit): Select sizes against its parent container, so it requires an explicit wrapper width.
                 .child(
                     div()
                         .flex_none()
@@ -1023,8 +980,6 @@ impl SettingsView {
                 .border_color(theme.border)
                 .overflow_hidden()
                 .child(
-                    // Drawn on the document surface so it previews the
-                    // change where it will land.
                     div()
                         .flex()
                         .items_center()
@@ -1068,7 +1023,6 @@ impl SettingsView {
     }
 }
 
-/// Every key bound to `shortcut`, each drawn as outlined keycaps.
 fn shortcut_keys(shortcut: &shortcuts::Shortcut, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let border = theme.input;
@@ -1093,8 +1047,6 @@ fn shortcut_keys(shortcut: &shortcuts::Shortcut, cx: &App) -> impl IntoElement {
         }))
 }
 
-/// A titled block of the column: a heading with an optional short description,
-/// an optional action at the trailing edge, then its content.
 fn section(
     title: &'static str,
     description: Option<&'static str>,
@@ -1112,7 +1064,6 @@ fn section(
                 .justify_between()
                 .gap_4()
                 .child(
-                    // Shrinks with the column, so a long description wraps.
                     div()
                         .flex()
                         .flex_col()
@@ -1132,8 +1083,6 @@ fn section(
         .child(content)
 }
 
-/// A choice drawn as a miniature above its name, as in the Appearance
-/// section; the chosen one is outlined in the accent color.
 fn choice_card(
     label: &'static str,
     accessibility_label: String,
@@ -1195,7 +1144,6 @@ fn choice_card(
         )
 }
 
-/// Muted supporting text, colored at render time from the active theme.
 #[derive(IntoElement)]
 struct SectionDescription(&'static str);
 
@@ -1208,7 +1156,6 @@ impl gpui_kit::RenderOnce for SectionDescription {
     }
 }
 
-/// The colors of one Moonlit theme, for drawing a miniature of its window.
 struct Palette {
     chrome: Hsla,
     sheet: Hsla,
@@ -1219,7 +1166,6 @@ struct Palette {
 }
 
 impl Palette {
-    /// The active theme's colors.
     fn current(cx: &App) -> Self {
         let theme = cx.theme();
         Self {
@@ -1232,9 +1178,6 @@ impl Palette {
         }
     }
 
-    /// The document sheet in a layout. Every pane holds the same short
-    /// document: in the source its title is one more grey line, in the
-    /// preview it is a darker heading.
     fn layout_thumbnail(&self, layout: LayoutMode) -> AnyElement {
         let line = |width: f32| {
             div()
@@ -1286,8 +1229,6 @@ impl Palette {
             .into_any_element()
     }
 
-    /// Read a theme's own colors, falling back to the active theme's for any
-    /// the theme leaves out.
     fn from_config(config: &ThemeConfig, cx: &App) -> Self {
         let theme = cx.theme();
         let colors = &config.colors;
@@ -1308,8 +1249,6 @@ impl Palette {
         }
     }
 
-    /// A window in miniature: a sidebar on the chrome and a sheet with a
-    /// heading, lines of text and the accent caret.
     fn thumbnail(&self) -> AnyElement {
         let line = |width: f32, color: Hsla| {
             div()
@@ -1364,7 +1303,6 @@ impl Palette {
     }
 }
 
-/// The light miniature with its right half drawn in dark.
 fn split_thumbnail(light: &Palette, dark: &Palette) -> AnyElement {
     div()
         .relative()

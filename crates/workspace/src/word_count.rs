@@ -7,24 +7,29 @@ use gpui_kit::{
 };
 use markdown::WordCounter;
 
-/// Source statistics do not need the preview's parsed document. This view
-/// counts shared rope chunks in the background without flattening the file,
-/// and updates incrementally across line boundaries after edits.
+const COUNT_DEBOUNCE: Duration = Duration::from_millis(200);
+const INLINE_SELECTION_BYTES: usize = 16 * 1024;
+
+#[derive(Clone)]
+struct CountedSource {
+    source: Rope,
+    words: usize,
+}
+
+struct PendingSelection {
+    source: Rope,
+    range: Range<usize>,
+}
+
 #[derive(Default)]
 pub(crate) struct WordCount {
     words: usize,
-    /// The last source counted and its word count, for O(changed lines) updates.
-    counted: Option<(Rope, usize)>,
+    counted: Option<CountedSource>,
     pending: Option<Rope>,
     task: Option<Task<()>>,
-    /// Words in the editor's selection, shown as `selected/total`; `None`
-    /// when nothing is selected.
     selected: Option<usize>,
-    /// The range `selected` was counted for. `None` after the source
-    /// changes, so the same range is counted again in the new text.
     selection: Option<Range<usize>>,
-    /// The latest large selection waiting for a background count.
-    pending_selection: Option<(Rope, Range<usize>)>,
+    pending_selection: Option<PendingSelection>,
     selection_task: Option<Task<()>>,
 }
 
@@ -34,7 +39,7 @@ impl WordCount {
         if source.len() == 0 {
             self.pending = None;
             self.task = None;
-            self.counted = Some((source, 0));
+            self.counted = Some(CountedSource { source, words: 0 });
             if self.words != 0 {
                 self.words = 0;
                 cx.notify();
@@ -47,9 +52,6 @@ impl WordCount {
         }
     }
 
-    /// Count the words in `range` of `source`. Unlike the total, this is not
-    /// debounced: a selection changes on its own, not on every keystroke, and
-    /// the count should follow a drag as it goes.
     pub(crate) fn set_selection(
         &mut self,
         source: Rope,
@@ -62,24 +64,20 @@ impl WordCount {
         }
         self.selection = Some(range.clone());
         if range.len() > INLINE_SELECTION_BYTES {
-            self.pending_selection = Some((source, range));
+            self.pending_selection = Some(PendingSelection { source, range });
             if self.selection_task.is_none() {
                 self.start_selection(cx);
             }
             return;
         }
-        // Dropping the task discards a count for an earlier, larger range.
         self.pending_selection = None;
         self.selection_task = None;
         let selected = (!range.is_empty()).then(|| count_chunks(source.slice(range).chunks()));
         self.show_selected(selected, cx);
     }
 
-    /// Count the pending selection in the background, one count at a time:
-    /// a running count cannot be stopped, so a drag across a long file would
-    /// otherwise stack up a full count per mouse move.
     fn start_selection(&mut self, cx: &mut Context<Self>) {
-        let Some((source, range)) = self.pending_selection.take() else {
+        let Some(PendingSelection { source, range }) = self.pending_selection.take() else {
             return;
         };
         self.selection_task = Some(cx.spawn(async move |this, cx| {
@@ -104,10 +102,7 @@ impl WordCount {
 
     fn start(&mut self, cx: &mut Context<Self>) {
         self.task = Some(cx.spawn(async move |this, cx| {
-            // Coalesce typing, keeping just the latest shared source snapshot.
-            cx.background_executor()
-                .timer(Duration::from_millis(200))
-                .await;
+            cx.background_executor().timer(COUNT_DEBOUNCE).await;
             let Ok(Some((source, previous))) =
                 this.update(cx, |this, _| Some((this.pending.take()?, this.counted.clone())))
             else {
@@ -118,8 +113,8 @@ impl WordCount {
                     let source = source.clone();
                     async move {
                         match previous {
-                            Some((old, old_words)) => {
-                                count_incremental(&old, old_words, &source)
+                            Some(previous) => {
+                                count_incremental(&previous.source, previous.words, &source)
                             }
                             None => count_chunks(source.chunks()),
                         }
@@ -128,7 +123,7 @@ impl WordCount {
                 .await;
             this.update(cx, |this, cx| {
                 this.task = None;
-                this.counted = Some((source, words));
+                this.counted = Some(CountedSource { source, words });
                 if this.pending.is_some() {
                     this.start(cx);
                 } else if this.words != words {
@@ -141,13 +136,7 @@ impl WordCount {
     }
 }
 
-/// Selections up to this size are counted on the UI thread, so the count
-/// changes in the same frame as the selection. Counting 16 KiB takes well
-/// under a millisecond.
-const INLINE_SELECTION_BYTES: usize = 16 * 1024;
-
-/// Clamp `range` into `source` and widen it to character boundaries, since
-/// slicing a rope panics on anything else.
+// EXTERNAL(utf8): Rope::slice panics on out-of-bounds or non-UTF-8 character boundary offsets.
 fn char_range(source: &Rope, range: Range<usize>) -> Range<usize> {
     let len = source.len();
     let start = range.start.min(range.end).min(len);
@@ -163,13 +152,13 @@ fn count_chunks<'a>(chunks: impl Iterator<Item = &'a str>) -> usize {
     counter.words()
 }
 
-/// Update `old_words` from `old` to `new` by recounting only the changed lines.
-///
-/// `\n` always resets [`WordCounter`]'s run state, so word counts are strictly
-/// additive across line boundaries. Skipping pointer-equal rope leaf chunks
-/// makes single edits in large files O(changed lines).
+struct RopeDiff {
+    old: Range<usize>,
+    new: Range<usize>,
+}
+
 pub(crate) fn count_incremental(old: &Rope, old_words: usize, new: &Rope) -> usize {
-    let Some((edit_old, edit_new)) = rope_diff_ranges(old, new) else {
+    let Some(diff) = rope_diff_ranges(old, new) else {
         return old_words;
     };
     let old_len = old.len();
@@ -177,11 +166,10 @@ pub(crate) fn count_incremental(old: &Rope, old_words: usize, new: &Rope) -> usi
     if old_len == 0 || new_len == 0 {
         return count_chunks(new.chunks());
     }
-    // Expand both changed ranges to line boundaries (`\n` or document edge).
-    let old_start = old.line_start_offset(old.offset_to_point(edit_old.start.min(old_len)).row);
-    let old_end = old.line_end_offset(old.offset_to_point(edit_old.end.min(old_len)).row);
-    let new_start = new.line_start_offset(new.offset_to_point(edit_new.start.min(new_len)).row);
-    let new_end = new.line_end_offset(new.offset_to_point(edit_new.end.min(new_len)).row);
+    let old_start = old.line_start_offset(old.offset_to_point(diff.old.start.min(old_len)).row);
+    let old_end = old.line_end_offset(old.offset_to_point(diff.old.end.min(old_len)).row);
+    let new_start = new.line_start_offset(new.offset_to_point(diff.new.start.min(new_len)).row);
+    let new_end = new.line_end_offset(new.offset_to_point(diff.new.end.min(new_len)).row);
     let aligned = old_start == new_start
         && old_len.saturating_sub(old_end) == new_len.saturating_sub(new_end)
         && (old_start == 0 || old.get_byte(old_start - 1) == Some(b'\n'))
@@ -194,7 +182,7 @@ pub(crate) fn count_incremental(old: &Rope, old_words: usize, new: &Rope) -> usi
     old_words.saturating_sub(removed) + added
 }
 
-fn rope_diff_ranges(old: &Rope, new: &Rope) -> Option<(Range<usize>, Range<usize>)> {
+fn rope_diff_ranges(old: &Rope, new: &Rope) -> Option<RopeDiff> {
     let min_len = old.len().min(new.len());
     let prefix = rope_common_run(
         old.chunks().map(str::as_bytes),
@@ -207,7 +195,10 @@ fn rope_diff_ranges(old: &Rope, new: &Rope) -> Option<(Range<usize>, Range<usize
     let max_suffix = min_len - prefix;
     let suffix = rope_common_run(rope_backward_chunks(old), rope_backward_chunks(new), true)
         .min(max_suffix);
-    Some((prefix..old.len() - suffix, prefix..new.len() - suffix))
+    Some(RopeDiff {
+        old: prefix..old.len() - suffix,
+        new: prefix..new.len() - suffix,
+    })
 }
 
 fn rope_backward_chunks(rope: &Rope) -> impl Iterator<Item = &[u8]> {
@@ -280,9 +271,6 @@ fn rope_common_run<'a>(
 
 impl Render for WordCount {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        // A selection never holds more words than the whole text, but the
-        // total is debounced: selecting all right after a paste would read
-        // "300/0 words" until it catches up.
         let total = self.words.max(self.selected.unwrap_or(0));
         let unit = if total == 1 { "word" } else { "words" };
         let total = super::workspace::format_count(total);
@@ -302,10 +290,8 @@ mod tests {
 
     #[test]
     fn char_range_clamps_and_widens_to_characters() {
-        // "中" spans bytes 1..4.
         let source = Rope::from_str("a中b");
         assert_eq!(char_range(&source, 2..3), 1..4);
-        // A reversed range is read as the same span.
         #[allow(clippy::reversed_empty_ranges)]
         let reversed = 3..1;
         assert_eq!(char_range(&source, reversed), 1..4);

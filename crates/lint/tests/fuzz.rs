@@ -1,6 +1,3 @@
-//! Random Markdown, built from the pieces rules care about, must never
-//! panic, and fixing it must settle and keep its structure.
-
 use lint::{Config, FixMode, fix, lint};
 
 const PIECES: &[&str] = &[
@@ -128,7 +125,6 @@ fn random_documents_never_panic_and_fixes_settle() {
                 assert!(finding.range.end <= source.len());
                 assert!(source.is_char_boundary(finding.range.start), "{source:?}");
                 assert!(source.is_char_boundary(finding.range.end), "{source:?}");
-                // A fix that changes nothing would never settle.
                 if !finding.fix.is_empty() {
                     let mut text = source.clone();
                     for pair in finding.fix.windows(2) {

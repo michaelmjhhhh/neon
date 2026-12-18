@@ -40,124 +40,77 @@ gpui_kit::actions!(
     ]
 );
 
-/// Show a Markdown file that a link in the preview points at, such as a
-/// `[[wikilink]]`, in Moonlit rather than in another app. The window handles it.
 #[derive(Clone, Debug, PartialEq, gpui_kit::Action)]
 #[action(namespace = markdown_preview, no_json)]
 pub struct OpenLinkedFile {
-    /// The file beside the document, or the link as written when the
-    /// document has not been saved yet.
     pub path: std::path::PathBuf,
-    /// The link as written, such as `Note.md` or `sub/Note.md`, so the
-    /// window can look for the note elsewhere in its folder, as Obsidian
-    /// resolves `[[Note]]` by name.
     pub link: std::path::PathBuf,
-    /// The heading the link names after its `#`, as in `Note.md#setup` or
-    /// `[[Note#Setup]]`, to show once the note is open.
     pub heading: Option<String>,
 }
 
-/// How far beyond the viewport blocks are laid out ahead of scrolling, so fast
-/// scrolling does not reveal blocks that are still being measured. Runtime
-/// geometry, not design spacing.
 const OVERDRAW: Pixels = px(1200.);
-
-/// Frames that may correct a source anchor after layout measures the blocks
-/// it fell among, before leaving the view where it is.
 const ANCHOR_STEPS: u8 = 4;
-
-/// Space above the first block, in rems. The source anchor counts it as part
-/// of the first block, so the start of the source maps to the very top.
 const TOP_PADDING_REMS: f32 = 2.5;
-
-/// Space below the last block, in rems.
 const BOTTOM_PADDING_REMS: f32 = 4.;
 
-/// A 0-based source line, with a fraction for the way through it, and the
-/// height below the viewport's top it is shown at.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SourceAnchor {
     pub line: f32,
     pub y: Pixels,
 }
 
-/// Minimum time between the starts of two parses while typing. An isolated
-/// edit parses at once; a burst parses at most this often, so preview frames
-/// do not compete with the editor's frames for every keystroke. Zed's
-/// Markdown preview waits 200 ms.
+#[derive(Clone, Copy, PartialEq)]
+struct AnchorGeometry {
+    max_scroll_y: Pixels,
+    viewport_size: Size<Pixels>,
+}
+
+struct CachedInlineFamilies {
+    text_family: gpui_kit::SharedString,
+    mono_family: gpui_kit::SharedString,
+    families: InlineFamilies,
+}
+
 const PARSE_INTERVAL: Duration = Duration::from_millis(200);
-/// Blocks past which a replaced document is freed on a background thread.
-/// Freeing one allocation per piece of text takes about 0.2 ms for 3,000
-/// blocks; below this, freeing costs less than handing it off.
 const FREE_OFF_UI_THREAD_BLOCKS: usize = 500;
 
-/// Emitted after a parse result has been applied.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MarkdownPreviewEvent {
     DocumentChanged,
 }
 
-/// A rendered, scrollable view of Markdown source.
-///
-/// The owner supplies source text with [`Self::set_source`] or
-/// [`Self::load_source`]; the preview owns parsing, the block list and its
-/// scroll position.
 pub struct MarkdownPreview {
     document: Arc<MarkdownDocument>,
     rows: Arc<PreviewRows>,
-    /// Once a document needs list chunks, keep their boundaries through edits
-    /// and suspension. Merging them at the threshold loses row-local scroll.
     chunk_lists: bool,
     active: bool,
     source: Rope,
-    /// The source `document` was parsed from, for source lines.
     parsed_source: Rope,
-    /// A fractional source line kept at a height below the viewport's top,
-    /// set by [`Self::scroll_to_source_line`] and dropped when the reader
-    /// scrolls the preview.
     source_anchor: Option<SourceAnchor>,
     anchor_steps: u8,
-    /// The list's maximum scroll offset and viewport size when the anchor
-    /// last settled. A change means blocks were measured anew, as after a
-    /// font change, an image load or a resize, so the anchor settles again.
-    anchor_geometry: Option<(Pixels, Size<Pixels>)>,
+    anchor_geometry: Option<AnchorGeometry>,
     top_padding: Pixels,
     bottom_padding: Pixels,
     image_cache: Option<Entity<PreviewImageCache>>,
     suspended_scroll: Option<(usize, Pixels)>,
     pending_reveal_offset: Option<usize>,
     font_family: Option<gpui_kit::SharedString>,
-    /// The families code inside text and note references are set in, for
-    /// the text and monospace families they were chosen for.
-    inline_families: Option<(
-        gpui_kit::SharedString,
-        gpui_kit::SharedString,
-        InlineFamilies,
-    )>,
+    inline_families: Option<CachedInlineFamilies>,
     font_scale: f32,
-    /// Whether blocks keep to the reading column's width or fill the pane.
     readable_line_length: bool,
     compact: bool,
     list_state: ListState,
     scrollbar: Entity<PreviewScrollbar>,
     focus_handle: FocusHandle,
-    /// Directory that relative image paths and links resolve against.
     base_dir: Option<Arc<Path>>,
-    /// The parse in flight, or the wait before the next one. At most one
-    /// runs; newer source waits in `pending_source` and only the latest is
-    /// kept.
     parse_task: Option<Task<()>>,
     parse_cancel: Option<Arc<AtomicBool>>,
     pending_source: Option<Rope>,
     last_parse_at: Option<Instant>,
-    /// The next applied parse replaces the document instead of patching it.
     replace_on_next_parse: bool,
-    /// Height hint for blocks that have not been measured yet.
     estimated_block_height: Pixels,
-    /// Syntax colors for the document's code blocks, in the current theme.
     code_highlights: Arc<CodeHighlights>,
     highlighters: Arc<Highlighters>,
-    /// Recoloring code blocks after a theme change, and how to stop it.
     highlight_task: Option<Task<()>>,
     highlight_cancel: Option<Arc<AtomicBool>>,
     _theme_changed: Subscription,
@@ -169,7 +122,7 @@ impl MarkdownPreview {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let list_state = ListState::new(0, ListAlignment::Top, OVERDRAW);
         let preview = cx.weak_entity();
-        // Called for wheel and trackpad scrolls only, not for scrolls in code.
+        // EXTERNAL(gpui): `ListState::set_scroll_handler` fires only on wheel/trackpad input, not programmatic scroll.
         list_state.set_scroll_handler({
             let preview = preview.clone();
             move |_, _, cx| {
@@ -223,9 +176,6 @@ impl MarkdownPreview {
         }
     }
 
-    /// Suspend hidden previews without retaining their parsed text or images.
-    /// Source updates still replace the latest shared rope; showing the preview
-    /// parses that source once and restores its source-relative scroll anchor.
     pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
         if self.active == active {
             return;
@@ -263,7 +213,6 @@ impl MarkdownPreview {
         cx.notify();
     }
 
-    /// Change document typography and invalidate cached block heights.
     pub fn set_typography(
         &mut self,
         family: gpui_kit::SharedString,
@@ -271,14 +220,12 @@ impl MarkdownPreview {
         cx: &mut Context<Self>,
     ) {
         self.font_family = Some(family);
-        // Only guards against nonsense; the host decides the sizes it offers.
         self.font_scale = scale.clamp(0.5, 4.);
         self.list_state
             .remeasure_items(0..self.rows.len(&self.document));
         cx.notify();
     }
 
-    /// Reduce the top and side margins without changing the reading width.
     pub fn set_compact(&mut self, compact: bool, cx: &mut Context<Self>) {
         if self.compact == compact {
             return;
@@ -291,8 +238,6 @@ impl MarkdownPreview {
         }
     }
 
-    /// Keep blocks to a readable line length, centered in a wide pane, or
-    /// let them fill it.
     pub fn set_readable_line_length(&mut self, readable: bool, cx: &mut Context<Self>) {
         if self.readable_line_length == readable {
             return;
@@ -303,7 +248,6 @@ impl MarkdownPreview {
         cx.notify();
     }
 
-    /// Update relative resources after Save As without moving the reader.
     pub fn set_base_dir(&mut self, base_dir: Option<Arc<Path>>, cx: &mut Context<Self>) {
         if self.base_dir != base_dir && self.active {
             self.reset_image_cache(cx);
@@ -314,12 +258,6 @@ impl MarkdownPreview {
         cx.notify();
     }
 
-    /// The preview with its scrollbar, both as cached views.
-    ///
-    /// The scrollbar notifies its view for hover, fades and idle timers.
-    /// Inside the preview, each of those would lay out the visible blocks
-    /// again; as a sibling view it redraws alone, and the blocks are laid
-    /// out only when the preview itself changes.
     pub fn pane(preview: &Entity<Self>, cx: &App) -> impl IntoElement + use<> {
         let style = || StyleRefinement::default().size_full();
         let preview_ref = preview.read(cx);
@@ -334,23 +272,18 @@ impl MarkdownPreview {
             })
     }
 
-    /// The most recently applied parse.
     pub fn document(&self) -> &Arc<MarkdownDocument> {
         &self.document
     }
 
-    /// Number of variable-height scroll rows, including chunks of large lists.
     pub fn row_count(&self) -> usize {
         self.rows.len(&self.document)
     }
 
-    /// Vertical scroll distance from the top, using the scrollbar's measured offset.
     pub fn scroll_offset(&self) -> Pixels {
         (-self.list_state.scroll_px_offset_for_scrollbar().y).max(px(0.))
     }
 
-    /// Fraction of the source reached by the bottom of the viewport.
-    /// Source ranges keep progress independent of unmeasured block heights.
     pub fn viewed_fraction(&self) -> f32 {
         let count = self.row_count();
         if count == 0 {
@@ -385,19 +318,14 @@ impl MarkdownPreview {
         (viewed / total).clamp(0., 1.)
     }
 
-    /// Whether the preview is currently on screen and parsing source changes.
     pub fn is_active(&self) -> bool {
         self.active
     }
 
-    /// Whether source is still waiting to be parsed.
     pub fn is_parsing(&self) -> bool {
         self.parse_task.is_some() || self.pending_source.is_some()
     }
 
-    /// Update the preview after an edit. Unchanged blocks keep their layout
-    /// and the scroll position is preserved. During a burst of edits the
-    /// preview catches up at most every [`PARSE_INTERVAL`].
     pub fn set_source(&mut self, source: Rope, cx: &mut Context<Self>) {
         self.source = source.clone();
         if !self.active {
@@ -409,7 +337,6 @@ impl MarkdownPreview {
         }
     }
 
-    /// Show a different document, scrolled to its start.
     pub fn load_source(
         &mut self,
         source: Rope,
@@ -431,14 +358,12 @@ impl MarkdownPreview {
         self.list_state.reset(0);
         self.reset_image_cache(cx);
         self.replace_on_next_parse = true;
-        // A new document shows at once; only typing is throttled.
         self.last_parse_at = None;
         self.pending_source = None;
         self.set_source(source, cx);
         cx.notify();
     }
 
-    /// Scroll so the block rendered from the source byte `offset` is visible.
     pub fn reveal_offset(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.source_anchor = None;
         let Some(ix) = self.rows.row_for_offset(offset, &self.document) else {
@@ -448,15 +373,11 @@ impl MarkdownPreview {
         let before = self.list_state.logical_scroll_top();
         self.list_state.scroll_to_reveal_item(ix);
         let after = self.list_state.logical_scroll_top();
-        // Typing inside a visible block moves nothing; skip the re-render.
         if (before.item_ix, before.offset_in_item) != (after.item_ix, after.offset_in_item) {
             cx.notify();
         }
     }
 
-    /// Scroll so the row rendered from the source byte `offset` starts at
-    /// the top of the viewport, as for a heading picked in an outline. While
-    /// newer source waits to be parsed, the row is found again once it is.
     pub fn scroll_to_offset(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.source_anchor = None;
         match self.rows.row_for_offset(offset, &self.document) {
@@ -472,9 +393,6 @@ impl MarkdownPreview {
         cx.notify();
     }
 
-    /// Scroll to the heading a link's `fragment` names, such as
-    /// `getting-started` for `[Setup](#getting-started)`; see
-    /// [`markdown::Outline::find`]. Returns whether there is one.
     pub fn reveal_heading(&mut self, fragment: &str, cx: &mut Context<Self>) -> bool {
         let outline = self.document.outline();
         let Some(ix) = outline.find(fragment) else {
@@ -485,13 +403,6 @@ impl MarkdownPreview {
         true
     }
 
-    /// The source byte offset where the reader is: the start of the row at
-    /// a reading line just below the viewport's top, as deep as the space
-    /// above the first block, so a heading brought to the top is where the
-    /// reader is even when its section is short. Once scrolled to the end,
-    /// the last row in view, so a short last section counts as read; a
-    /// document that fits unscrolled reads from its top. `None` before
-    /// anything is laid out.
     pub fn reading_offset(&self) -> Option<usize> {
         let count = self.rows.len(&self.document);
         if count == 0 {
@@ -527,12 +438,6 @@ impl MarkdownPreview {
         Some(self.rows.source_range(found?, &self.document).start)
     }
 
-    /// Scroll so the source at `anchor.line` sits `anchor.y` below the
-    /// viewport's top, as in an editor beside the preview; see
-    /// [`source_position`].
-    ///
-    /// The preview holds the line there as blocks are measured and the
-    /// document is re-parsed, until the reader scrolls the preview.
     pub fn scroll_to_source_line(&mut self, anchor: SourceAnchor, cx: &mut Context<Self>) {
         self.source_anchor = Some(SourceAnchor {
             line: anchor.line.max(0.),
@@ -544,8 +449,6 @@ impl MarkdownPreview {
         }
     }
 
-    /// Move the list to the source anchor with the heights known now.
-    /// Returns whether the list moved.
     fn apply_source_anchor(&mut self) -> bool {
         let Some(SourceAnchor { line, y }) = self.source_anchor else {
             return false;
@@ -564,16 +467,12 @@ impl MarkdownPreview {
             .list_state
             .bounds_for_item(ix)
             .map_or(self.estimated_block_height, |bounds| bounds.size.height);
-        // The top padding counts as part of the first block, so the source's
-        // start maps to the list's top.
         let (lead, span) = if ix == 0 {
             (px(0.), height + self.top_padding)
         } else {
             (self.top_padding, height)
         };
         self.list_state.scroll_by(lead + span * fraction - y);
-        // Stop at the end as layout would. Past it, layout pulls the list
-        // back, and the anchor would never settle.
         let max =
             self.list_state.max_offset_for_scrollbar().y + self.top_padding + self.bottom_padding;
         let overshoot = -self.list_state.scroll_px_offset_for_scrollbar().y - max;
@@ -585,17 +484,14 @@ impl MarkdownPreview {
             || (before.offset_in_item - after.offset_in_item).abs() > px(0.5)
     }
 
-    /// After a layout, move to the source anchor again with the heights it
-    /// measured, for a few frames after the anchor or the list's geometry
-    /// changed.
     fn settle_source_anchor(&mut self, cx: &mut Context<Self>) {
         if self.source_anchor.is_none() {
             return;
         }
-        let geometry = (
-            self.list_state.max_offset_for_scrollbar().y,
-            self.list_state.viewport_bounds().size,
-        );
+        let geometry = AnchorGeometry {
+            max_scroll_y: self.list_state.max_offset_for_scrollbar().y,
+            viewport_size: self.list_state.viewport_bounds().size,
+        };
         if self.anchor_geometry.replace(geometry) != Some(geometry) {
             self.anchor_steps = ANCHOR_STEPS;
         }
@@ -608,10 +504,8 @@ impl MarkdownPreview {
         }
     }
 
-    /// Parse `pending_source` now, or once [`PARSE_INTERVAL`] has passed
-    /// since the previous parse started.
     fn schedule_parse(&mut self, cx: &mut Context<Self>) {
-        // The executor's clock, so tests can advance it.
+        // EXTERNAL(gpui): Read the executor clock so TestAppContext can advance time deterministically.
         let now = cx.background_executor().now();
         let wait = self.last_parse_at.map_or(Duration::ZERO, |at| {
             PARSE_INTERVAL.saturating_sub(now.saturating_duration_since(at))
@@ -763,15 +657,11 @@ impl MarkdownPreview {
             self.rows.changed_range(&self.document, &rows, &document)
         {
             if old_range.len() == new_range.len() {
-                // Same shape: keep the old heights as hints until remeasured,
-                // so the scrollbar does not jump for the frame in between.
                 self.list_state.remeasure_items(old_range);
             } else {
                 let top = self.list_state.logical_scroll_top();
                 if old_range.contains(&top.item_ix) {
-                    // Splice normally resets an affected scroll row to the
-                    // replacement's beginning. Keep its identity or source
-                    // anchor when list chunk boundaries change instead.
+                    // EXTERNAL(gpui): `ListState::splice` resets scroll to the start of the replaced range when the top item falls inside it.
                     let id = self.rows.id(top.item_ix, &self.document);
                     let offset = self.rows.source_range(top.item_ix, &self.document).start;
                     splice_scroll = rows
@@ -792,7 +682,6 @@ impl MarkdownPreview {
             std::mem::replace(&mut self.code_highlights, highlights),
         );
         free_off_ui_thread(previous, blocks, cx);
-        // The theme may have changed while the parse ran.
         self.refresh_code_highlights(cx);
         if let Some(scroll) = splice_scroll {
             self.list_state.scroll_to(scroll);
@@ -805,19 +694,16 @@ impl MarkdownPreview {
                 offset_in_item,
             });
         }
-        // Blocks around the anchor may have changed height.
         self.anchor_steps = ANCHOR_STEPS;
         self.apply_source_anchor();
         if let Some(offset) = self.pending_reveal_offset.take() {
             if let Some(item_ix) = self.rows.row_for_offset(offset, &self.document) {
-                // Fresh rows only have height hints. Anchor the target directly:
-                // reveal-item can mistake tall unmeasured rows for visible ones.
+                // EXTERNAL(gpui): `ListState::scroll_to_reveal_item` can misjudge unmeasured items; anchor directly with `scroll_to`.
                 self.list_state.scroll_to(ListOffset {
                     item_ix,
                     offset_in_item: px(0.),
                 });
             } else {
-                // An empty parse can precede a newer queued source update.
                 self.pending_reveal_offset = Some(offset);
             }
         }
@@ -825,9 +711,6 @@ impl MarkdownPreview {
         cx.notify();
     }
 
-    /// Recolor the code blocks if the theme's syntax colors are not the ones
-    /// they were colored with. Highlighting runs in the background; until it
-    /// finishes, blocks keep their old colors.
     fn refresh_code_highlights(&mut self, cx: &mut Context<Self>) {
         self.cancel_highlight();
         let theme = cx.theme().highlight_theme.clone();
@@ -850,7 +733,6 @@ impl MarkdownPreview {
             this.update(cx, |this, cx| {
                 this.highlight_task = None;
                 this.highlight_cancel = None;
-                // A parse that finished meanwhile brought its own colors.
                 if Arc::ptr_eq(&this.document, &document)
                     && let Some(highlights) = highlights
                 {
@@ -916,18 +798,12 @@ impl MarkdownPreview {
         cx.notify();
     }
 
-    /// One viewport, less a line of overlap to keep the reader's place.
     fn page_height(&self, window: &Window) -> Pixels {
         let viewport = self.list_state.viewport_bounds().size.height;
         (viewport - window.line_height()).max(window.line_height())
     }
 }
 
-/// The row holding source `line`, and how far through the row it falls,
-/// from 0 at its first line to 1 at the next row's first line, so the blank
-/// lines after a block count as part of it and the gap moves smoothly. The
-/// first row also covers any lines before it, so line 0 maps to the top.
-/// `text` is the source `document` was parsed from.
 fn source_position(
     text: &Rope,
     rows: &PreviewRows,
@@ -951,7 +827,6 @@ fn source_position(
     let end = if ix + 1 < count {
         line_of(rows.source_range(ix + 1, document).start)
     } else {
-        // The last row ends after its last line.
         let end = text.offset_to_point(rows.source_range(ix, document).end.min(text.len()));
         end.row as f32 + if end.column > 0 { 1. } else { 0. }
     };
@@ -974,7 +849,6 @@ impl Focusable for MarkdownPreview {
 
 impl Render for MarkdownPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Track the rem size so unmeasured blocks get a proportional hint.
         self.estimated_block_height = window.rem_size() * 3.;
         let (top, side) = if self.compact {
             (0.5, 1.25)
@@ -993,15 +867,19 @@ impl Render for MarkdownPreview {
             .unwrap_or_else(|| cx.theme().font_family.clone());
         let mono_family = cx.theme().mono_font_family.clone();
         let inline_families = match &self.inline_families {
-            Some((text, mono, chosen)) if *text == font_family && *mono == mono_family => {
-                chosen.clone()
+            Some(cached) if cached.text_family == font_family && cached.mono_family == mono_family => {
+                cached.families.clone()
             }
             _ => {
                 let chosen = InlineFamilies {
                     code: inline_code_family(&font_family, &mono_family, cx),
                     note: note_reference_family(&font_family, cx),
                 };
-                self.inline_families = Some((font_family.clone(), mono_family, chosen.clone()));
+                self.inline_families = Some(CachedInlineFamilies {
+                    text_family: font_family.clone(),
+                    mono_family,
+                    families: chosen.clone(),
+                });
                 chosen
             }
         };
@@ -1100,7 +978,7 @@ impl Render for MarkdownPreview {
                     canvas(
                         |_, _, _| {},
                         move |_, _, _, cx| {
-                            // Not while painting: the move applies next frame.
+                            // EXTERNAL(gpui): Entity updates during paint are disallowed; defer anchor settlement to the next turn.
                             cx.defer(move |cx| {
                                 preview
                                     .update(cx, |preview, cx| preview.settle_source_anchor(cx))
@@ -1115,7 +993,6 @@ impl Render for MarkdownPreview {
     }
 }
 
-/// The preview's scrollbar; see [`MarkdownPreview::pane`].
 pub struct PreviewScrollbar {
     handle: PreviewScrollHandle,
     preview: WeakEntity<MarkdownPreview>,
@@ -1127,9 +1004,7 @@ impl Render for PreviewScrollbar {
         let preview = self.preview.clone();
         div()
             .size_full()
-            // The scrollbar notifies only this view when it scrolls the list.
-            // Redraw the blocks in the same event. Painted before the
-            // scrollbar, so these run after its own listeners.
+            // EXTERNAL(gpui-kit): Scrollbar notifies only its own view on drag; register listeners before it so they run after its handlers and notify the preview.
             .child(
                 canvas(
                     |_, _, _| {},
@@ -1167,7 +1042,6 @@ impl Render for PreviewScrollbar {
     }
 }
 
-/// The list's scroll handle, noting when the scrollbar moves it.
 #[derive(Clone)]
 struct PreviewScrollHandle {
     list_state: ListState,
@@ -1201,26 +1075,18 @@ impl ScrollbarHandle for PreviewScrollHandle {
     }
 }
 
-/// Drop `previous`, what a document of `blocks` blocks held, on a background
-/// thread when it is long enough for freeing it to hold up the UI thread.
 fn free_off_ui_thread<T: Send + 'static>(previous: T, blocks: usize, cx: &App) {
     if blocks > FREE_OFF_UI_THREAD_BLOCKS {
         cx.background_spawn(async move { drop(previous) }).detach();
     }
 }
 
-/// Slice `range` from `rope` into a `String`, widening/clamping safely on char
-/// boundaries only if needed (ranges from parsed blocks are always char
-/// boundaries).
 fn rope_slice_string(rope: &Rope, range: std::ops::Range<usize>) -> String {
     let start = rope.floor_char_boundary(range.start.min(rope.len()));
     let end = rope.ceil_char_boundary(range.end.min(rope.len())).max(start);
     rope.slice(start..end).to_string()
 }
 
-/// The minimal byte ranges `(old_range, new_range)` where `old` and `new`
-/// differ, or `None` when identical. Skips shared B-tree leaf chunks by
-/// pointer equality so single edits in huge documents diff in microseconds.
 fn rope_diff_ranges(
     old: &Rope,
     new: &Rope,
@@ -1318,7 +1184,6 @@ mod tests {
         Rope::from(text)
     }
 
-    /// Where each source line falls, for the document `text`.
     fn positions(text: &str, lines: &[f32]) -> Vec<(usize, f32)> {
         let document = MarkdownDocument::parse(text);
         let rows = PreviewRows::new(&document, false);
@@ -1330,7 +1195,6 @@ mod tests {
 
     #[test]
     fn source_lines_map_through_blocks_and_the_gaps_after_them() {
-        // Lines: 0 heading, 1 blank, 2-3 paragraph, 4 blank, 5 heading.
         let text = "# Title\n\nfirst line\nsecond line\n\n## Next\n";
         assert_eq!(
             positions(text, &[0., 1., 2., 3., 4., 5., 5.5]),
@@ -1349,7 +1213,6 @@ mod tests {
     #[test]
     fn the_first_block_covers_the_lines_before_it() {
         let text = "\n\n# Title\n\nbody\n";
-        // Line 0 is the source's start, so the preview's top.
         assert_eq!(positions(text, &[0.])[0], (0, 0.));
         assert_eq!(positions(text, &[2.])[0], (0, 0.5));
     }
@@ -1380,7 +1243,6 @@ mod tests {
             preview.set_source(rope("# One\n\nbody\n\nmore\n\nlast"), cx);
         });
         cx.run_until_parked();
-        // Edits right after a parse wait out the throttle.
         assert!(preview.read_with(cx, |preview, _| preview.is_parsing()));
         cx.executor().advance_clock(PARSE_INTERVAL);
         cx.run_until_parked();

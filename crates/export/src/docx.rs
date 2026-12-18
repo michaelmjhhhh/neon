@@ -1,7 +1,3 @@
-//! A Word document built from the Markdown: headings as Word's heading
-//! styles, so they show in the navigation pane, real numbered and bulleted
-//! lists, tables, and embedded local images, all in the preview's fonts.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -16,7 +12,7 @@ use crate::{
     HIGHLIGHT_OPACITY, MARGIN_PT, hex, images, is_xml_char, tint, tone_color,
 };
 
-/// Word's stand-ins for the system fonts, which documents can't name.
+// EXTERNAL(word): Word documents cannot reference macOS system UI font aliases.
 const SYSTEM_TEXT_FONT: &str = "Helvetica Neue";
 const SYSTEM_CODE_FONT: &str = "Menlo";
 
@@ -44,19 +40,15 @@ const RULE: &str = "HorizontalRule";
 const LIST: &str = "ListParagraph";
 const PROPERTIES: &str = "Properties";
 
-/// Heading sizes relative to the text, as in the preview.
 const HEADING_SCALES: [f32; 6] = [2., 1.5, 1.25, 1.0625, 1., 0.875];
 const BULLETS: [&str; 3] = ["\u{2022}", "\u{25E6}", "\u{25AA}"];
-/// List indent per level, in twentieths of a point.
-const LIST_INDENT: i32 = 360;
-/// The space between a callout's text and the sides of its panel, in
-/// points.
+const LIST_INDENT_TWIPS: i32 = 360;
 const CALLOUT_PAD_PT: usize = 8;
-/// The width of the front matter's key column, in units of the text size,
-/// as in the preview.
 const PROPERTY_KEY_EMS: f32 = 7.;
+const WORD_IMAGE_DPI: f32 = 96.;
+const POINTS_PER_INCH: f32 = 72.;
+const EMUS_PER_96_DPI_PIXEL: f32 = 9525.;
 
-/// Render the document as a Word (.docx) file.
 pub fn render_docx(source: &ExportSource, style: &ExportStyle) -> Result<Vec<u8>> {
     let (events, outline) = markdown::events_with_outline(source.markdown);
     let mut writer = Writer::new(source, style, outline);
@@ -90,11 +82,14 @@ pub fn render_docx(source: &ExportSource, style: &ExportStyle) -> Result<Vec<u8>
     writer.finish()
 }
 
-/// The hidden bookmark at the heading with outline index `ix`, which links
-/// to the heading point at. A leading underscore hides it from Word's
-/// bookmark list, as Word does for the targets of its own contents.
+// EXTERNAL(word): A leading underscore hides a bookmark from Word's bookmark list.
 fn heading_bookmark(ix: usize) -> String {
     format!("_Toc{ix}")
+}
+
+struct VerbatimBlock {
+    style: &'static str,
+    text: String,
 }
 
 struct Writer<'a> {
@@ -106,34 +101,21 @@ struct Writer<'a> {
     bold: usize,
     italic: usize,
     strike: usize,
-    /// Inside `==highlighted==` text.
     highlight: usize,
-    /// The tone of each callout open, outermost first.
     callouts: Vec<CalloutTone>,
-    /// Inline content is the innermost callout's title.
     callout_title: bool,
     heading: Option<usize>,
-    /// The document's headings, to link to them by anchor.
     outline: Outline,
-    /// Each heading's anchor, with its index in `outline`.
     anchors: HashMap<Arc<str>, usize>,
-    /// The bookmark the open heading is marked with.
     heading_bookmark: Option<usize>,
-    /// The text of the code or HTML block being read.
-    verbatim: Option<(&'static str, String)>,
+    verbatim: Option<VerbatimBlock>,
     quote_depth: usize,
-    /// The numbering id of each open list, outermost first.
     lists: Vec<usize>,
-    /// Whether each open list item is a completed task.
     items: Vec<bool>,
-    /// The next paragraph starts a list item, so it carries the number.
     item_starts: bool,
-    /// A list just ended; the next block keeps its distance from it.
     after_list: bool,
     footnote: bool,
-    /// The number a footnote's first paragraph opens with.
     footnote_label: Option<String>,
-    /// Numbers notes as the preview and the HTML export do.
     footnote_numbers: markdown::FootnoteNumbers,
     table: Option<TableState>,
     numberings: Vec<(w::AbstractNumbering, w::Numbering)>,
@@ -212,23 +194,21 @@ impl<'a> Writer<'a> {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
             Event::Text(text) => match &mut self.verbatim {
-                Some((_, verbatim)) => verbatim.push_str(&text),
+                Some(verbatim) => verbatim.text.push_str(&text),
                 None => self.push_run(self.run(&text)),
             },
             Event::Code(code) | Event::InlineHtml(code) => {
                 let mut run = self.run(&code).style(INLINE_CODE);
-                // Highlighted code keeps the highlight, as in the preview.
                 if self.highlight == 0 {
                     run = run.shading(fill(INLINE_CODE_FILL));
                 }
                 self.push_run(run);
             }
             Event::Html(html) => {
-                if let Some((_, verbatim)) = &mut self.verbatim {
-                    verbatim.push_str(&html);
+                if let Some(verbatim) = &mut self.verbatim {
+                    verbatim.text.push_str(&html);
                 }
             }
-            // The preview breaks the line at a single newline.
             Event::SoftBreak | Event::HardBreak => {
                 self.push_run(w::Run::new().add_break(w::BreakType::TextWrapping));
             }
@@ -259,7 +239,6 @@ impl<'a> Writer<'a> {
             Tag::Heading { level, id, .. } => {
                 self.finish_paragraph();
                 self.heading = Some(level as usize);
-                // Marked so a contents entry or an anchor link can go to it.
                 self.heading_bookmark = id.and_then(|id| self.anchors.get(&*id).copied());
                 if let Some(ix) = self.heading_bookmark {
                     let paragraph = self
@@ -274,16 +253,20 @@ impl<'a> Writer<'a> {
             }
             Tag::CodeBlock(_) => {
                 self.finish_paragraph();
-                self.verbatim = Some((CODE_BLOCK, String::new()));
+                self.verbatim = Some(VerbatimBlock {
+                    style: CODE_BLOCK,
+                    text: String::new(),
+                });
             }
             Tag::HtmlBlock => {
                 self.finish_paragraph();
-                self.verbatim = Some((HTML_SOURCE, String::new()));
+                self.verbatim = Some(VerbatimBlock {
+                    style: HTML_SOURCE,
+                    text: String::new(),
+                });
             }
             Tag::List(start) => {
                 self.finish_paragraph();
-                // An item that opens straight into a nested list still
-                // shows its own number.
                 if self.item_starts {
                     self.paragraph();
                     self.finish_paragraph();
@@ -324,8 +307,6 @@ impl<'a> Writer<'a> {
             Tag::Strikethrough => self.strike += 1,
             Tag::Link { dest_url, .. } => {
                 self.paragraph();
-                // An in-page anchor goes to its heading's bookmark; one that
-                // names no heading has no target in the Word document.
                 self.link = match dest_url.strip_prefix('#') {
                     Some(fragment) => self.outline.find(fragment).map(|ix| {
                         w::Hyperlink::new(heading_bookmark(ix), w::HyperlinkType::Anchor)
@@ -345,7 +326,6 @@ impl<'a> Writer<'a> {
             TagEnd::Paragraph => self.finish_paragraph(),
             TagEnd::Heading(_) => {
                 if let Some(ix) = self.heading_bookmark.take() {
-                    // A link in the heading ends first, inside the mark.
                     if let Some(link) = self.link.take() {
                         let paragraph = self
                             .paragraph
@@ -367,8 +347,8 @@ impl<'a> Writer<'a> {
                 self.quote_depth = self.quote_depth.saturating_sub(1);
             }
             TagEnd::CodeBlock | TagEnd::HtmlBlock => {
-                if let Some((style, text)) = self.verbatim.take() {
-                    self.verbatim_paragraph(style, &text);
+                if let Some(verbatim) = self.verbatim.take() {
+                    self.verbatim_paragraph(verbatim.style, &verbatim.text);
                 }
             }
             TagEnd::List(_) => {
@@ -392,7 +372,7 @@ impl<'a> Writer<'a> {
                 self.finish_paragraph();
                 if let Some(table) = &mut self.table {
                     let mut paragraphs = std::mem::take(&mut table.paragraphs);
-                    // Word requires every cell to hold a paragraph.
+                    // EXTERNAL(ooxml): Word requires every table cell to contain at least one paragraph.
                     if paragraphs.is_empty() {
                         paragraphs.push(w::Paragraph::new().style(TABLE_TEXT));
                     }
@@ -440,15 +420,13 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// A local image embedded at its size, or shrunk to the text width; any
-    /// other image as its description, linked when it is on the web.
     fn image(&mut self, url: &str, alt: &str) {
         let loaded = images::load(url, self.source.base_dir)
             .and_then(|image| image.to_png().map(|png| (image, png)));
         if let Some((image, png)) = loaded {
-            // Word measures images at 96 pixels per inch.
-            let (width, height) = image.fitted(self.style.content_width_pt() * 96. / 72.);
-            let pic = w::Pic::new_with_dimensions(png, image.size.0, image.size.1)
+            let (width, height) =
+                image.fitted(self.style.content_width_pt() * WORD_IMAGE_DPI / POINTS_PER_INCH);
+            let pic = w::Pic::new_with_dimensions(png, image.width_px, image.height_px)
                 .size(emu(width), emu(height));
             self.push_run(w::Run::new().add_image(pic));
             return;
@@ -469,7 +447,6 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// A run of text in the current inline styles.
     fn footnote_number(&mut self, label: &str) -> usize {
         self.footnote_numbers.number(label)
     }
@@ -492,8 +469,7 @@ impl<'a> Writer<'a> {
         if self.items.last() == Some(&true) {
             run = run.color(MUTED_COLOR);
         }
-        // A wash behind the text like the preview's: Word's own highlight
-        // colors are all saturated, with nothing this soft.
+        // EXTERNAL(word): Word's highlight palette has only saturated colors; use run shading for a soft wash.
         if self.highlight > 0 {
             let wash = match self.callouts.last() {
                 Some(&tone) => tint(tone_color(tone), CALLOUT_HIGHLIGHT_OPACITY),
@@ -522,14 +498,12 @@ impl<'a> Writer<'a> {
         self.paragraph = Some(paragraph.add_run(run));
     }
 
-    /// Start the paragraph inline content goes into, if none is open.
     fn paragraph(&mut self) {
         if self.paragraph.is_none() {
             self.paragraph = Some(self.new_paragraph());
         }
     }
 
-    /// An empty paragraph styled for where it falls in the document.
     fn new_paragraph(&mut self) -> w::Paragraph {
         let mut paragraph = w::Paragraph::new();
         if let Some(table) = &self.table {
@@ -564,12 +538,11 @@ impl<'a> Writer<'a> {
                     paragraph.numbering(w::NumberingId::new(id), w::IndentLevel::new(depth - 1));
                 self.item_starts = false;
             } else {
-                // A later paragraph of an item lines up with its text.
                 paragraph = paragraph.indent(Some(list_indent(depth - 1)), None, None, None);
             }
         } else if self.quote_depth > 1 {
             paragraph = paragraph.indent(
-                Some(LIST_INDENT * self.quote_depth as i32),
+                Some(LIST_INDENT_TWIPS * self.quote_depth as i32),
                 None,
                 None,
                 None,
@@ -578,15 +551,13 @@ impl<'a> Writer<'a> {
         if let Some(label) = self.footnote_label.take() {
             paragraph = paragraph.add_run(self.run(&label));
         }
-        // Word keeps one set of spacing per paragraph; build it whole so a
-        // callout title after a list keeps its distance from the list.
+        // EXTERNAL(ooxml): A paragraph holds one LineSpacing element; combine before/after spacing together.
         let mut spacing = None;
         if std::mem::take(&mut self.after_list) {
             let gap = twips(self.style.text_size_pt() * 0.75) as u32;
             spacing = Some(w::LineSpacing::new().before(gap));
         }
         if let Some(&tone) = self.callouts.last() {
-            // List and quote paragraphs keep their own indents.
             let pad = self.lists.is_empty() && self.quote_depth == 0;
             paragraph = in_callout(paragraph, tone, pad);
             if self.callout_title {
@@ -621,16 +592,12 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// Code keeps its line breaks and spaces in one shaded paragraph.
     fn verbatim_paragraph(&mut self, style: &'static str, text: &str) {
         let text = text.strip_suffix('\n').unwrap_or(text);
         let paragraph = self.new_paragraph().style(style).add_run(lines_run(text));
         self.push_paragraph(paragraph);
     }
 
-    /// The headings in place of `[TOC]`, as in the preview: a quiet title,
-    /// then each heading as a link to it, stepped in under the heading it
-    /// belongs to. Nothing when the document has no headings.
     fn contents(&mut self, entries: &[TocEntry]) {
         self.finish_paragraph();
         if entries.is_empty() {
@@ -645,7 +612,8 @@ impl<'a> Writer<'a> {
         for (entry, depth) in entries.iter().zip(depths) {
             let mut paragraph = self.new_paragraph();
             if depth > 0 {
-                paragraph = paragraph.indent(Some(LIST_INDENT * depth as i32), None, None, None);
+                paragraph =
+                    paragraph.indent(Some(LIST_INDENT_TWIPS * depth as i32), None, None, None);
             }
             let run = self.run(entry.text()).style(HYPERLINK);
             paragraph = match self.anchors.get(entry.anchor()) {
@@ -656,12 +624,9 @@ impl<'a> Writer<'a> {
             };
             self.push_paragraph(paragraph);
         }
-        // The text after the contents keeps its distance, as after a list.
         self.after_list = true;
     }
 
-    /// Front matter as the preview shows it: a quiet table of properties
-    /// above the text, keys in a muted column, and a rule below.
     fn properties(&mut self, properties: &[Property]) {
         self.finish_paragraph();
         let width = twips(self.style.content_width_pt()) as usize;
@@ -714,13 +679,10 @@ impl<'a> Writer<'a> {
             .set_grid(vec![width / columns; columns])
             .width(width, w::WidthType::Dxa);
         self.docx = std::mem::take(&mut self.docx).add_table(table);
-        // Word runs a paragraph straight after a table into it; a small gap
-        // keeps the following text apart.
+        // EXTERNAL(word): Word runs a paragraph straight after a table into it without spacing.
         self.after_list = true;
     }
 
-    /// A numbering definition of its own for each list, so every ordered
-    /// list counts from its own start.
     fn add_numbering(&mut self, start: Option<u64>) -> usize {
         let id = self.numberings.len() + 1;
         let mut abstract_numbering = w::AbstractNumbering::new(id);
@@ -743,7 +705,7 @@ impl<'a> Writer<'a> {
                 )
                 .indent(
                     Some(list_indent(level)),
-                    Some(w::SpecialIndentType::Hanging(LIST_INDENT)),
+                    Some(w::SpecialIndentType::Hanging(LIST_INDENT_TWIPS)),
                     None,
                     None,
                 ),
@@ -773,15 +735,13 @@ impl<'a> Writer<'a> {
     }
 }
 
-/// The document's styles, named the way Word names its own where one exists
-/// so they behave like Word's: headings appear in the navigation pane.
+// EXTERNAL(word): Built-in style names such as `Heading1` enable Word's navigation pane.
 fn styles(style: &ExportStyle) -> Vec<w::Style> {
     let text_font = style.text_font.as_deref().unwrap_or(SYSTEM_TEXT_FONT);
     let code_font = style.code_font.as_deref().unwrap_or(SYSTEM_CODE_FONT);
     let size = style.text_size_pt();
     let em = |scale: f32| twips(size * scale) as u32;
-    // Word's line spacing multiplies the font's own line height, about 1.2
-    // of its size, so these match the preview's CSS line heights.
+    // EXTERNAL(word): Word's 240-unit line spacing multiplies the font's ~1.2x line height rather than em size.
     let lines = |css: f32| w::LineSpacing::new().line((240. * css / 1.2).round() as i32);
 
     let mut styles = vec![
@@ -833,7 +793,7 @@ fn styles(style: &ExportStyle) -> Vec<w::Style> {
                 .name("Block Text")
                 .based_on(NORMAL)
                 .color(SECONDARY_COLOR)
-                .indent(Some(LIST_INDENT), None, None, None),
+                .indent(Some(LIST_INDENT_TWIPS), None, None, None),
             |property| {
                 property.set_border(
                     w::ParagraphBorder::new(w::ParagraphBorderPosition::Left)
@@ -907,7 +867,6 @@ fn styles(style: &ExportStyle) -> Vec<w::Style> {
     styles
 }
 
-/// A run of `text` that keeps its line breaks and spaces.
 fn lines_run(text: &str) -> w::Run {
     let mut run = w::Run::new();
     for (ix, line) in text.split('\n').enumerate() {
@@ -931,10 +890,7 @@ fn fill(color: &str) -> w::Shading {
     w::Shading::new().shd_type(w::ShdType::Clear).fill(color)
 }
 
-/// A paragraph of a callout, on the callout's tinted panel. Word draws
-/// neighboring paragraphs with the same borders as one box, so a callout's
-/// paragraphs read as one panel; borders in the panel's own color pad it.
-/// `pad` indents the text so the panel stays between the margins.
+// EXTERNAL(word): Word merges neighboring paragraphs with identical borders into one box.
 fn in_callout(mut paragraph: w::Paragraph, tone: CalloutTone, pad: bool) -> w::Paragraph {
     let panel = hex(tint(tone_color(tone), CALLOUT_OPACITY));
     let mut borders = w::ParagraphBorders::with_empty();
@@ -999,7 +955,7 @@ fn fonts(family: &str) -> w::RunFonts {
 }
 
 fn list_indent(level: usize) -> i32 {
-    LIST_INDENT * (level as i32 + 1) + LIST_INDENT
+    LIST_INDENT_TWIPS * (level as i32 + 1) + LIST_INDENT_TWIPS
 }
 
 fn twips(points: f32) -> i32 {
@@ -1010,14 +966,21 @@ fn half_points(points: f32) -> usize {
     (points * 2.).round().max(2.) as usize
 }
 
-/// `2026-10-17T09:30:00Z`: the date format Word's document properties use.
 fn w3c_timestamp(time: std::time::SystemTime) -> String {
     let seconds = time
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs() as i64);
     let (days, rest) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
-    // Civil date from days since 1970-01-01, after Howard Hinnant's
-    // `civil_from_days`.
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -1027,21 +990,14 @@ fn w3c_timestamp(time: std::time::SystemTime) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        rest / 3600,
-        rest % 3600 / 60,
-        rest % 60
-    )
+    (year, month, day)
 }
 
-/// English Metric Units for a length in 96-dpi pixels.
 fn emu(pixels: f32) -> u32 {
-    (pixels.max(1.) * 9525.).round() as u32
+    (pixels.max(1.) * EMUS_PER_96_DPI_PIXEL).round() as u32
 }
 
-/// A link target Word accepts: it rejects a document whose relationships
-/// hold characters a URI can't, such as spaces or raw non-ASCII text.
+// EXTERNAL(word): Word rejects documents whose relationship targets contain unencoded spaces or non-ASCII bytes.
 fn encode_uri(url: &str) -> String {
     let mut encoded = String::with_capacity(url.len());
     for byte in url.bytes() {
@@ -1092,7 +1048,6 @@ mod tests {
         let styles = part(&export("Text and `code`", &style), "word/styles.xml");
         assert!(styles.contains("w:ascii=\"Iowan Old Style\""));
         assert!(styles.contains("w:ascii=\"JetBrains Mono\""));
-        // 18 px is 13.5 pt, 27 half-points.
         assert!(styles.contains("<w:sz w:val=\"27\" />"));
     }
 
@@ -1112,7 +1067,6 @@ mod tests {
         let document = part(&docx, "word/document.xml");
         assert!(document.contains("w:name=\"_Toc0\""), "{document}");
         assert!(document.contains("w:name=\"_Toc1\""), "{document}");
-        // The contents links each heading; the anchor link finds the second.
         assert_eq!(
             document.matches("w:anchor=\"_Toc0\"").count(),
             1,
@@ -1124,7 +1078,6 @@ mod tests {
             "{document}"
         );
         assert!(document.contains(">Contents<"));
-        // A link to no heading keeps its text, unlinked.
         assert!(document.contains(">nowhere<"));
     }
 
@@ -1203,7 +1156,6 @@ mod tests {
         let document = part(&docx, "word/document.xml");
         assert!(document.contains("<w:tbl>"));
         assert!(document.contains("<w:jc w:val=\"right\" />"));
-        // Every cell, the empty one too, holds a paragraph.
         let cells: Vec<&str> = document.split("<w:tc>").skip(1).collect();
         assert_eq!(cells.len(), 4);
         assert!(cells.iter().all(|cell| cell.contains("<w:p ")));
@@ -1258,8 +1210,6 @@ mod tests {
                 .unwrap()
                 .to_owned()
         };
-        // The number stays with the note's text, and `b`, referenced first,
-        // is note 1 though it is defined second.
         assert!(paragraph("Note b.").contains("1. "));
         assert!(paragraph("Note a.").contains("2. "));
         assert!(!document.contains("[a]") && !document.contains("[b]"));
@@ -1272,12 +1222,10 @@ mod tests {
             &ExportStyle::default(),
         );
         let document = part(&docx, "word/document.xml");
-        // Front matter is a table of properties, not YAML.
         assert!(!document.contains("title: Notes"));
         let properties = document.split("<w:tbl>").nth(1).unwrap();
         assert!(properties.contains(">title</w:t>"));
         assert!(properties.contains(">a, b</w:t>"));
-        // The callout's title and body share its tinted panel.
         let panel = hex(tint(tone_color(CalloutTone::Tip), CALLOUT_OPACITY));
         let paragraphs: Vec<&str> = document.split("<w:p ").collect();
         let title = paragraphs
@@ -1296,7 +1244,6 @@ mod tests {
             "<w:color w:val=\"{}\" />",
             hex(tone_color(CalloutTone::Tip))
         )));
-        // Highlights are washed, in the callout's color inside it.
         let wash = hex(tint(ACCENT, HIGHLIGHT_OPACITY));
         let marked = paragraphs
             .iter()
@@ -1310,7 +1257,6 @@ mod tests {
             CALLOUT_HIGHLIGHT_OPACITY,
         ));
         assert!(title.contains(&format!("w:fill=\"{callout_wash}\"")));
-        // A wikilink points at the note's file.
         let rels = part(&docx, "word/_rels/document.xml.rels");
         assert!(rels.contains("Target=\"Weekly%20Review.md\""));
     }

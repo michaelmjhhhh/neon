@@ -1,27 +1,10 @@
-//! Comments that turn rules off for part of a document:
-//!
-//! ```markdown
-//! <!-- neonlint-disable trailing-spaces -->
-//! …
-//! <!-- neonlint-enable trailing-spaces -->
-//! <!-- neonlint-disable-next-line -->
-//! <!-- neonlint-disable-line heading-increment -->
-//! <!-- neonlint-disable-file proper-ellipsis -->
-//! ```
-//!
-//! A comment without rule names covers every rule. `markdownlint-` works in
-//! place of `neonlint-`, so documents written for markdownlint keep their
-//! exceptions.
-
 use std::ops::Range;
 
 use crate::context::Lines;
 
-/// The rules a span turns off.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Rules {
     All,
-    /// Lowercase names or aliases.
     Named(Vec<String>),
 }
 
@@ -36,6 +19,11 @@ impl Rules {
     }
 }
 
+struct OpenDisable {
+    start: usize,
+    rules: Rules,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Suppressions {
     spans: Vec<(Range<usize>, Rules)>,
@@ -44,17 +32,19 @@ pub(crate) struct Suppressions {
 impl Suppressions {
     pub fn from_comments(source: &str, lines: &Lines, comments: &[Range<usize>]) -> Self {
         let mut spans = Vec::new();
-        // Disables still open: where each started and what it covers.
-        let mut open: Vec<(usize, Rules)> = Vec::new();
+        let mut open: Vec<OpenDisable> = Vec::new();
         for comment in comments {
             let Some((directive, rules)) = parse(&source[comment.clone()]) else {
                 continue;
             };
             let line = lines.of(comment.start);
             match directive {
-                Directive::Disable => open.push((comment.end, rules)),
+                Directive::Disable => open.push(OpenDisable {
+                    start: comment.end,
+                    rules,
+                }),
                 Directive::Enable => {
-                    let ended = |(_, open): &(usize, Rules)| match (&rules, open) {
+                    let ended = |entry: &OpenDisable| match (&rules, &entry.rules) {
                         (Rules::All, _) => true,
                         (Rules::Named(names), Rules::Named(open)) => {
                             open.iter().all(|rule| names.contains(rule))
@@ -64,8 +54,8 @@ impl Suppressions {
                     let mut ix = 0;
                     while ix < open.len() {
                         if ended(&open[ix]) {
-                            let (start, rules) = open.remove(ix);
-                            spans.push((start..comment.start, rules));
+                            let entry = open.remove(ix);
+                            spans.push((entry.start..comment.start, entry.rules));
                         } else {
                             ix += 1;
                         }
@@ -81,14 +71,12 @@ impl Suppressions {
                 Directive::DisableFile => spans.push((0..source.len() + 1, rules)),
             }
         }
-        for (start, rules) in open {
-            spans.push((start..source.len() + 1, rules));
+        for entry in open {
+            spans.push((entry.start..source.len() + 1, entry.rules));
         }
         Self { spans }
     }
 
-    /// Whether a finding of the rule known by `names` at `offset` is turned
-    /// off.
     pub fn covers(&self, offset: usize, names: &[&str]) -> bool {
         self.spans
             .iter()

@@ -1,5 +1,3 @@
-//! Emphasis markers and code fences.
-
 use super::{Options, Sink, marker_style, reject_unknown};
 use crate::Edit;
 use crate::context::Context;
@@ -44,7 +42,7 @@ fn delimiters(cx: &Context<'_>, options: &Options, sink: &mut Sink<'_, '_>, stro
         if marker == target {
             continue;
         }
-        // Underscores do not open or close emphasis inside a word.
+        // EXTERNAL(commonmark): Underscores do not open or close intraword emphasis.
         if target == b'_' {
             let before = source[..range.start].chars().next_back();
             let after = source[range.end..].chars().next();
@@ -100,7 +98,7 @@ pub(super) fn fence(cx: &Context<'_>, options: &Options, sink: &mut Sink<'_, '_>
             continue;
         }
         let new_fence = |length| (target as char).to_string().repeat(length);
-        // A backtick fence's info string may not hold a backtick.
+        // EXTERNAL(commonmark): Backtick fence info strings cannot contain backticks.
         if target == b'`' && opening[length..].contains('`') {
             continue;
         }
@@ -123,7 +121,6 @@ pub(super) fn fence(cx: &Context<'_>, options: &Options, sink: &mut Sink<'_, '_>
                 });
             }
         }
-        // A line of the new fence's markers in the code would close it.
         let closes_early = (first + 1..body_end).any(|line| {
             source[lines.content(source, line)]
                 .trim_start_matches([' ', '\t', '>'])
@@ -228,7 +225,6 @@ mod tests {
             ),
             "> ~~~\n> x\n> ~~~\n"
         );
-        // Backticks in the code would close a backtick fence.
         let kept = "~~~\n```\n~~~\n";
         assert_eq!(
             fixed("code-fence-style", "style = \"backtick\"", kept),

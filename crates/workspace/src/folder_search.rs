@@ -1,17 +1,7 @@
-//! Searching the Markdown files of a folder for text, for the sidebar's
-//! Search view.
-//!
-//! There is no index: each search reads the files again, as ripgrep, VS
-//! Code and Zed do. A folder of notes is small enough to read in
-//! milliseconds, and an index would have to be kept in step with every
-//! change made outside Moonlit. The files are searched in parallel, an open
-//! document's unsaved text in place of its file, and the regex engine skips
-//! ahead with SIMD to the bytes a match must contain.
-
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read as _;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -21,25 +11,21 @@ use memchr::memmem::Finder;
 use rayon::prelude::*;
 use regex::{Regex, RegexBuilder};
 
-/// The most matches a search lists, as in VS Code. More than anyone reads
-/// through, and few enough to keep in memory and lay out at once.
 pub(crate) const MAX_MATCHES: usize = 10_000;
-/// Larger files are skipped: no note is this long, and reading one would
-/// hold up every search.
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
-/// How far into a file to look for a NUL byte, ripgrep's sign of a binary
-/// file.
 const BINARY_PROBE_BYTES: usize = 8 * 1024;
-/// How many columns of the line before a match its preview keeps, at most,
-/// so a match deep in a long paragraph still shows in a narrow sidebar. A
-/// Chinese character takes two, so the lead is 16 English letters or 8
-/// Chinese characters: about the same width.
 const PREVIEW_LEAD_COLUMNS: usize = 16;
-/// The most of a line a preview keeps, in bytes. The row truncates well
-/// before this; the cap only bounds the copy.
 const PREVIEW_MAX_BYTES: usize = 240;
 
-/// How a query's text is matched.
+const IDEOGRAPHIC_NUMBER_ZERO: char = '\u{3007}';
+const CJK_EXTENSION_A: RangeInclusive<char> = '\u{3400}'..='\u{4DBF}';
+const CJK_UNIFIED_IDEOGRAPHS: RangeInclusive<char> = '\u{4E00}'..='\u{9FFF}';
+const CJK_COMPATIBILITY_IDEOGRAPHS: RangeInclusive<char> = '\u{F900}'..='\u{FAFF}';
+const CJK_EXTENSIONS_B_TO_H: RangeInclusive<char> = '\u{20000}'..='\u{323AF}';
+const CJK_PUNCTUATION: RangeInclusive<char> = '\u{3000}'..='\u{303F}';
+const FULLWIDTH_FORMS: RangeInclusive<char> = '\u{FF00}'..='\u{FF60}';
+const FULLWIDTH_SYMBOLS: RangeInclusive<char> = '\u{FFE0}'..='\u{FFE6}';
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SearchOptions {
     pub(crate) match_case: bool,
@@ -47,16 +33,12 @@ pub(crate) struct SearchOptions {
     pub(crate) regex: bool,
 }
 
-/// How a compiled query finds candidate matches in text.
 #[derive(Clone, Debug)]
 enum Matcher {
-    /// Exact byte-level SIMD search for case-sensitive literal queries.
     Literal(Finder<'static>),
     Regex(Regex),
 }
 
-/// A query ready to run: SIMD literal finder for case-sensitive plain text,
-/// or a compiled regex otherwise.
 #[derive(Clone, Debug)]
 pub(crate) struct Query {
     matcher: Matcher,
@@ -64,8 +46,6 @@ pub(crate) struct Query {
 }
 
 impl Query {
-    /// `None` for an empty query. An invalid regex is an error that says
-    /// what is wrong with it.
     pub(crate) fn new(text: &str, options: SearchOptions) -> Result<Option<Self>, String> {
         if text.is_empty() {
             return Ok(None);
@@ -83,8 +63,6 @@ impl Query {
         };
         RegexBuilder::new(&pattern)
             .case_insensitive(!options.match_case)
-            // `^` and `$` match at each line, as they do in a line-based
-            // search like ripgrep's, before `\r\n` as well as `\n`.
             .multi_line(true)
             .crlf(true)
             .build()
@@ -108,13 +86,6 @@ impl Query {
         }
     }
 
-    /// The byte ranges of the matches in `text`, in order. Empty matches,
-    /// which a regex like `a*` finds between every two characters, are left
-    /// out: there is nothing to show of them.
-    ///
-    /// A match that is not a whole word is tried again from its next
-    /// character, not from its end, so one inside it is still found: `a a`
-    /// in `ba a a`, after `a a` at 1 is turned down, is found at 3.
     fn matches<'a>(&'a self, text: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
         let mut at = 0;
         std::iter::from_fn(move || {
@@ -134,8 +105,6 @@ impl Query {
     }
 }
 
-/// Where the character after the one at `ix` starts; past the end at the
-/// end.
 fn next_char(text: &str, ix: usize) -> usize {
     text[ix..]
         .chars()
@@ -143,8 +112,6 @@ fn next_char(text: &str, ix: usize) -> usize {
         .map_or(text.len() + 1, |c| ix + c.len_utf8())
 }
 
-/// What is wrong with a regex, as one line: the parser's message without
-/// the pattern and caret it draws above it.
 fn regex_problem(error: &regex::Error) -> String {
     match error {
         regex::Error::Syntax(message) => {
@@ -162,13 +129,6 @@ fn regex_problem(error: &regex::Error) -> String {
     }
 }
 
-/// Whether the match at `range` stands as a word of its own: no letter,
-/// digit or underscore runs on from either end. An end that is itself
-/// punctuation, as in `c++`, needs nothing around it.
-///
-/// Chinese writes words without spaces between them, so a Han character
-/// never joins the one beside it: `计划` is a whole word in `这个计划很好`,
-/// and `Rust` in `使用Rust编写`.
 fn is_whole_word(text: &str, range: &Range<usize>) -> bool {
     fn joins(a: Option<char>, b: Option<char>) -> bool {
         a.is_some_and(is_latin_word) && b.is_some_and(is_latin_word)
@@ -180,62 +140,47 @@ fn is_whole_word(text: &str, range: &Range<usize>) -> bool {
     ) && !joins(found.chars().next_back(), text[range.end..].chars().next())
 }
 
-/// A letter, digit or underscore of a word that spaces separate, as in
-/// English; not a Han character.
 fn is_latin_word(c: char) -> bool {
     (c.is_alphanumeric() || c == '_') && !is_han(c)
 }
 
-/// Whether `c` is a Chinese character.
 fn is_han(c: char) -> bool {
-    matches!(c,
-        '\u{3007}'                  // 〇
-        | '\u{3400}'..='\u{4DBF}'   // CJK Extension A
-        | '\u{4E00}'..='\u{9FFF}'   // CJK Unified Ideographs
-        | '\u{F900}'..='\u{FAFF}'   // CJK Compatibility Ideographs
-        | '\u{20000}'..='\u{323AF}' // CJK Extensions B to H
-    )
+    c == IDEOGRAPHIC_NUMBER_ZERO
+        || CJK_EXTENSION_A.contains(&c)
+        || CJK_UNIFIED_IDEOGRAPHS.contains(&c)
+        || CJK_COMPATIBILITY_IDEOGRAPHS.contains(&c)
+        || CJK_EXTENSIONS_B_TO_H.contains(&c)
 }
 
-/// How many columns `c` takes in a row: two for Chinese characters and the
-/// full-width punctuation written with them, such as `，` and `：`; one for
-/// the rest.
 fn display_columns(c: char) -> usize {
     let wide = is_han(c)
-        || matches!(c,
-            '\u{3000}'..='\u{303F}'   // CJK punctuation
-            | '\u{FF00}'..='\u{FF60}' // Full-width forms
-            | '\u{FFE0}'..='\u{FFE6}'
-        );
+        || CJK_PUNCTUATION.contains(&c)
+        || FULLWIDTH_FORMS.contains(&c)
+        || FULLWIDTH_SYMBOLS.contains(&c);
     if wide { 2 } else { 1 }
 }
 
-/// One match, with the line it is on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LineMatch {
-    /// The line's index, from 0.
     pub(crate) line: usize,
-    /// The match's bytes within the line. A match across lines ends at the
-    /// end of the first.
     pub(crate) columns: Range<usize>,
-    /// The line around the match, as its row shows it.
     pub(crate) preview: SharedString,
-    /// The match's bytes within `preview`.
     pub(crate) highlight: Range<usize>,
 }
 
-/// A file's matches, in order.
 #[derive(Clone, Debug)]
 pub(crate) struct FileMatches {
     pub(crate) path: PathBuf,
     pub(crate) matches: Vec<LineMatch>,
 }
 
-/// The first `limit` matches in `text`, each with its line.
+struct LinePreview {
+    text: String,
+    highlight: Range<usize>,
+}
+
 pub(crate) fn search_text(query: &Query, text: &str, limit: usize) -> Vec<LineMatch> {
     let mut found = Vec::new();
-    // Where the last match was. Each match then costs only the text since
-    // the one before it, even in a file that is one long line.
     let mut scanned = 0;
     let mut line = 0;
     let mut line_start = 0;
@@ -261,23 +206,19 @@ pub(crate) fn search_text(query: &Query, text: &str, limit: usize) -> Vec<LineMa
             .unwrap_or(&text[line_start..end]);
         let columns = range.start - line_start..range.end.min(end) - line_start;
         let columns = columns.start.min(line_text.len())..columns.end.min(line_text.len());
-        let (preview, highlight) = preview(line_text, columns.clone());
+        let line_preview = preview(line_text, columns.clone());
         found.push(LineMatch {
             line,
             columns,
-            preview: preview.into(),
-            highlight,
+            preview: line_preview.text.into(),
+            highlight: line_preview.highlight,
         });
     }
     found
 }
 
-/// The part of `line` a row shows for the match at `columns`, and where the
-/// match is in it: from a little before the match, or from the line's first
-/// character that is not a space if that is nearer.
-fn preview(line: &str, columns: Range<usize>) -> (String, Range<usize>) {
+fn preview(line: &str, columns: Range<usize>) -> LinePreview {
     let indent = line.len() - line.trim_start().len();
-    // Back from the match, as far as the lead's columns reach.
     let mut lead = columns.start;
     let mut width = 0;
     for (ix, c) in line[..columns.start].char_indices().rev() {
@@ -288,9 +229,6 @@ fn preview(line: &str, columns: Range<usize>) -> (String, Range<usize>) {
         lead = ix;
     }
     let mut start = lead.max(indent.min(columns.start));
-    // A cut inside an English word starts at the next word instead, so the
-    // preview never opens on a fragment like `tch here`. A Chinese line may
-    // be cut between any two characters.
     let mid_word = line[..start].chars().next_back().is_some_and(is_latin_word)
         && line[start..].chars().next().is_some_and(is_latin_word);
     if start > indent
@@ -301,7 +239,6 @@ fn preview(line: &str, columns: Range<usize>) -> (String, Range<usize>) {
     {
         start += ix + space.len_utf8();
     }
-    // Nor on the space between two words.
     if start > indent {
         start += line[start..columns.start].len() - line[start..columns.start].trim_start().len();
     }
@@ -309,33 +246,22 @@ fn preview(line: &str, columns: Range<usize>) -> (String, Range<usize>) {
     while !line.is_char_boundary(end) {
         end -= 1;
     }
-    let mut text = String::with_capacity(end - start + 3);
+    let mut text = String::with_capacity(end - start + '…'.len_utf8());
     if start > indent {
         text.push('…');
     }
     let shift = text.len();
     text.push_str(&line[start..end]);
     let highlight = columns.start - start + shift..columns.end.min(end) - start + shift;
-    (text, highlight)
+    LinePreview { text, highlight }
 }
 
-/// Where in `line` the query matches nearest `column`: for a match listed
-/// before its document was edited, the place it moved to on its line.
 pub(crate) fn locate(query: &Query, line: &str, column: usize) -> Option<Range<usize>> {
     query
         .matches(line)
         .min_by_key(|range| range.start.abs_diff(column))
 }
 
-/// Search `files` in parallel and keep their order, leaving out files with
-/// no match. `limit` is how many more matches are wanted. Each file gives at
-/// most one more than that, so a caller that gets more knows there were
-/// more to find. A file in `unsaved` is searched as that text, an open
-/// document's unsaved edits, not as it is on disk.
-///
-/// Files not yet started are skipped once `cancelled` is set, or once the
-/// files before them already hold more than `limit` matches: a common word
-/// stops the search early, and the matches kept are still the first ones.
 pub(crate) fn search_files(
     query: &Query,
     files: &[PathBuf],
@@ -366,25 +292,17 @@ pub(crate) fn search_files(
         .collect()
 }
 
-/// How many matches the files searched so far hold, counted in file order.
-/// Files finish out of order, so a count joins the total only once every
-/// file before it has: a file can then be skipped only when all those
-/// before it are done, and the matches kept are the first ones.
 struct FoundSoFar {
     limit: usize,
     past_limit: AtomicBool,
-    /// The files whose counts joined the total all come before any file
-    /// still to start, so the total is a floor on what precedes it.
     total: AtomicUsize,
     counted: Mutex<Counted>,
 }
 
 #[derive(Default)]
 struct Counted {
-    /// The first file whose count has not joined the total.
     next: usize,
     total: usize,
-    /// Counts of files that finished before one ahead of them.
     waiting: HashMap<usize, usize>,
 }
 
@@ -402,8 +320,6 @@ impl FoundSoFar {
         self.past_limit.load(Ordering::Relaxed)
     }
 
-    /// How many matches a file starting now could still add: the limit,
-    /// less what the files before it are known to hold.
     fn room(&self) -> usize {
         self.limit
             .saturating_sub(self.total.load(Ordering::Relaxed))
@@ -430,8 +346,6 @@ impl FoundSoFar {
     }
 }
 
-/// The text of the file at `path`, unless it is too large, binary, or not
-/// UTF-8. The editor opens none of those, so none has a match to show.
 fn read_text(path: &Path) -> Option<String> {
     let mut file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
@@ -479,7 +393,6 @@ mod tests {
             },
         );
         assert_eq!(found(&exact, text), [(1, 0..4)]);
-        // Case folding covers more than ASCII.
         assert_eq!(found(&plain("straße"), "STRASSE Straße").len(), 1);
         assert_eq!(found(&plain("été"), "ÉTÉ").len(), 1);
     }
@@ -495,7 +408,6 @@ mod tests {
                 ..Default::default()
             },
         );
-        // `^` matches at the start of each line.
         assert_eq!(
             found(&regex, "- [ ] one\n- [x] two\n- [ ] three"),
             [(0, 0..5), (2, 0..5)]
@@ -528,11 +440,7 @@ mod tests {
             found(&whole("plan"), "plan planning plan_b replan (plan)"),
             [(0, 0..4), (0, 29..33)]
         );
-        // A query that ends in punctuation needs no boundary there, but
-        // one that starts with a letter does.
         assert_eq!(found(&whole("c++"), "c++x and xc++"), [(0, 0..3)]);
-        // A rejected match does not hide the next one, even one that
-        // starts inside it.
         assert_eq!(found(&whole("ab"), "abab ab"), [(0, 5..7)]);
         assert_eq!(found(&whole("a a"), "ba a a"), [(0, 3..6)]);
     }
@@ -541,7 +449,6 @@ mod tests {
     fn finds_lines_and_columns_in_bytes() {
         let text = "# Notes\r\n\r\n中文 plan\nlast plan";
         assert_eq!(found(&plain("plan"), text), [(2, 7..11), (3, 5..9)]);
-        // A line ending in `\r\n` keeps its `\r` out of the preview.
         let matches = search_text(&plain("notes"), text, usize::MAX);
         assert_eq!(matches[0].preview.as_ref(), "# Notes");
     }
@@ -600,7 +507,6 @@ mod tests {
         assert_eq!(found.preview.as_ref(), "…word word word needle and more");
         assert_eq!(&found.preview[found.highlight.clone()], "needle");
 
-        // A short line shows whole, without its indent.
         let matches = search_text(&plain("plan"), "    - the plan", usize::MAX);
         assert_eq!(matches[0].preview.as_ref(), "- the plan");
         assert_eq!(matches[0].highlight, 6..10);
@@ -614,7 +520,6 @@ mod tests {
             matches[0].preview.as_ref(),
             "…here except Plan in a heading."
         );
-        // One word longer than the lead is cut all the same.
         let line = format!("{}plan", "x".repeat(40));
         let matches = search_text(&plain("plan"), &line, usize::MAX);
         assert_eq!(
@@ -625,7 +530,6 @@ mod tests {
 
     #[test]
     fn previews_as_wide_a_lead_in_chinese_as_in_english() {
-        // Each Han character takes two columns, so half as many lead.
         let line = format!("{}需要的计划", "这是一段很长的中文笔记".repeat(4));
         let matches = search_text(&plain("计划"), &line, usize::MAX);
         let found = &matches[0];
@@ -641,12 +545,8 @@ mod tests {
     fn finds_chinese_text() {
         let text = "# 周计划\n\n本周的计划\n本周完成 Note 的搜索。";
         assert_eq!(found(&plain("计划"), text), [(0, 5..11), (2, 9..15)]);
-        // Mixed with English, case is ignored only in the English part.
         assert_eq!(found(&plain("note 的"), text), [(3, 13..21)]);
-        // Full-width letters, typed with a Chinese input method, fold their
-        // case as ASCII ones do.
         assert_eq!(found(&plain("ｎｅｏｎ"), "ＮＥＯＮ").len(), 1);
-        // 16 columns before the match fit exactly, so nothing is cut.
         let matches = search_text(&plain("搜索"), text, usize::MAX);
         assert_eq!(matches[0].preview.as_ref(), "本周完成 Note 的搜索。");
         assert_eq!(&matches[0].preview[matches[0].highlight.clone()], "搜索");
@@ -663,11 +563,8 @@ mod tests {
                 },
             )
         };
-        // A Chinese character never joins its neighbors, so a word in a
-        // run of them is whole, and so is English beside them.
         assert_eq!(found(&whole("计划"), "这个计划很好"), [(0, 6..12)]);
         assert_eq!(found(&whole("Rust"), "使用Rust编写"), [(0, 6..10)]);
-        // English letters joined to the match still rule it out.
         assert!(found(&whole("Rust"), "使用Rusty编写").is_empty());
     }
 
@@ -746,10 +643,6 @@ mod tests {
             &AtomicBool::new(false),
         );
 
-        // The first file is whole, and the second holds at least the rest of
-        // the first 7 plus one, so the matches kept are the first ones in the
-        // folder and the caller can tell the list was cut. The second file
-        // may be cut short if it starts after the first one is counted.
         let counts: Vec<_> = results.iter().map(|file| file.matches.len()).collect();
         assert_eq!(counts[0], 5);
         assert!(counts[1] >= 3);

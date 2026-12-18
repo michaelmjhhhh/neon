@@ -1,17 +1,4 @@
 #!/usr/bin/env bash
-# Write dist/appcast.xml, the update feed Sparkle reads, for the ZIP that
-# script/bundle-mac made.
-#
-#   SPARKLE_ED_PRIVATE_KEY=… script/appcast
-#
-# The feed lists only this version: Moonlit reads it from the latest release, at
-# releases/latest/download/appcast.xml, so the newest release always holds the
-# newest feed. The ZIP and the feed are signed with the EdDSA private key in
-# SPARKLE_ED_PRIVATE_KEY, as `generate_keys -x` exports it.
-#
-#   NEON_APPCAST_DOWNLOAD_URL   where the ZIP is downloaded from, by default
-#                               the asset of this version's GitHub release.
-#                               Set it to try updates from a local server.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -34,8 +21,6 @@ sign_update="$(script/fetch-sparkle)/bin/sign_update"
 signature=$(printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | "$sign_update" --ed-key-file - -p "$zip")
 length=$(stat -f %z "$zip")
 
-# A key that doesn't match the app's public key would publish an update that
-# every installed copy refuses, so check the signature as Sparkle will.
 public_key=$(/usr/libexec/PlistBuddy -c "Print :SUPublicEDKey" dist/Moonlit.app/Contents/Info.plist)
 verifier=$(mktemp -d)
 trap 'rm -rf "$verifier"' EXIT
@@ -82,6 +67,5 @@ $notes
 XML
 xmllint --noout "$feed"
 
-# Embeds the feed's own signature, which Moonlit requires (SURequireSignedFeed).
 printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | "$sign_update" --ed-key-file - --disable-signing-warning "$feed"
 echo "Wrote $feed for Moonlit $version"

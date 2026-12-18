@@ -1,8 +1,3 @@
-//! The sidebar's History view: the commits of every branch as a graph, the
-//! newest first. Each branch runs down its own lane; merges and forks bend
-//! between lanes. A commit picked in the list shows what it changed in the
-//! sheet, as a change picked in the Changes view does.
-
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -27,31 +22,22 @@ use super::{Workspace, format_count, sentence, sidebar_empty_state};
 use crate::commit_graph::{self, Edge, GraphRow, Height};
 use crate::git::{CommitInfo, GitError, RefLabel};
 
-/// The newest commits the history reads. Older ones are a Terminal task.
 const HISTORY_LIMIT: usize = 500;
-/// The most lanes drawn; lines in lanes past it are clipped.
 const MAX_LANES: usize = 6;
-/// A lane's width, in rems.
 const LANE_REMS: f32 = 0.75;
-/// A row's height, in rems: the subject, and its names and author below.
 const ROW_REMS: f32 = 2.75;
-/// How far down a row its commit's dot sits, in rems: on the subject's line,
-/// not the row's middle, so the dot marks the line that names the commit.
 const ROW_NODE_REMS: f32 = 1.0;
+const SUBJECT_LINE_REMS: f32 = 1.25;
 
-/// The history and the commit shown in the sheet.
 pub(super) struct History {
     commits: Rc<Vec<CommitInfo>>,
     graph: Rc<Vec<GraphRow>>,
     loaded: bool,
     error: Option<SharedString>,
     task: Option<Task<()>>,
-    /// A reload asked for while one ran.
     reload_queued: bool,
-    /// The commit whose changes the sheet shows, by id.
     selected: Option<String>,
     diff: Entity<DiffState>,
-    /// The commit whose patch the diff holds.
     shown: Option<String>,
     diff_error: Option<SharedString>,
     diff_task: Option<Task<()>>,
@@ -70,8 +56,7 @@ impl History {
             task: None,
             reload_queued: false,
             selected: None,
-            // The diff measures itself once painted and asks for another
-            // frame through its state; the sheet that shows it must follow.
+            // EXTERNAL(gpui-kit): Diff notifies DiffState after measuring during paint; observe it so the parent sheet re-renders.
             _diff_subscription: cx.observe(&diff, |_, _, cx| cx.notify()),
             diff,
             shown: None,
@@ -95,7 +80,6 @@ impl History {
 }
 
 impl Workspace {
-    /// Forget the history of a repository the window no longer shows.
     pub(super) fn reset_history(&mut self) {
         self.history.commits = Rc::default();
         self.history.graph = Rc::default();
@@ -105,7 +89,6 @@ impl Workspace {
         self.history.shown = None;
     }
 
-    /// Read the history again, and lay out its graph, off the main thread.
     pub(super) fn load_history(&mut self, cx: &mut Context<Self>) {
         let Some(repo) = self.changes.repo().cloned() else {
             return;
@@ -201,8 +184,6 @@ impl Workspace {
         }));
     }
 
-    /// The History view below the window controls: the branch, then the
-    /// graph.
     pub(super) fn render_history(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let header = self.render_branch_header(cx);
         let body = if let Some(error) = &self.history.error {
@@ -296,8 +277,6 @@ impl Workspace {
                     let is_selected = selected.as_deref() == Some(commit.id());
                     let is_head = commit.is_head();
                     let workspace = workspace.clone();
-                    // Branches wear their lane's color, so a name finds its
-                    // line in the graph; remotes and tags stay neutral.
                     let pills = labels(commit.refs()).into_iter().map(|label| {
                         div()
                             .flex_none()
@@ -314,8 +293,6 @@ impl Workspace {
                             })
                             .child(label.name)
                     });
-                    // Each row is laid out at the list's width, so the inset
-                    // is padding around the row, not its margin.
                     let item = ListItem::new(SharedString::from(format!("commit-{id}")))
                         .selected(is_selected)
                         .h(rem * ROW_REMS)
@@ -349,7 +326,6 @@ impl Workspace {
                                     .w(rem * LANE_REMS * lanes as f32)
                                     .h_full(),
                                 )
-                                // The subject's line centers on the dot.
                                 .child(
                                     div()
                                         .flex()
@@ -357,13 +333,13 @@ impl Workspace {
                                         .gap_0p5()
                                         .flex_1()
                                         .min_w_0()
-                                        .pt(rem * (ROW_NODE_REMS - 0.625))
+                                        .pt(rem * (ROW_NODE_REMS - SUBJECT_LINE_REMS / 2.))
                                         .child(
                                             div()
                                                 .flex()
                                                 .items_baseline()
                                                 .gap_2()
-                                                .h(rem * 1.25)
+                                                .h(rem * SUBJECT_LINE_REMS)
                                                 .min_w_0()
                                                 .text_size(crate::chrome::label_size())
                                                 .child(
@@ -403,6 +379,7 @@ impl Workspace {
                                         ),
                                 ),
                         );
+                    // EXTERNAL(gpui): uniform_list lays out each item at the full list width; inset via wrapper padding instead of margin.
                     div().px_2().child(item)
                 })
                 .collect()
@@ -414,8 +391,6 @@ impl Workspace {
         .into_any_element()
     }
 
-    /// The sheet's header while it shows a commit: its message, size, and
-    /// the way back to writing.
     pub(super) fn render_commit_header(
         &self,
         window: &Window,
@@ -460,7 +435,6 @@ impl Workspace {
                     .flex_none()
                     .items_center()
                     .gap_3()
-                    // One file's header below already gives its counts.
                     .when_some(
                         files
                             .as_ref()
@@ -510,7 +484,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The commit's changes, file by file.
     pub(super) fn render_commit_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let id = self.history.selected.as_deref().unwrap_or_default();
         if let Some(error) = &self.history.diff_error {
@@ -550,19 +523,14 @@ impl Workspace {
         }
         Diff::new(&self.history.diff)
             .soft_wrap(true)
-            // A faint tint under each changed line keeps a reworked
-            // paragraph one block, with its changed words darker inside;
-            // without it, the few unchanged words show as holes.
             .change_background(true)
             .hunk_separator(DiffHunkSeparator::LineInfo)
             .change_indicator(DiffChangeIndicator::Signs)
-            // The sheet draws the frame; the diff's own border would double it.
             .border_0()
             .size_full()
             .into_any_element()
     }
 
-    /// The sheet's footer while it shows a commit: who made it, and when.
     pub(super) fn render_commit_footer(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let now = SystemTime::now()
@@ -610,19 +578,15 @@ impl Workspace {
     }
 }
 
-/// How the graph is drawn, resolved once per frame.
 #[derive(Clone)]
 struct GraphStyle {
     lane_width: Pixels,
     stroke: Pixels,
     dot: Pixels,
-    /// The dot's distance from the row's top.
     node_y: Pixels,
     palette: [Hsla; 5],
 }
 
-/// Draw one row's lines and its commit's dot. Lines stop at the dot's edge,
-/// so HEAD's ring stays hollow on any row background.
 fn paint_row(
     row: &GraphRow,
     is_head: bool,
@@ -638,7 +602,6 @@ fn paint_row(
     };
     let color = |index: usize| style.palette[index % style.palette.len()];
     let node = point(x(row.lane), y(Height::Middle));
-    // Lanes past the column's width would draw over the subject.
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
         for Edge {
             from,
@@ -648,7 +611,6 @@ fn paint_row(
         {
             let mut start = point(x(from.0), y(from.1));
             let mut end = point(x(to.0), y(to.1));
-            // Leave the dot's area clear.
             if *from == (row.lane, Height::Middle) {
                 start.y += style.dot;
             }
@@ -660,7 +622,6 @@ fn paint_row(
             if start.x == end.x {
                 path.line_to(end);
             } else {
-                // Leave and arrive vertically, so lanes read as continuous.
                 let middle = (start.y + end.y) / 2.;
                 path.cubic_bezier_to(end, point(start.x, middle), point(end.x, middle));
             }
@@ -693,12 +654,9 @@ fn paint_row(
     });
 }
 
-/// How a name is colored in the list.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tone {
-    /// A local branch, in its lane's color.
     Lane,
-    /// A remote branch or a tag.
     Neutral,
 }
 
@@ -708,9 +666,6 @@ struct Label {
     current: bool,
 }
 
-/// The names a row shows: up to two, then how many more. A remote branch on
-/// the same commit as its local one says nothing new, so only one that
-/// differs shows: it marks where the remote is.
 fn labels(refs: &[RefLabel]) -> Vec<Label> {
     let local: Vec<&str> = refs
         .iter()
@@ -756,7 +711,6 @@ fn labels(refs: &[RefLabel]) -> Vec<Label> {
     names
 }
 
-/// How long ago `then` was: `3d` in the list, `3 days ago` in the sheet.
 fn age(now: i64, then: i64, long: bool) -> String {
     let seconds = (now - then).max(0);
     let (count, short, unit) = match seconds {

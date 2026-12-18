@@ -12,10 +12,6 @@ use crate::footnotes::FootnoteNumbers;
 use crate::inline::{InlineBuilder, InlineStyle, InlineText, literal_prefix};
 use crate::outline::{Outline, TocEntry, is_toc_marker};
 
-/// The dialect Moonlit reads: CommonMark with the extensions people expect from
-/// a Markdown editor: tables, task lists, strikethrough, footnotes, YAML
-/// front matter, and Obsidian's wikilinks. Callouts and highlights are read
-/// on top of what the parser reports.
 pub const PARSER_OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_FOOTNOTES)
     .union(Options::ENABLE_STRIKETHROUGH)
@@ -24,23 +20,15 @@ pub const PARSER_OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_GFM)
     .union(Options::ENABLE_WIKILINKS);
 
-/// A parsed Markdown document.
 #[derive(Clone, Debug, Default)]
 pub struct MarkdownDocument {
     blocks: Vec<Block>,
     outline: Outline,
-    /// Total count of each block fingerprint across `blocks`, so incremental
-    /// updates know in O(1) whether a fingerprint collides with another block.
     fingerprint_counts: Arc<HashMap<u64, u32>>,
-    /// Whether the document contained any link reference definitions.
     has_ref_defs: bool,
-    /// Whether any block is a `[TOC]` table of contents.
     has_toc: bool,
 }
 
-/// The result of an incremental document update: the new document together
-/// with the block index ranges that were replaced in the old and new
-/// documents.
 #[derive(Clone, Debug)]
 pub struct IncrementalUpdate {
     pub document: MarkdownDocument,
@@ -48,50 +36,61 @@ pub struct IncrementalUpdate {
     pub new_blocks: Range<usize>,
 }
 
+struct ParsedBlock {
+    kind: BlockKind,
+    source_range: Range<usize>,
+    has_heading: bool,
+}
+
 impl MarkdownDocument {
-    /// Parse `source` as CommonMark with the extensions people expect from a
-    /// Markdown editor: tables, task lists, strikethrough, footnotes, YAML
-    /// front matter, and Obsidian's wikilinks, callouts and highlights.
     pub fn parse(source: &str) -> Self {
         Self::parse_with_cancellation(source, || false)
             .expect("an uncancelled Markdown parse always returns a document")
     }
 
-    /// Parse while periodically checking whether the caller still needs the
-    /// result. Cancellation is checked between top-level blocks.
     pub fn parse_with_cancellation(source: &str, cancelled: impl Fn() -> bool) -> Option<Self> {
         if cancelled() {
             return None;
         }
         let mut parser = BlockParser::new(source, PARSER_OPTIONS);
 
-        let mut kinds = Vec::with_capacity(source.len() / 64 + 8);
+        let mut parsed = Vec::with_capacity(source.len() / 64 + 8);
         let mut tocs = Vec::new();
         while let Some((event, range)) = parser.events.next() {
             if cancelled() {
                 return None;
             }
-            // A paragraph that only asks for a table of contents becomes
-            // one, filled once every heading is known.
             if matches!(event, Event::Start(Tag::Paragraph))
                 && is_toc_marker(&source[range.clone()])
             {
                 parser.skip_until(TagEnd::Paragraph);
-                tocs.push(kinds.len());
-                kinds.push((BlockKind::TableOfContents(Arc::default()), range, false));
+                tocs.push(parsed.len());
+                parsed.push(ParsedBlock {
+                    kind: BlockKind::TableOfContents(Arc::default()),
+                    source_range: range,
+                    has_heading: false,
+                });
                 continue;
             }
             let headings_before = parser.headings.len();
             parser.top_block_start = range.start;
             if let Some(mut kind) = parser.block_from_event(event, range.clone()) {
-                // Notes that follow one another read as one group.
-                if let (BlockKind::Footnote(note), Some((BlockKind::Footnote(_), _, _))) =
-                    (&mut kind, kinds.last())
+                if let (
+                    BlockKind::Footnote(note),
+                    Some(ParsedBlock {
+                        kind: BlockKind::Footnote(_),
+                        ..
+                    }),
+                ) = (&mut kind, parsed.last())
                 {
                     note.starts_notes = false;
                 }
                 let has_heading = parser.headings.len() > headings_before;
-                kinds.push((kind, range, has_heading));
+                parsed.push(ParsedBlock {
+                    kind,
+                    source_range: range,
+                    has_heading,
+                });
             }
         }
 
@@ -104,26 +103,26 @@ impl MarkdownDocument {
         if has_toc {
             let entries = TocEntry::all(&outline);
             for ix in tocs {
-                kinds[ix].0 = BlockKind::TableOfContents(entries.clone());
+                parsed[ix].kind = BlockKind::TableOfContents(entries.clone());
             }
         }
         let mut occurrences = HashMap::<u64, u32>::with_capacity_and_hasher(
-            kinds.len(),
+            parsed.len(),
             Default::default(),
         );
-        let blocks = kinds
+        let blocks = parsed
             .into_iter()
-            .map(|(kind, source_range, has_heading)| {
-                let fingerprint = fingerprint(&kind);
+            .map(|item| {
+                let fingerprint = fingerprint(&item.kind);
                 let occurrence = occurrences.entry(fingerprint).or_default();
                 let id = BlockId(fingerprint_of(&(fingerprint, *occurrence as u64)));
                 *occurrence += 1;
                 Block {
                     id,
                     fingerprint,
-                    source_range,
-                    kind: Arc::new(kind),
-                    has_heading,
+                    source_range: item.source_range,
+                    kind: Arc::new(item.kind),
+                    has_heading: item.has_heading,
                 }
             })
             .collect();
@@ -136,9 +135,6 @@ impl MarkdownDocument {
         })
     }
 
-    /// Update this document from `old_source` to `new_source`, reparsing only
-    /// the blocks affected by the edit when safe and falling back to a full
-    /// parse otherwise. Produces a document identical to `Self::parse(new_source)`.
     pub fn update(&self, old_source: &str, new_source: &str) -> Self {
         let Some((edit_old, edit_new)) = diff_ranges(old_source, new_source) else {
             return self.clone();
@@ -156,12 +152,6 @@ impl MarkdownDocument {
         Self::parse(new_source)
     }
 
-    /// Try to update this document incrementally given only the changed byte
-    /// ranges and closures that fetch slices from the old and new sources.
-    ///
-    /// Returns `None` to fall back to a full parse for constructs that cross
-    /// the edited window (reference definitions, footnotes, metadata
-    /// delimiters, TOC changes, or unclosed containers).
     pub fn try_update_incremental(
         &self,
         edit_old: Range<usize>,
@@ -246,8 +236,6 @@ impl MarkdownDocument {
         if win_start > old_win_end || win_start > new_win_end || new_win_end > new_len {
             return None;
         }
-        // If the window covers most of a large document, a full parse is just
-        // as fast and avoids the sentinel work.
         if new_len > 4096 && (new_win_end - win_start) > new_len / 2 {
             return None;
         }
@@ -266,41 +254,49 @@ impl MarkdownDocument {
         }
 
         let mut parser = BlockParser::new(&new_window, PARSER_OPTIONS);
-        let mut window_kinds: Vec<(BlockKind, Range<usize>, bool)> = Vec::new();
+        let mut window_parsed: Vec<ParsedBlock> = Vec::new();
         while let Some((event, range)) = parser.events.next() {
             if matches!(event, Event::Start(Tag::Paragraph))
                 && is_toc_marker(&new_window[range.clone()])
             {
-                // Creating or editing a TOC falls back to a full parse.
                 return None;
             }
             let headings_before = parser.headings.len();
             parser.top_block_start = range.start;
             if let Some(mut kind) = parser.block_from_event(event, range.clone()) {
-                if let (BlockKind::Footnote(note), Some((BlockKind::Footnote(_), _, _))) =
-                    (&mut kind, window_kinds.last())
+                if let (
+                    BlockKind::Footnote(note),
+                    Some(ParsedBlock {
+                        kind: BlockKind::Footnote(_),
+                        ..
+                    }),
+                ) = (&mut kind, window_parsed.last())
                 {
                     note.starts_notes = false;
                 }
                 let has_heading = parser.headings.len() > headings_before;
-                let shifted = win_start + range.start..win_start + range.end;
-                window_kinds.push((kind, shifted, has_heading));
+                let source_range = win_start + range.start..win_start + range.end;
+                window_parsed.push(ParsedBlock {
+                    kind,
+                    source_range,
+                    has_heading,
+                });
             }
         }
         if parser.has_reference_definitions() {
             return None;
         }
 
-        let mut window_blocks: Vec<Block> = window_kinds
+        let mut window_blocks: Vec<Block> = window_parsed
             .into_iter()
-            .map(|(kind, source_range, has_heading)| {
-                let fp = fingerprint(&kind);
+            .map(|item| {
+                let fp = fingerprint(&item.kind);
                 Block {
                     id: BlockId(0),
                     fingerprint: fp,
-                    source_range,
-                    kind: Arc::new(kind),
-                    has_heading,
+                    source_range: item.source_range,
+                    kind: Arc::new(item.kind),
+                    has_heading: item.has_heading,
                 }
             })
             .collect();
@@ -330,31 +326,33 @@ impl MarkdownDocument {
             let mut raw = Vec::with_capacity(self.outline.headings().len() + parser.headings.len());
             for heading in self.outline.headings() {
                 if heading.source_range().start < win_start {
-                    raw.push((
-                        heading.level(),
-                        heading.text().clone(),
-                        heading.source_range(),
-                    ));
+                    raw.push(RawHeading {
+                        level: heading.level(),
+                        text: heading.text().clone(),
+                        source_range: heading.source_range(),
+                    });
                 }
             }
-            for (level, text, range) in parser.headings {
-                raw.push((level, text, win_start + range.start..win_start + range.end));
+            for heading in parser.headings {
+                raw.push(RawHeading {
+                    level: heading.level,
+                    text: heading.text,
+                    source_range: win_start + heading.source_range.start
+                        ..win_start + heading.source_range.end,
+                });
             }
             for heading in self.outline.headings() {
                 if heading.source_range().start >= old_win_end {
-                    raw.push((
-                        heading.level(),
-                        heading.text().clone(),
-                        shift_range(&heading.source_range(), delta),
-                    ));
+                    raw.push(RawHeading {
+                        level: heading.level(),
+                        text: heading.text().clone(),
+                        source_range: shift_range(&heading.source_range(), delta),
+                    });
                 }
             }
             Outline::from_headings(raw)
         };
 
-        // Fast-path check for fingerprint uniqueness: when no replaced or new
-        // block shares its fingerprint with any other block in the document,
-        // every new block has occurrence 0 and no prefix/suffix BlockId changes.
         let mut counts = (*self.fingerprint_counts).clone();
         let mut needs_id_rescan = false;
         let mut affected_fps: Vec<u64> = Vec::new();
@@ -426,13 +424,10 @@ impl MarkdownDocument {
         &self.blocks
     }
 
-    /// Every heading, at any depth, with its anchor.
     pub fn outline(&self) -> &Outline {
         &self.outline
     }
 
-    /// The index of the block containing, or else preceding, a byte offset
-    /// in the source.
     pub fn block_ix_for_offset(&self, offset: usize) -> Option<usize> {
         if self.blocks.is_empty() {
             return None;
@@ -444,12 +439,8 @@ impl MarkdownDocument {
     }
 }
 
-/// How many blocks backward/forward to walk looking for a blank-line boundary
-/// before falling back to a full parse.
 const MAX_INCREMENTAL_SEARCH: usize = 16;
 
-/// Blocks that always terminate at a blank line and cannot absorb following
-/// blocks across one.
 fn is_safe_boundary_block(kind: &BlockKind) -> bool {
     matches!(
         kind,
@@ -464,9 +455,6 @@ fn is_safe_boundary_block(kind: &BlockKind) -> bool {
     )
 }
 
-/// Whether `text` (starting at or before the newline ending the previous block
-/// and ending at the start of the next block) contains at least one blank line
-/// after its first newline.
 fn has_blank_line_after_first_newline(text: &str) -> bool {
     let bytes = text.as_bytes();
     let Some(first_nl) = memchr::memchr(b'\n', bytes) else {
@@ -486,23 +474,16 @@ fn has_blank_line_after_first_newline(text: &str) -> bool {
     false
 }
 
-/// Whether `text` has a line that could open or close a YAML metadata block:
-/// `---`, possibly after container markers, or `...`. pulldown-cmark opens one
-/// at any block start and closes it at the next such line, however far away, so
-/// a window holding one cannot be parsed alone.
+// EXTERNAL(pulldown-cmark): Opens a YAML metadata block at any `---` and closes at any distant `---` or `...`.
 fn has_metadata_delimiter(text: &str) -> bool {
-    text.split('\n').any(|line| {
-        // Openers may follow quote or list markers; closers start the line.
-        line.trim_end().ends_with("---") || line.starts_with("...")
-    })
+    text.split('\n')
+        .any(|line| line.trim_end().ends_with("---") || line.starts_with("..."))
 }
 
 fn shift_range(range: &Range<usize>, delta: isize) -> Range<usize> {
     (range.start as isize + delta) as usize..(range.end as isize + delta) as usize
 }
 
-/// The minimal byte ranges `(old_range, new_range)` where `old` and `new`
-/// differ, or `None` if they are identical.
 pub fn diff_ranges(old: &str, new: &str) -> Option<(Range<usize>, Range<usize>)> {
     if old == new {
         return None;
@@ -510,7 +491,6 @@ pub fn diff_ranges(old: &str, new: &str) -> Option<(Range<usize>, Range<usize>)>
     let (ob, nb) = (old.as_bytes(), new.as_bytes());
     let min_len = ob.len().min(nb.len());
     let mut prefix = 0;
-    // Compare 8 bytes at a time before finishing byte-by-byte.
     while prefix + 8 <= min_len && ob[prefix..prefix + 8] == nb[prefix..prefix + 8] {
         prefix += 8;
     }
@@ -531,8 +511,6 @@ pub fn diff_ranges(old: &str, new: &str) -> Option<(Range<usize>, Range<usize>)>
     Some((prefix..ob.len() - suffix, prefix..nb.len() - suffix))
 }
 
-/// Stable identity for a top-level block: its content plus how many earlier
-/// blocks had the same content. Edits elsewhere in the document keep it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BlockId(u64);
 
@@ -542,7 +520,6 @@ impl BlockId {
     }
 }
 
-/// One top-level block of a document.
 #[derive(Clone, Debug)]
 pub struct Block {
     id: BlockId,
@@ -557,12 +534,10 @@ impl Block {
         self.id
     }
 
-    /// A hash of the rendered content; equal fingerprints render identically.
     pub fn fingerprint(&self) -> u64 {
         self.fingerprint
     }
 
-    /// The byte range of the source this block was parsed from.
     pub fn source_range(&self) -> Range<usize> {
         self.source_range.clone()
     }
@@ -576,24 +551,19 @@ impl Block {
 pub enum BlockKind {
     Heading(Heading),
     Paragraph(InlineText),
-    /// A paragraph that consists of a single image.
     Image(Image),
     Code(CodeBlock),
     Quote(Vec<BlockKind>),
-    /// A block quote that opens with `[!kind]`, as in Obsidian and GitHub.
     Callout(Callout),
     List(MarkdownList),
     Table(Table),
     Footnote(Footnote),
     Html(Arc<str>),
     Rule,
-    /// YAML front matter, read as the document's properties.
     FrontMatter(Vec<Property>),
-    /// A paragraph of just `[TOC]`, shown as the document's headings.
     TableOfContents(Arc<[TocEntry]>),
 }
 
-/// A footnote's text, from a `[^label]: text` definition.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Footnote {
     label: Arc<str>,
@@ -603,20 +573,14 @@ pub struct Footnote {
 }
 
 impl Footnote {
-    /// The label as written, `craft` in `[^craft]`.
     pub fn label(&self) -> &Arc<str> {
         &self.label
     }
 
-    /// The note's number, counted in the order notes first appear, by
-    /// reference or definition, as in the HTML export. Its references show
-    /// the same number.
     pub fn number(&self) -> usize {
         self.number
     }
 
-    /// Whether this note is the first of a run of notes, so a renderer can
-    /// set the run off from the text above it.
     pub fn starts_notes(&self) -> bool {
         self.starts_notes
     }
@@ -634,13 +598,10 @@ pub struct Callout {
 }
 
 impl Callout {
-    /// The kind in lowercase, such as `note`, `tip` or `warning`. Any word is
-    /// allowed; renderers pick a look for the ones they know.
     pub fn kind(&self) -> &Arc<str> {
         &self.kind
     }
 
-    /// The text after `[!kind]` on its first line, if any.
     pub fn title(&self) -> Option<&InlineText> {
         self.title.as_ref()
     }
@@ -654,11 +615,8 @@ impl Callout {
     }
 }
 
-/// The look a callout kind shares with the kinds that mean the same, after
-/// Obsidian's groups: `hint` looks like `tip`, `error` like `danger`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CalloutTone {
-    /// Notes, and any kind not listed under another tone.
     Note,
     Tip,
     Success,
@@ -681,7 +639,6 @@ impl CalloutTone {
         }
     }
 
-    /// A lowercase name, such as `tip`, for use as a class name.
     pub fn name(self) -> &'static str {
         match self {
             Self::Note => "note",
@@ -695,8 +652,6 @@ impl CalloutTone {
     }
 }
 
-/// One `key: value` entry of the front matter. A list value is joined with
-/// commas; a nested map keeps its lines.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Property {
     key: Arc<str>,
@@ -720,7 +675,6 @@ pub struct Heading {
 }
 
 impl Heading {
-    /// 1 through 6.
     pub fn level(&self) -> u8 {
         self.level
     }
@@ -769,7 +723,6 @@ pub struct MarkdownList {
 }
 
 impl MarkdownList {
-    /// The first number of an ordered list; `None` for a bulleted list.
     pub fn start(&self) -> Option<u64> {
         self.start
     }
@@ -783,20 +736,17 @@ impl MarkdownList {
 pub struct ListItem {
     task: Option<bool>,
     children: Vec<BlockKind>,
-    /// Byte range relative to the enclosing top-level block's `source_range.start`.
     source_offset: Range<usize>,
 }
 
 impl Hash for ListItem {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        // Moving a list in the source does not change its rendered identity.
         self.task.hash(state);
         self.children.hash(state);
     }
 }
 
 impl ListItem {
-    /// `Some(checked)` for a task list item.
     pub fn task(&self) -> Option<bool> {
         self.task
     }
@@ -805,8 +755,6 @@ impl ListItem {
         &self.children
     }
 
-    /// Source bytes occupied by this item, including its marker and children,
-    /// given the enclosing top-level block's `source_range().start`.
     pub fn source_range_in(&self, block_start: usize) -> Range<usize> {
         block_start + self.source_offset.start..block_start + self.source_offset.end
     }
@@ -845,20 +793,18 @@ fn fingerprint(kind: &BlockKind) -> u64 {
     fingerprint_of(kind)
 }
 
-/// A fixed seed, so a block hashes the same in every parse.
 fn fingerprint_of(value: &impl Hash) -> u64 {
     foldhash::quality::FixedState::default().hash_one(value)
 }
 
-/// The most room reserved for a paragraph's, heading's or cell's text before
-/// reading it. Longer text grows its buffer as it goes.
 const MAX_INLINE_RESERVE: usize = 4096;
 
-/// A heading's level, text and source range, as the parser found it.
-pub(crate) type RawHeading = (u8, Arc<str>, Range<usize>);
+pub(crate) struct RawHeading {
+    pub level: u8,
+    pub text: Arc<str>,
+    pub source_range: Range<usize>,
+}
 
-/// Every heading of `source`, at any depth, built as [`BlockParser`] builds
-/// a heading block. Cancellation is checked between headings.
 pub(crate) fn scan_headings(source: &str, cancelled: impl Fn() -> bool) -> Option<Vec<RawHeading>> {
     let mut parser = BlockParser::new(source, PARSER_OPTIONS);
     while let Some((event, range)) = parser.events.next() {
@@ -869,16 +815,16 @@ pub(crate) fn scan_headings(source: &str, cancelled: impl Fn() -> bool) -> Optio
             let text = parser
                 .collect_inline_until(TagEnd::Heading(level), range.len())
                 .finish();
-            parser
-                .headings
-                .push((heading_level(level), outline_text(&text), range));
+            parser.headings.push(RawHeading {
+                level: heading_level(level),
+                text: outline_text(&text),
+                source_range: range,
+            });
         }
     }
     (!cancelled()).then_some(parser.headings)
 }
 
-/// One-item peekable wrapper around `OffsetIter` that still exposes
-/// `reference_definitions()` once parsing finishes.
 struct PeekOffsetIter<'a> {
     iter: OffsetIter<'a>,
     peeked: Option<(Event<'a>, Range<usize>)>,
@@ -901,15 +847,11 @@ impl<'a> PeekOffsetIter<'a> {
     }
 }
 
-/// Recursive descent over pulldown-cmark's event stream.
 struct BlockParser<'a> {
     source: &'a str,
     events: PeekOffsetIter<'a>,
-    /// A task marker seen inside the list item being parsed.
     pending_task: Option<bool>,
-    /// Start byte of the current top-level block, for block-relative offsets.
     top_block_start: usize,
-    /// Each heading built so far, at any depth, for the outline.
     headings: Vec<RawHeading>,
     footnote_numbers: FootnoteNumbers,
 }
@@ -934,8 +876,6 @@ impl<'a> BlockParser<'a> {
         self.footnote_numbers.number(label)
     }
 
-    /// Build the block that `event`, at `range` of the source, opens,
-    /// consuming events through its end.
     fn block_from_event(&mut self, event: Event<'a>, range: Range<usize>) -> Option<BlockKind> {
         match event {
             Event::Start(tag) => self.block_from_tag(tag, range),
@@ -962,8 +902,11 @@ impl<'a> BlockParser<'a> {
                         .collect_inline_until(TagEnd::Heading(level), range.len())
                         .finish(),
                 };
-                self.headings
-                    .push((heading.level, outline_text(&heading.text), range));
+                self.headings.push(RawHeading {
+                    level: heading.level,
+                    text: outline_text(&heading.text),
+                    source_range: range,
+                });
                 Some(BlockKind::Heading(heading))
             }
             Tag::CodeBlock(kind) => {
@@ -1021,15 +964,12 @@ impl<'a> BlockParser<'a> {
                 }))
             }
             other => {
-                // A tag this renderer has no block for: skip its contents.
                 self.skip_until(other.to_end());
                 None
             }
         }
     }
 
-    /// Child blocks of a container. Loose inline content directly inside the
-    /// container, as in a tight list item, becomes an implicit paragraph.
     fn collect_blocks_until(&mut self, end: TagEnd) -> Vec<BlockKind> {
         let mut children = Vec::new();
         loop {
@@ -1058,7 +998,6 @@ impl<'a> BlockParser<'a> {
         while let Some((event, source_range)) = self.events.next() {
             match event {
                 Event::Start(Tag::Item) => {
-                    // A marker already seen belongs to the enclosing item.
                     let enclosing_task = self.pending_task.take();
                     let children = self.collect_blocks_until(TagEnd::Item);
                     let task = self.pending_task.take();
@@ -1115,14 +1054,6 @@ impl<'a> BlockParser<'a> {
         table
     }
 
-    /// Inline events through `end`, from `source_len` bytes of source.
-    ///
-    /// Their text, stripped of markup, is nearly always shorter than its
-    /// source, so room for that much is reserved up front rather than the
-    /// text being copied again each time it outgrows its buffer. Up to
-    /// [`MAX_INLINE_RESERVE`]: a paragraph that is mostly markup, as an image
-    /// with a pasted `data:` URL, would otherwise reserve megabytes it never
-    /// uses.
     fn collect_inline_until(&mut self, end: TagEnd, source_len: usize) -> InlineBuilder {
         let mut inline = InlineBuilder::with_capacity(source_len.min(MAX_INLINE_RESERVE));
         while let Some((event, range)) = self.events.next() {
@@ -1134,7 +1065,6 @@ impl<'a> BlockParser<'a> {
         inline
     }
 
-    /// Inline events up to, but not including, the next block-level event.
     fn collect_loose_inline(&mut self) -> InlineBuilder {
         let mut inline = InlineBuilder::default();
         while self.next_is_inline() {
@@ -1178,8 +1108,6 @@ impl<'a> BlockParser<'a> {
                 inline.push_text(&superscript(number));
                 inline.pop_style(InlineStyle::FOOTNOTE);
             }
-            // A single newline breaks the line, as in Obsidian and Typora,
-            // rather than joining the lines as CommonMark does.
             Event::SoftBreak | Event::HardBreak => inline.push_hard_break(),
             Event::TaskListMarker(checked) => self.pending_task = Some(checked),
             Event::Start(Tag::Emphasis) => inline.push_style(InlineStyle::EMPHASIS),
@@ -1240,8 +1168,6 @@ fn paragraph_or_image(inline: InlineBuilder) -> BlockKind {
     }
 }
 
-/// A quote whose first line is `[!kind]`, with an optional `+` or `-` and
-/// title after it, as a callout; any other quote as it is.
 fn callout_or_quote(mut children: Vec<BlockKind>) -> BlockKind {
     let Some(BlockKind::Paragraph(first)) = children.first() else {
         return BlockKind::Quote(children);
@@ -1267,8 +1193,6 @@ fn callout_or_quote(mut children: Vec<BlockKind>) -> BlockKind {
     })
 }
 
-/// The kind of a callout whose first line is `line`, lowercased, and where
-/// its title starts: `[!Tip]- Title` is a `tip` titled from offset 8.
 pub fn callout_header(line: &str) -> Option<(Arc<str>, usize)> {
     let kind_end = line.strip_prefix("[!")?.find(']')? + 2;
     let kind = &line[2..kind_end];
@@ -1279,7 +1203,7 @@ pub fn callout_header(line: &str) -> Option<(Arc<str>, usize)> {
     {
         return None;
     }
-    // `+` and `-` fold the callout in Obsidian; the preview shows it open.
+    // EXTERNAL(obsidian): Callout headers allow an optional `+` or `-` fold marker after `[!kind]`.
     let mut title_start = kind_end + 1;
     if line[title_start..].starts_with(['+', '-']) {
         title_start += 1;
@@ -1287,7 +1211,6 @@ pub fn callout_header(line: &str) -> Option<(Arc<str>, usize)> {
     Some((kind.to_lowercase().into(), title_start))
 }
 
-/// `range` of `text` without whitespace at either end.
 fn trim_range(text: &str, range: std::ops::Range<usize>) -> std::ops::Range<usize> {
     let slice = &text[range.clone()];
     let start = range.start + (slice.len() - slice.trim_start().len());
@@ -1305,8 +1228,6 @@ pub(crate) fn quote_kind_name(kind: BlockQuoteKind) -> &'static str {
     }
 }
 
-/// The file a `[[wikilink]]` names: `Note` or `Note#Heading` is a Markdown
-/// file beside the document unless it has an extension of its own.
 pub(crate) fn wiki_target(target: &str) -> String {
     let (page, anchor) = match target.split_once('#') {
         Some((page, anchor)) => (page, Some(anchor)),
@@ -1323,16 +1244,10 @@ pub(crate) fn wiki_target(target: &str) -> String {
     url
 }
 
-/// The top-level `key: value` entries of YAML front matter. This reads the
-/// flat shape notes use, not all of YAML: an indented `- item` list joins
-/// into one value, a `|` or `>` block keeps or folds its lines, and other
-/// indented lines are kept as written.
 pub(crate) fn parse_properties(yaml: &str) -> Vec<Property> {
     struct Entry {
         key: String,
         value: String,
-        /// What joins the value's indented lines: a newline, or for a `>`
-        /// block, a space.
         joiner: &'static str,
     }
     let mut entries: Vec<Entry> = Vec::new();
@@ -1438,11 +1353,6 @@ pub(crate) fn heading_level(level: HeadingLevel) -> u8 {
     }
 }
 
-/// A heading's text as the outline names it and its anchor is made from:
-/// without note references. A note's number depends on the notes above the
-/// heading, and the outline is read from the headings alone, so it would
-/// count differently; a link to the heading must not break when a note is
-/// added above it either.
 fn outline_text(text: &InlineText) -> Arc<str> {
     let mut notes = text
         .runs()
@@ -1464,7 +1374,6 @@ fn outline_text(text: &InlineText) -> Arc<str> {
     outline.into()
 }
 
-/// `number` in superscript digits, as a note reference reads in print.
 fn superscript(number: usize) -> String {
     const DIGITS: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
     number
@@ -1495,13 +1404,10 @@ mod tests {
 
     #[test]
     fn numbers_footnotes_in_the_order_they_first_appear() {
-        // `early` is defined before any reference, so it is note 1; `b` is
-        // referenced twice and keeps one number.
         let mut source = String::from("[^early]: First.\n\nText[^b] and[^a] and[^b] and[^early].");
         for ix in 0..9 {
             source.push_str(&format!(" n[^n{ix}]"));
         }
-        // References to notes with no definition stay text, so define all.
         source.push_str("\n\n[^a]: A.\n[^b]: B.\n\nBetween.\n\n");
         for ix in 0..9 {
             source.push_str(&format!("[^n{ix}]: N{ix}.\n"));
@@ -1530,8 +1436,6 @@ mod tests {
             .map(|note| (note.label().as_ref(), note.number(), note.starts_notes()))
             .take(5)
             .collect();
-        // Each run of notes starts after other text: `early`, then `a` and
-        // `b` together, then `n0` to `n8` after "Between."
         assert_eq!(
             numbers,
             [
@@ -1561,8 +1465,6 @@ mod tests {
 
     #[test]
     fn note_references_stay_out_of_heading_anchors() {
-        // The heading's note is number 2 in the document but would be 1 to
-        // an outline read from the headings alone.
         let source = "Text[^a].\n\n## Intro[^b] and ==more==[^a]\n\n[^a]: A.\n[^b]: B.\n";
         let document = MarkdownDocument::parse(source);
         let BlockKind::Heading(heading) = document.blocks()[1].kind() else {
@@ -1773,8 +1675,6 @@ mod tests {
             .filter(|run| run.style() == InlineStyle::HIGHLIGHT)
             .map(|run| &text.text()[run.range()])
             .collect();
-        // An escaped `=` neither opens, closes, nor joins a marker; an
-        // escaped backslash leaves the marker after it alone.
         assert_eq!(highlighted, ["a==b", "c"]);
     }
 
@@ -1793,7 +1693,6 @@ mod tests {
         let text = paragraph(&kinds[0]);
         assert_eq!(&**text.text(), "==a== and &b");
         assert_eq!(&text.text()[text.runs()[0].range()], "b");
-        // Text that merely follows an ampersand is not an entity.
         assert_eq!(literal_prefix("&x==", 0..4, "&x=="), 0);
         assert_eq!(literal_prefix("&#61;==", 0..7, "==="), 0);
         assert_eq!(literal_prefix("&#61;", 0..5, "="), 1);
@@ -1961,7 +1860,6 @@ Ending paragraph.
             let updated = doc.update(base, &next);
             let full = MarkdownDocument::parse(&next);
             assert_same_document(&updated, &full, label);
-            // Reverse edit back to `base`.
             let reverted = updated.update(&next, base);
             assert_same_document(&reverted, &doc, &format!("revert {label}"));
         }

@@ -1,15 +1,7 @@
-//! Times parsing a long generated note:
-//! `cargo run --release -p markdown --example bench`.
-//!
-//! `-- <name> <seconds>` repeats one step for that long instead, to sample
-//! it with a profiler.
-
 use std::time::{Duration, Instant};
 
 use markdown::{MarkdownDocument, Outline, PARSER_OPTIONS, count_words, events};
 
-/// About 12,000 lines of mixed prose, lists, code, tables, callouts,
-/// footnotes and Chinese text.
 fn document(sections: usize) -> String {
     let mut text = String::new();
     for ix in 0..sections {
@@ -29,8 +21,6 @@ fn document(sections: usize) -> String {
     text
 }
 
-/// The median of `runs` timed runs, which shrugs off the odd run moved to
-/// an efficiency core.
 fn time(label: &str, runs: u32, mut f: impl FnMut()) {
     f();
     let mut times: Vec<Duration> = (0..runs)

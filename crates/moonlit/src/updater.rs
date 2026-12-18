@@ -1,18 +1,7 @@
-//! Software updates through Sparkle, which the release bundle embeds in
-//! `Contents/Frameworks`. Sparkle checks for updates once a day, after asking
-//! the user on the second launch, and does everything else itself: it shows
-//! the release notes, downloads and verifies the update, replaces the app and
-//! relaunches it.
-//!
-//! Builds without Sparkle, such as `cargo run`, have no updater.
-
 use gpui_kit::App;
 
 gpui_kit::actions!(moonlit, [CheckForUpdates]);
 
-/// Start Sparkle if the app bundle has it, and handle `CheckForUpdates`.
-/// Returns whether it started, so the menu shows Check for Updates only when
-/// it can.
 pub fn init(cx: &mut App) -> bool {
     #[cfg(target_os = "macos")]
     return sparkle::init(cx);
@@ -34,14 +23,11 @@ mod sparkle {
     use objc2::runtime::{AnyClass, AnyObject, Bool};
     use objc2_foundation::{NSBundle, NSString};
 
-    /// Sparkle's `SPUStandardUpdaterController`, which runs the updater for as
-    /// long as it lives.
-    struct Updater(Retained<AnyObject>);
+    struct SparkleUpdaterController(Retained<AnyObject>);
 
-    impl Global for Updater {}
+    impl Global for SparkleUpdaterController {}
 
-    /// Wait until the launch window has painted before loading Sparkle.framework.
-    const DEFER_START: Duration = Duration::from_millis(500);
+    const SPARKLE_LOAD_DELAY: Duration = Duration::from_millis(500);
 
     pub(super) fn init(cx: &mut App) -> bool {
         if !sparkle_framework_exists() {
@@ -49,20 +35,18 @@ mod sparkle {
         }
         cx.on_action(|_: &super::CheckForUpdates, cx| {
             ensure_started(cx);
-            let Some(updater) = cx.try_global::<Updater>() else {
+            let Some(updater) = cx.try_global::<SparkleUpdaterController>() else {
                 return;
             };
             let controller = &updater.0;
             let sender: Option<&AnyObject> = None;
-            // Shows Sparkle's window, or brings it forward if a check is running.
+            // SAFETY: SPUStandardUpdaterController implements `checkForUpdates:` and is invoked on the main thread.
             unsafe {
                 let _: () = msg_send![controller, checkForUpdates: sender];
             }
         });
-        // Load Sparkle after the first window is on screen so dlopen and
-        // SPUStandardUpdaterController setup stay off the launch path.
         cx.spawn(async move |cx| {
-            cx.background_executor().timer(DEFER_START).await;
+            cx.background_executor().timer(SPARKLE_LOAD_DELAY).await;
             cx.update(ensure_started);
         })
         .detach();
@@ -77,11 +61,11 @@ mod sparkle {
     }
 
     fn ensure_started(cx: &mut App) {
-        if cx.has_global::<Updater>() {
+        if cx.has_global::<SparkleUpdaterController>() {
             return;
         }
         if let Some(controller) = start_sparkle() {
-            cx.set_global(Updater(controller));
+            cx.set_global(SparkleUpdaterController(controller));
         }
     }
 

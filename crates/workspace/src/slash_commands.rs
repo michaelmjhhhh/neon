@@ -1,15 +1,3 @@
-//! Slash commands: typing `/` on an empty line opens a menu of Markdown
-//! templates, such as a list or a table, and accepting one inserts it in place
-//! of the command. Tab instead completes the command's name, so an argument
-//! can be typed before the template is inserted.
-//!
-//! Words a template leaves to fill in, such as `text` and `url` in
-//! `[text](url)`, are placeholders: the first is selected on insert, and
-//! moving the cursor into any of them selects it, so typing replaces it
-//! instead of adding to it. A placeholder is plain text once edited.
-//!
-//! This module holds the menu's state; [`crate::slash_menu`] draws it.
-
 use std::ops::Range;
 
 use gpui_kit::EntityId;
@@ -20,8 +8,9 @@ const MAX_LIST_ITEMS: usize = 50;
 const DEFAULT_TABLE_SIZE: usize = 3;
 const MAX_TABLE_COLUMNS: usize = 20;
 const MAX_TABLE_ROWS: usize = 100;
-/// Lines of a template shown in the menu's preview before it is cut short.
 const PREVIEW_LINES: usize = 8;
+const CODE_FENCE_LEN: usize = 3;
+const MAX_QUERY_LEN: usize = 32;
 
 #[derive(Clone, Copy)]
 enum Command {
@@ -57,7 +46,6 @@ impl Command {
         }
     }
 
-    /// How to give this command an argument, shown until one is typed.
     fn hint(self) -> Option<&'static str> {
         match self {
             Command::Bullet => Some("Add a count: `/bullet 5`"),
@@ -69,8 +57,6 @@ impl Command {
         }
     }
 
-    /// The template for this command with `argument`, the text after the
-    /// command name, or `None` when the argument is not valid for it.
     fn template(self, argument: &str) -> Option<Template> {
         match self {
             Command::Bullet => list(argument, "Bulleted list", |_| "- ".into()),
@@ -81,8 +67,7 @@ impl Command {
                 Some(Template::fields("Link", "[text](url)", &["text", "url"]))
             }
             Command::Image if argument.is_empty() => Some(Template {
-                // An image right under text joins its paragraph and is not
-                // shown as an image of its own.
+                // EXTERNAL(commonmark): Without a preceding blank line, an image line joins the previous paragraph instead of forming a standalone block.
                 blank_line_before: true,
                 ..Template::fields("Image", "![alt text](path)", &["alt text", "path"])
             }),
@@ -92,18 +77,13 @@ impl Command {
     }
 }
 
-/// Text to insert, and the range within it to select afterwards.
 #[derive(Debug, Clone, PartialEq)]
 struct Template {
-    /// The argument as it will be applied, completed from what was typed:
-    /// `/table 4` is listed as `/table 4x3`.
     argument: Option<String>,
     detail: String,
     text: String,
     selection: Range<usize>,
-    /// Words to fill in after the selected one.
     placeholders: Vec<Range<usize>>,
-    /// Whether the template needs a blank line above it to stand alone.
     blank_line_before: bool,
 }
 
@@ -119,8 +99,6 @@ impl Template {
         }
     }
 
-    /// A template with words to fill in, found in `text` in order: the
-    /// first is selected, the rest are placeholders.
     fn fields(detail: &str, text: &str, fields: &[&str]) -> Self {
         let mut from = 0;
         let mut ranges = fields.iter().map(|field| {
@@ -135,7 +113,6 @@ impl Template {
     }
 }
 
-/// `count` list items, three by default, with the cursor in the first.
 fn list(argument: &str, detail: &str, marker: impl Fn(usize) -> String) -> Option<Template> {
     let count = if argument.is_empty() {
         DEFAULT_LIST_ITEMS
@@ -156,16 +133,14 @@ fn list(argument: &str, detail: &str, marker: impl Fn(usize) -> String) -> Optio
     Some(template)
 }
 
-/// A fenced code block. Without a language the cursor waits after the
-/// opening fence for one; with a language it goes inside the block.
 fn code(language: &str) -> Option<Template> {
     if language.contains(char::is_whitespace) || language.contains('`') {
         return None;
     }
     let cursor = if language.is_empty() {
-        3
+        CODE_FENCE_LEN
     } else {
-        4 + language.len()
+        CODE_FENCE_LEN + language.len() + 1
     };
     let detail = if language.is_empty() {
         "Code block".into()
@@ -177,9 +152,6 @@ fn code(language: &str) -> Option<Template> {
     Some(template)
 }
 
-/// A table of `columns` x `rows` body rows under a header row, with the
-/// first header cell selected. Either size may be left out while typing:
-/// `4`, `4x` and `4x3` are all four columns and three rows.
 fn table(argument: &str) -> Option<Template> {
     let size = |digits: &str| -> Option<usize> {
         if digits.is_empty() {
@@ -215,15 +187,12 @@ fn table(argument: &str) -> Option<Template> {
     Some(template)
 }
 
-/// A template on offer in the menu, with the label it is listed under.
 struct Match {
     command: Command,
     label: String,
     template: Template,
 }
 
-/// The templates matching `query`, the text typed after `/`. The command
-/// name matches by prefix; an argument, after a space, needs the full name.
 fn matching(query: &str) -> Vec<Match> {
     let (name, argument) = match query.split_once(' ') {
         Some((name, argument)) => (name, Some(argument.trim())),
@@ -250,9 +219,6 @@ fn matching(query: &str) -> Vec<Match> {
         .collect()
 }
 
-/// The command written out for `template`, as Tab completes it. Without an
-/// argument a space follows the name, ready for one; an argument typed in
-/// part is filled in, so `/table 4` becomes `/table 4x3`.
 fn command_line(command: Command, template: &Template) -> String {
     match &template.argument {
         Some(argument) => format!("/{} {argument}", command.name()),
@@ -260,8 +226,6 @@ fn command_line(command: Command, template: &Template) -> String {
     }
 }
 
-/// The menu's preview of a template: its Markdown source, cut short when
-/// long.
 fn preview(template: &Template) -> String {
     let mut lines: Vec<&str> = template.text.lines().take(PREVIEW_LINES + 1).collect();
     if lines.len() > PREVIEW_LINES {
@@ -271,23 +235,17 @@ fn preview(template: &Template) -> String {
     lines.join("\n")
 }
 
-/// A slash command being typed: where its `/` is, and the indentation before
-/// it, which continues on every line of the inserted template.
 struct Invocation<'a> {
     start: usize,
     indent: &'a str,
     query: &'a str,
 }
 
-/// The slash command `line_before_cursor` ends in, if any. Only a `/` that
-/// follows nothing but indentation counts, so paths and URLs in prose do not
-/// open the menu.
 fn invocation(line_before_cursor: &str, line_start: usize) -> Option<Invocation<'_>> {
     let trimmed = line_before_cursor.trim_start();
     let indent = &line_before_cursor[..line_before_cursor.len() - trimmed.len()];
     let query = trimmed.strip_prefix('/')?;
-    // The menu filters by name, then takes one argument: `/table 4x5`.
-    if query.starts_with(' ') || query.matches(' ').count() > 1 || query.len() > 32 {
+    if query.starts_with(' ') || query.matches(' ').count() > 1 || query.len() > MAX_QUERY_LEN {
         return None;
     }
     Some(Invocation {
@@ -297,17 +255,12 @@ fn invocation(line_before_cursor: &str, line_start: usize) -> Option<Invocation<
     })
 }
 
-/// Whether line `row` of `text` is inside a fenced code block, where `/` is
-/// code rather than a command.
 pub(crate) fn in_code_block(text: &Rope, row: usize) -> bool {
     let mut fence = None;
     for_each_line_above(text, row, |_, line| step_fence(&mut fence, line.chars()));
     fence.is_some()
 }
 
-/// Call `f` with the index and text of each line above `row`, its line break
-/// included. Reading the rope's chunks rather than slicing out each line
-/// takes a 10 MB document from about 180 ms to under 20.
 pub(crate) fn for_each_line_above(text: &Rope, row: usize, mut f: impl FnMut(usize, &str)) {
     let mut line = String::new();
     let mut ix = 0;
@@ -323,8 +276,6 @@ pub(crate) fn for_each_line_above(text: &Rope, row: usize, mut f: impl FnMut(usi
     }
 }
 
-/// Advance `fence`, the marker and length of the open code fence, past one
-/// line given as its `chars`.
 pub(crate) fn step_fence(fence: &mut Option<(char, usize)>, chars: impl Iterator<Item = char>) {
     let mut chars = chars.skip_while(|ch| *ch == ' ' || *ch == '\t').peekable();
     let marker = match chars.peek() {
@@ -335,7 +286,7 @@ pub(crate) fn step_fence(fence: &mut Option<(char, usize)>, chars: impl Iterator
     while chars.next_if_eq(&marker).is_some() {
         len += 1;
     }
-    if len < 3 {
+    if len < CODE_FENCE_LEN {
         return;
     }
     match *fence {
@@ -349,70 +300,47 @@ pub(crate) fn step_fence(fence: &mut Option<(char, usize)>, chars: impl Iterator
     }
 }
 
-/// A template on offer in the menu.
 #[derive(Debug, Clone)]
 pub(crate) struct MenuItem {
     pub(crate) label: String,
-    /// The length of the label's start that matches what was typed.
     pub(crate) matched: usize,
     pub(crate) detail: String,
-    /// The template's Markdown source, cut short when long.
     pub(crate) preview: String,
-    /// How to give the command an argument, until one is typed. Text in
-    /// backticks is an example to type.
     pub(crate) hint: Option<&'static str>,
-    /// The text accepting the item replaces: the command typed, and the line
-    /// break before it when the template needs a blank line above.
     range: Range<usize>,
-    /// The template, indented like the command.
     text: String,
-    /// The range of the inserted template to select.
     selection: Range<usize>,
-    /// The ranges of the inserted template's placeholders.
     placeholders: Vec<Range<usize>>,
-    /// What replaces `range` when the item is accepted with Tab: the command
-    /// written out, such as `/table `, ready for an argument.
     command: String,
 }
 
-/// The edit accepting a menu item makes.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Edit {
     pub(crate) range: Range<usize>,
     pub(crate) text: String,
-    /// The range to select afterwards; `None` leaves the cursor after `text`.
     pub(crate) selection: Option<Range<usize>>,
-    /// The placeholders left in `text` once it is inserted, the selected
-    /// one included.
     pub(crate) placeholders: Vec<Range<usize>>,
 }
 
-/// The menu open over an editor.
 struct OpenMenu {
     editor: EntityId,
-    /// Where the command's `/` is.
     start: usize,
-    /// Empty when nothing matches; the menu stays open, hidden, so further
-    /// typing or a deletion can bring matches back.
     items: Vec<MenuItem>,
     selected: usize,
 }
 
-/// Placeholders left by an inserted template that have not been edited.
+struct Placeholder {
+    range: Range<usize>,
+    text: String,
+}
+
 struct Placeholders {
     editor: EntityId,
-    /// Each placeholder's range and its text. An edit that changes the text
-    /// drops it.
-    ranges: Vec<(Range<usize>, String)>,
-    /// The text's length and the cursor when last seen, to tell an edit,
-    /// which shifts the ranges after it, from a cursor move.
+    entries: Vec<Placeholder>,
     len: usize,
     cursor: usize,
 }
 
-/// The slash menu's state: the templates on offer for the command being
-/// typed, which one is highlighted, and the placeholders of the last one
-/// inserted.
 #[derive(Default)]
 pub(crate) struct SlashMenu {
     open: Option<OpenMenu>,
@@ -420,10 +348,6 @@ pub(crate) struct SlashMenu {
 }
 
 impl SlashMenu {
-    /// Follow an edit or a cursor move in `editor`. An edit that leaves a
-    /// lone `/` before the cursor opens the menu; while it is open, each
-    /// edit or move refines it, and leaving the command closes it. Returns
-    /// whether the menu changed.
     pub(crate) fn update(
         &mut self,
         editor: EntityId,
@@ -433,18 +357,15 @@ impl SlashMenu {
     ) -> bool {
         let was_open = self.open.is_some();
         let open_here = self.open.as_ref().is_some_and(|menu| menu.editor == editor);
-        // Closed, only a `/` just typed can open it, so most keystrokes and
-        // cursor moves skip reading the line. `/` is ASCII, so its byte is a
-        // whole character.
         let slash_before = cursor > 0 && text.get_byte(cursor - 1) == Some(b'/');
         if !open_here && !(edited && slash_before) {
             return self.open.take().is_some();
         }
         self.open = match items_at(text, cursor) {
-            Some((start, fresh, items)) if open_here || (edited && fresh) => Some(OpenMenu {
+            Some(found) if open_here || (edited && found.is_fresh) => Some(OpenMenu {
                 editor,
-                start,
-                items,
+                start: found.start,
+                items: found.items,
                 selected: 0,
             }),
             _ => None,
@@ -452,14 +373,10 @@ impl SlashMenu {
         was_open || self.open.is_some()
     }
 
-    /// Close the menu. Returns whether it was open.
     pub(crate) fn close(&mut self) -> bool {
         self.open.take().is_some()
     }
 
-    /// The menu shown over `editor`: where the command's `/` is, the items,
-    /// and which one is highlighted. `None` when it is closed or has nothing
-    /// to offer.
     pub(crate) fn shown(&self, editor: EntityId) -> Option<(usize, &[MenuItem], usize)> {
         self.open
             .as_ref()
@@ -467,7 +384,6 @@ impl SlashMenu {
             .map(|menu| (menu.start, menu.items.as_slice(), menu.selected))
     }
 
-    /// Highlight the item `delta` rows away, wrapping around the ends.
     pub(crate) fn move_selection(&mut self, delta: isize) {
         if let Some(menu) = self.open.as_mut().filter(|menu| !menu.items.is_empty()) {
             let len = menu.items.len() as isize;
@@ -481,9 +397,6 @@ impl SlashMenu {
         }
     }
 
-    /// The edit accepting the highlighted item makes. Enter inserts its
-    /// template and closes the menu; Tab, with `complete`, writes out its
-    /// command and keeps the menu open for an argument.
     pub(crate) fn accept(&mut self, complete: bool) -> Option<Edit> {
         let menu = self.open.as_ref()?;
         let item = menu.items.get(menu.selected)?;
@@ -515,8 +428,6 @@ impl SlashMenu {
         Some(edit)
     }
 
-    /// Remember the placeholders an accepted template left in `editor`,
-    /// once its edit has made the text `text` with the cursor at `cursor`.
     pub(crate) fn track_placeholders(
         &mut self,
         editor: EntityId,
@@ -524,24 +435,21 @@ impl SlashMenu {
         cursor: usize,
         placeholders: Vec<Range<usize>>,
     ) {
-        let ranges: Vec<_> = placeholders
+        let entries: Vec<_> = placeholders
             .into_iter()
-            .map(|range| (range.clone(), text.slice(range).to_string()))
+            .map(|range| Placeholder {
+                text: text.slice(range.clone()).to_string(),
+                range,
+            })
             .collect();
-        self.placeholders = (!ranges.is_empty()).then(|| Placeholders {
+        self.placeholders = (!entries.is_empty()).then(|| Placeholders {
             editor,
-            ranges,
+            entries,
             len: text.len(),
             cursor,
         });
     }
 
-    /// Follow an edit or a cursor move in `editor` for the placeholders. An
-    /// edit shifts the placeholders after it and drops any it changed; a
-    /// cursor moved into one from outside it, or by a `click` anywhere in
-    /// it, with nothing selected, returns its range to select. A key that
-    /// moves the cursor within it, as Left or Right collapsing the
-    /// selection does, leaves it alone, so the cursor can always get out.
     pub(crate) fn touch_placeholder(
         &mut self,
         editor: EntityId,
@@ -555,46 +463,50 @@ impl SlashMenu {
             self.placeholders = None;
             return None;
         }
-        // An edit ends at the cursor, so text from where it ended in the old
-        // text on moves by the change in length.
         let delta = text.len() as isize - placeholders.len as isize;
         let edit_end = cursor as isize - delta;
-        for (range, _) in &mut placeholders.ranges {
-            if range.start as isize >= edit_end {
-                range.start = (range.start as isize + delta) as usize;
-                range.end = (range.end as isize + delta) as usize;
+        for entry in &mut placeholders.entries {
+            if entry.range.start as isize >= edit_end {
+                entry.range.start = (entry.range.start as isize + delta) as usize;
+                entry.range.end = (entry.range.end as isize + delta) as usize;
             }
         }
-        placeholders.ranges.retain(|(range, word)| {
-            range.end <= text.len()
-                && text.is_char_boundary(range.start)
-                && text.is_char_boundary(range.end)
-                && text.slice(range.clone()).chars().eq(word.chars())
+        placeholders.entries.retain(|entry| {
+            entry.range.end <= text.len()
+                && text.is_char_boundary(entry.range.start)
+                && text.is_char_boundary(entry.range.end)
+                && text
+                    .slice(entry.range.clone())
+                    .chars()
+                    .eq(entry.text.chars())
         });
         let moved = delta == 0 && cursor != placeholders.cursor;
         let previous = std::mem::replace(&mut placeholders.cursor, cursor);
         placeholders.len = text.len();
         let entered = placeholders
-            .ranges
+            .entries
             .iter()
-            .map(|(range, _)| range.clone())
+            .map(|entry| entry.range.clone())
             .find(|range| range.contains(&cursor) || range.end == cursor)
             .filter(|range| {
                 moved
                     && selection.is_empty()
                     && (click || !(range.start..=range.end).contains(&previous))
             });
-        if placeholders.ranges.is_empty() {
+        if placeholders.entries.is_empty() {
             self.placeholders = None;
         }
         entered
     }
 }
 
-/// The menu items for the slash command ending at `cursor`, with where its
-/// `/` is and whether nothing follows the `/` yet, or `None` when the cursor
-/// is not in a slash command.
-fn items_at(text: &Rope, cursor: usize) -> Option<(usize, bool, Vec<MenuItem>)> {
+struct SlashItems {
+    start: usize,
+    is_fresh: bool,
+    items: Vec<MenuItem>,
+}
+
+fn items_at(text: &Rope, cursor: usize) -> Option<SlashItems> {
     let point = text.offset_to_point(cursor);
     let line_start = text.line_start_offset(point.row);
     let line = text.slice(line_start..cursor).to_string();
@@ -630,7 +542,6 @@ fn items_at(text: &Rope, cursor: usize) -> Option<(usize, bool, Vec<MenuItem>)> 
                 };
                 let indent = format!("\n{}", invocation.indent);
                 let new_text = format!("{prefix}{}", template.text.replace('\n', &indent));
-                // The text from `start` up to the `/` stays as it was.
                 let kept = text.slice(start..invocation.start).to_string();
                 let place = |range: &Range<usize>| {
                     let range = indented(&template.text, range.clone(), invocation.indent);
@@ -661,18 +572,19 @@ fn items_at(text: &Rope, cursor: usize) -> Option<(usize, bool, Vec<MenuItem>)> 
             },
         )
         .collect();
-    Some((invocation.start, invocation.query.is_empty(), items))
+    Some(SlashItems {
+        start: invocation.start,
+        is_fresh: invocation.query.is_empty(),
+        items,
+    })
 }
 
-/// `selection` in `text`, moved past the indentation added to each line
-/// before it.
 fn indented(text: &str, selection: Range<usize>, indent: &str) -> Range<usize> {
     let shift = text[..selection.start].matches('\n').count() * indent.len();
     selection.start + shift..selection.end + shift
 }
 
 #[cfg(test)]
-// A placeholder list of one range is meant, not the numbers in it.
 #[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
@@ -738,10 +650,10 @@ mod tests {
         assert_eq!(preview.matches("- ").count(), PREVIEW_LINES);
         assert!(preview.ends_with('…'));
         let rope = Rope::from("/table");
-        let (_, _, items) = items_at(&rope, rope.len()).unwrap();
+        let items = items_at(&rope, rope.len()).unwrap().items;
         assert_eq!(items[0].hint, Command::Table.hint());
         let rope = Rope::from("/table 4");
-        let (_, _, items) = items_at(&rope, rope.len()).unwrap();
+        let items = items_at(&rope, rope.len()).unwrap().items;
         assert_eq!(items[0].hint, None);
     }
 
@@ -779,8 +691,6 @@ mod tests {
         EntityId::from(1u64)
     }
 
-    /// A menu opened by typing `/` at the end of `text`'s first part, then
-    /// refined by typing the rest.
     fn typed(before: &str, after: &str) -> SlashMenu {
         let mut menu = SlashMenu::default();
         let text = Rope::from(before);
@@ -794,7 +704,6 @@ mod tests {
     fn a_typed_slash_opens_the_menu_and_leaving_closes_it() {
         let mut menu = SlashMenu::default();
         let text = Rope::from("/");
-        // A cursor move onto a lone `/` does not open it; typing one does.
         assert!(!menu.update(editor(), &text, 1, false));
         assert!(menu.update(editor(), &text, 1, true));
         assert_eq!(menu.shown(editor()).unwrap().1.len(), Command::ALL.len());
@@ -876,8 +785,6 @@ mod tests {
         assert_eq!(words, ["Column 2", "Column 3"]);
     }
 
-    /// A menu tracking the placeholders of `[text](url)` inserted with
-    /// `text` selected, as accepting `/link` leaves it.
     fn link_inserted() -> (SlashMenu, Rope) {
         let mut menu = SlashMenu::default();
         let text = Rope::from("[text](url)");
@@ -888,7 +795,6 @@ mod tests {
     #[test]
     fn moving_into_a_placeholder_selects_it() {
         let (mut menu, text) = link_inserted();
-        // Right collapses the selected `text` to its end and stays put.
         assert_eq!(
             menu.touch_placeholder(editor(), &text, 5, 5..5, false),
             None
@@ -901,7 +807,6 @@ mod tests {
             menu.touch_placeholder(editor(), &text, 7, 7..7, false),
             Some(7..10)
         );
-        // Selecting it puts the cursor at its end; Right then leaves it.
         assert_eq!(
             menu.touch_placeholder(editor(), &text, 10, 7..10, false),
             None
@@ -910,7 +815,6 @@ mod tests {
             menu.touch_placeholder(editor(), &text, 11, 11..11, false),
             None
         );
-        // A click inside selects it even from its edge.
         assert_eq!(
             menu.touch_placeholder(editor(), &text, 1, 1..1, false),
             Some(1..5)
@@ -923,7 +827,6 @@ mod tests {
             menu.touch_placeholder(editor(), &text, 11, 11..11, false),
             None
         );
-        // Coming back selects it again, and so does going back to `text`.
         assert_eq!(
             menu.touch_placeholder(editor(), &text, 9, 9..9, false),
             Some(7..10)
@@ -937,7 +840,6 @@ mod tests {
     #[test]
     fn placeholders_follow_edits_before_them() {
         let (mut menu, _) = link_inserted();
-        // `text` is replaced with `Note docs`, ending at the cursor.
         let text = Rope::from("[Note docs](url)");
         assert_eq!(
             menu.touch_placeholder(editor(), &text, 10, 10..10, false),
@@ -947,7 +849,6 @@ mod tests {
             menu.touch_placeholder(editor(), &text, 12, 12..12, false),
             Some(12..15)
         );
-        // `Note docs` is plain text now.
         assert_eq!(
             menu.touch_placeholder(editor(), &text, 16, 16..16, false),
             None
