@@ -31,6 +31,7 @@ Groups, in this order:
 
 ### Changed
 
+- Refine the sidebar toggle animation with a snappier asymmetric spring, subtle sheet-over-sidebar parallax and edge shadow, smoothstep fading, and continuous tab-strip motion.
 - Group the Editor, Split, and Preview buttons in the title bar inside a compact segmented control, center the bar vertically, and align Settings with the document sheet's right edge.
 
 ### Removed

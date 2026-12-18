@@ -162,11 +162,15 @@ pub(crate) const SIDEBAR_WIDTH_REMS: f32 = 15.;
 /// Five 24-point buttons, gaps and insets fit within the minimum.
 pub(crate) const SIDEBAR_MIN_WIDTH_REMS: f32 = 12.;
 const SIDEBAR_MAX_WIDTH_REMS: f32 = 22.;
-/// How the sidebar slides open and closed: critically damped, so the sheet
-/// never pushes past its resting edge, and settled within about half a
-/// pixel of the sidebar.
-const SIDEBAR_SPRING: motion::Spring =
-    motion::Spring::new(Duration::from_millis(350)).with_epsilon(0.002);
+/// How the sidebar slides open and closed: critically damped so the sheet
+/// never overshoots its resting edge, closing slightly faster than it opens
+/// and settling within about a pixel of the sidebar.
+const SIDEBAR_OPEN_SPRING: motion::Spring =
+    motion::Spring::new(Duration::from_millis(250)).with_epsilon(0.004);
+const SIDEBAR_CLOSE_SPRING: motion::Spring =
+    motion::Spring::new(Duration::from_millis(210)).with_epsilon(0.004);
+/// Horizontal parallax tuck for the sidebar as the sheet glides across it, in rems.
+const SIDEBAR_PARALLAX_REMS: f32 = 1.25;
 /// The editor's widest measure when it has the sheet to itself, in
 /// characters of the editor font: room for prose and most code, short
 /// enough that the eye finds the next line, as Obsidian's readable line
@@ -3312,10 +3316,16 @@ impl Workspace {
         } else {
             rem * 0.5
         };
-        // The strip follows the sheet, including while the sidebar slides.
-        // Keep the toggle beside the window controls when the sidebar closes.
-        let sidebar_end = self.sidebar_width(window, cx) * self.sidebar_shown;
-        let toggle_area = (sidebar_end - leading).max(rem * 2.);
+        // Interpolate between open and closed widths across the full spring
+        // travel so the tab strip never hits a mid-slide clamp wall.
+        let closed_toggle = rem * 2.;
+        let open_toggle = (self.sidebar_width(window, cx) - leading).max(closed_toggle);
+        let toggle_area = closed_toggle + (open_toggle - closed_toggle) * self.sidebar_shown;
+        let toggle_area = if self.sidebar_sliding() {
+            toggle_area.round()
+        } else {
+            toggle_area
+        };
         let is_dirty = self.tab().document.is_dirty() && !self.showing_diff();
         let save_label = if self.tab().document.path().is_some() {
             "Save"
@@ -3480,12 +3490,15 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The sidebar part way open. It slides in from the window's edge at its
-    /// full width, cut off where it ends, so its rows keep their layout, and
-    /// fades as it goes. On its way out it takes no clicks.
+    /// The sidebar part way open. The sheet glides across it while the sidebar
+    /// keeps its full width and tucks slightly left with a shaped fade, so its
+    /// rows never reflow and leading icons appear immediately. On its way out
+    /// it takes no clicks.
     fn render_sliding_panes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let shown = self.sidebar_shown;
         let width = self.sidebar_width(window, cx);
+        let slot_width = (width * shown).round();
+        let drift = (window.rem_size() * SIDEBAR_PARALLAX_REMS * (1. - shown)).round();
         div()
             .flex()
             .size_full()
@@ -3494,16 +3507,16 @@ impl Workspace {
                     .relative()
                     .flex_none()
                     .h_full()
-                    .w(width * shown)
+                    .w(slot_width)
                     .overflow_hidden()
                     .child(
                         div()
                             .absolute()
                             .top_0()
-                            .right_0()
+                            .left(-drift)
                             .h_full()
                             .w(width)
-                            .opacity(shown)
+                            .opacity(sidebar_opacity(shown))
                             .child(
                                 self.sidebar
                                     .clone()
@@ -3815,13 +3828,19 @@ impl Workspace {
             ),
         };
         let theme = cx.theme();
+        let inset = window.rem_size() * SHEET_INSET_REMS;
+        let leading_inset = if self.sidebar_sliding() {
+            (inset * (1. - self.sidebar_shown)).round()
+        } else {
+            inset * (1. - self.sidebar_shown)
+        };
         div()
             .size_full()
             .min_w_0()
-            .pr(window.rem_size() * SHEET_INSET_REMS)
-            .pb(window.rem_size() * SHEET_INSET_REMS)
+            .pr(inset)
+            .pb(inset)
             // The sidebar's rows already end one inset short of its edge.
-            .pl(window.rem_size() * SHEET_INSET_REMS * (1. - self.sidebar_shown))
+            .pl(leading_inset)
             .child(
                 div()
                     .flex()
@@ -3831,6 +3850,17 @@ impl Workspace {
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.background)
+                    .when(self.sidebar_sliding(), |this| {
+                        let peak = 4. * self.sidebar_shown * (1. - self.sidebar_shown);
+                        let alpha = if theme.is_dark() { 0.22 } else { 0.07 } * peak;
+                        this.shadow(vec![gpui_kit::BoxShadow {
+                            color: gpui_kit::black().opacity(alpha),
+                            offset: gpui_kit::point(gpui_kit::px(-6.), gpui_kit::px(0.)),
+                            blur_radius: gpui_kit::px(12.),
+                            spread_radius: gpui_kit::px(-4.),
+                            inset: false,
+                        }])
+                    })
                     .overflow_hidden()
                     .children(header)
                     .child(div().flex_1().min_h_0().child(panes))
@@ -3919,10 +3949,15 @@ impl Render for Workspace {
         }
         // Settings cover the sidebar, so it changes there unseen.
         let travel = !self.settings_open;
+        let spring = if self.sidebar_visible {
+            SIDEBAR_OPEN_SPRING
+        } else {
+            SIDEBAR_CLOSE_SPRING
+        };
         self.sidebar_shown = motion::spring(
             "sidebar-shown",
             sidebar_target(self.sidebar_visible),
-            SIDEBAR_SPRING.with_travel(travel),
+            spring.with_travel(travel),
             window,
             cx,
         )
@@ -4147,12 +4182,12 @@ fn fullscreen_corners() -> [gpui_kit::Div; 4] {
 
 /// The title bar keeps the toggle in the same position in both states.
 fn sidebar_toggle(sidebar_visible: bool, cx: &Context<Workspace>) -> Button {
-    let (id, icon, label) = if sidebar_visible {
-        ("hide-sidebar", IconName::PanelLeftClose, "Hide sidebar")
+    let (icon, label) = if sidebar_visible {
+        (IconName::PanelLeftClose, "Hide sidebar")
     } else {
-        ("show-sidebar", IconName::PanelLeftOpen, "Show sidebar")
+        (IconName::PanelLeftOpen, "Show sidebar")
     };
-    crate::chrome::icon_button(id, icon, label, &ToggleSidebar, false, cx).on_click(
+    crate::chrome::icon_button("toggle-sidebar", icon, label, &ToggleSidebar, false, cx).on_click(
         cx.listener(|this, _, window, cx| this.toggle_sidebar(&ToggleSidebar, window, cx)),
     )
 }
@@ -4210,6 +4245,13 @@ fn icon_slot() -> gpui_kit::Div {
 /// Where the sidebar's spring rests: 1 open, 0 closed.
 fn sidebar_target(visible: bool) -> f32 {
     if visible { 1. } else { 0. }
+}
+
+/// Smoothstep opacity for the sliding sidebar: clears narrow slivers early on
+/// close and reaches full crispness before the spring finishes settling.
+fn sidebar_opacity(shown: f32) -> f32 {
+    let t = ((shown - 0.18) / (0.78 - 0.18)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
 }
 
 fn quiet_resize_handle() -> ResizeHandleRenderer {
