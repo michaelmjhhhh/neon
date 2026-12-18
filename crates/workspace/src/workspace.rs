@@ -3373,7 +3373,6 @@ impl Workspace {
         } else {
             theme.background
         };
-        let segment_active_border = theme.border;
         let segment_track_bg = theme.tab_bar_segmented;
         let active_fg = theme.foreground;
 
@@ -3430,12 +3429,6 @@ impl Workspace {
                                 )
                                 .w_7()
                                 .rounded(segment_radius)
-                                .border_1()
-                                .border_color(if current {
-                                    segment_active_border
-                                } else {
-                                    gpui_kit::transparent_black()
-                                })
                                 .when(current, |this| {
                                     this.bg(segment_active_bg).text_color(active_fg)
                                 })
