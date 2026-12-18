@@ -3366,12 +3366,22 @@ impl Workspace {
                 .disabled(self.is_busy())
                 .on_click(cx.listener(|this, _, window, cx| this.save(&Save, window, cx)))
         });
+        let theme = cx.theme();
+        let segment_radius = (theme.radius - rem * 0.125).max(Pixels::ZERO);
+        let segment_active_bg = if theme.is_dark() {
+            theme.accent
+        } else {
+            theme.background
+        };
+        let segment_track_bg = theme.tab_bar_segmented;
+        let active_fg = theme.foreground;
+
         TitleBar::new()
             .h(rem * TITLE_BAR_REMS)
             .pl(leading)
-            .pr_2()
+            .pr(rem * SHEET_INSET_REMS)
             .bg(gpui_kit::transparent_black())
-            .border_color(gpui_kit::transparent_black())
+            .border_b_0()
             .child(
                 div()
                     .flex()
@@ -3388,8 +3398,10 @@ impl Workspace {
                     .child(self.render_tab_strip(window, cx)),
             )
             .child(
-                // Save stands apart from the icon row: it acts on the
-                // document, the icons on the view and the app.
+                // Save acts on the document, the segmented switch on the layout,
+                // and Zen/Settings on the window and app. Equal gaps separate
+                // the three groups without a vertical divider competing with
+                // the switch's own edge.
                 div()
                     .flex()
                     .flex_none()
@@ -3398,16 +3410,13 @@ impl Workspace {
                     // One stable slot for Save… and its spinner. Empty space stays draggable.
                     .child(div().flex().justify_end().w_24().children(save_button))
                     .child(
-                        // The layouts, Zen and Settings share one row at one
-                        // spacing, so the icons fall on an even rhythm. Quiet
-                        // icon buttons, not a filled track: only the current
-                        // layout carries a fill and full contrast, so the row
-                        // never outweighs the title. The gap keeps a hovered
-                        // neighbor's fill from merging with the current one.
                         div()
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .gap_0p5()
+                            .p_0p5()
+                            .rounded(theme.radius)
+                            .bg(segment_track_bg)
                             .children(LayoutMode::ALL.map(|mode| {
                                 let current = !self.showing_diff() && mode == self.layout;
                                 crate::chrome::icon_button(
@@ -3418,20 +3427,24 @@ impl Workspace {
                                     current,
                                     cx,
                                 )
+                                .w_7()
+                                .rounded(segment_radius)
+                                .when(current, |this| {
+                                    this.bg(segment_active_bg).text_color(active_fg)
+                                })
                                 .toggled(current)
                                 .on_click(cx.listener(
                                     move |this, _, window, cx| {
                                         this.show_layout(mode, window, cx);
                                     },
                                 ))
-                            }))
-                            .child(
-                                div()
-                                    .w_px()
-                                    .h_4()
-                                    .mx_1()
-                                    .bg(crate::chrome::divider_color(cx)),
-                            )
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
                             .child(zen_mode::enter_zen_button(cx))
                             .child(
                                 crate::chrome::icon_button(

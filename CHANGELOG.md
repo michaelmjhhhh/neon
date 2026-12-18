@@ -29,6 +29,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Changed
+
+- Group the Editor, Split, and Preview buttons in the title bar inside a compact segmented control, remove the redundant divider beside Zen Mode, center the bar vertically, and align Settings with the document sheet's right edge.
+
 ## [0.28.0] - 2026-12-18
 
 ### Changed
