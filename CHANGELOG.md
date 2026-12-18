@@ -29,6 +29,8 @@ Groups, in this order:
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-18
+
 ### Changed
 
 - Refine the sidebar toggle animation with a snappier asymmetric spring, subtle sheet-over-sidebar parallax and edge shadow, smoothstep fading, and continuous tab-strip motion.
