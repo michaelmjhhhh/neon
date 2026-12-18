@@ -29,6 +29,8 @@ Groups, in this order:
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-18
+
 ### Changed
 
 - Remove unnecessary code comments across the repository, replace explanatory comments with clearer types and constants, and enforce comment rules with `script/lint-comments` in CI.
