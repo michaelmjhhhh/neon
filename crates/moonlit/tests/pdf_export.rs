@@ -49,7 +49,9 @@ fn writes_a_paginated_pdf_in_the_configured_fonts() {
 fn a_failed_export_leaves_an_existing_file_untouched() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("missing-folder").join("out.pdf");
-    assert!(export::pdf::export(&source("# Hi"), &ExportStyle::default(), &path, moonlit()).is_err());
+    assert!(
+        export::pdf::export(&source("# Hi"), &ExportStyle::default(), &path, moonlit()).is_err()
+    );
     assert!(!path.exists());
 
     // A worker that fails reports why, and the previous export survives.
