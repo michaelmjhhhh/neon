@@ -1,6 +1,3 @@
-//! The folders Moonlit has opened, so one can be opened again without Finder.
-//! Kept as JSON beside the settings, never in the folders themselves.
-
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{App, Context, Global, Subscription};
@@ -8,11 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::settings_file;
 
-/// How many folders that are not pinned the list keeps. Pinned folders are
-/// kept whatever their number.
 const MAX_RECENT: usize = 20;
+const ELLIPSIS_PREFIX_COLS: usize = 2;
 
-/// A folder on the list.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RecentFolder {
     path: PathBuf,
@@ -25,14 +20,11 @@ impl RecentFolder {
         &self.path
     }
 
-    /// Whether the folder stays at the top of the list, and on it however
-    /// many others are opened.
     pub fn is_pinned(&self) -> bool {
         self.pinned
     }
 }
 
-/// The saved list, most recently opened first.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct FolderList {
@@ -40,8 +32,6 @@ struct FolderList {
 }
 
 impl FolderList {
-    /// Move `path` to the front, adding it if new, and drop the oldest
-    /// folders that are not pinned beyond [`MAX_RECENT`].
     fn record(&mut self, path: &Path) {
         let pinned = self.take(path).is_some_and(|folder| folder.pinned);
         self.folders.insert(
@@ -73,8 +63,6 @@ impl FolderList {
         self.folders.retain(|folder| folder.pinned);
     }
 
-    /// Pinned folders by name, so they keep their places, then the others,
-    /// most recently opened first.
     fn ordered(&self) -> Vec<RecentFolder> {
         let mut pinned: Vec<_> = self
             .folders
@@ -95,8 +83,6 @@ impl FolderList {
     }
 }
 
-/// The loaded list and where it is saved. Absent until [`load`] runs, so
-/// tests and benchmarks never touch the user's file.
 struct RecentFoldersFile {
     path: PathBuf,
     list: FolderList,
@@ -104,7 +90,6 @@ struct RecentFoldersFile {
 
 impl Global for RecentFoldersFile {}
 
-/// Read the list, and save each change from now on. Call once at startup.
 pub fn load(cx: &mut App) {
     let Some(path) = settings_file::config_dir().map(|dir| dir.join("recent_folders.json")) else {
         return;
@@ -113,19 +98,16 @@ pub fn load(cx: &mut App) {
     cx.set_global(RecentFoldersFile { path, list });
 }
 
-/// The folders to offer, in the order to show them.
 pub fn recent(cx: &App) -> Vec<RecentFolder> {
     cx.try_global::<RecentFoldersFile>()
         .map(|file| file.list.ordered())
         .unwrap_or_default()
 }
 
-/// Call `changed` whenever the list changes, from any window.
 pub fn observe(cx: &mut App, changed: impl FnMut(&mut App) + 'static) -> Subscription {
     cx.observe_global::<RecentFoldersFile>(changed)
 }
 
-/// Call `changed` on a view whenever the list changes, from any window.
 pub(crate) fn observe_in<T: 'static>(
     cx: &mut Context<T>,
     changed: impl FnMut(&mut T, &mut Context<T>) + 'static,
@@ -133,7 +115,6 @@ pub(crate) fn observe_in<T: 'static>(
     cx.observe_global::<RecentFoldersFile>(changed)
 }
 
-/// Note that a window opened `path`.
 pub(crate) fn record(path: &Path, cx: &mut App) {
     update(cx, |list| list.record(path));
 }
@@ -142,20 +123,16 @@ pub(crate) fn set_pinned(path: &Path, pinned: bool, cx: &mut App) {
     update(cx, |list| list.set_pinned(path, pinned));
 }
 
-/// Take `path` off the list. The folder itself is left alone.
 pub(crate) fn remove(path: &Path, cx: &mut App) {
     update(cx, |list| {
         list.take(path);
     });
 }
 
-/// Take every folder that is not pinned off the list.
 pub(crate) fn clear(cx: &mut App) {
     update(cx, FolderList::clear_unpinned);
 }
 
-/// Change the list and save it, if it was loaded. Observers hear only of a
-/// real change.
 fn update(cx: &mut App, change: impl FnOnce(&mut FolderList)) {
     let Some(file) = cx.try_global::<RecentFoldersFile>() else {
         return;
@@ -175,22 +152,16 @@ fn update(cx: &mut App, change: impl FnOnce(&mut FolderList)) {
     }
 }
 
-/// A name for each folder: its own, or, when two folders share it, with as
-/// many of its parent folders as tell them apart, nearest first: `notes —
-/// work` and `notes — home`, or `notes — a/work` and `notes — b/work`.
 pub fn labels(folders: &[RecentFolder]) -> Vec<String> {
     label_parts(folders).iter().map(Label::to_string).collect()
 }
 
-/// A folder's name, and the parent folders that tell it from another of the
-/// same name, if another has it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Label {
     pub name: String,
     pub parents: Option<String>,
 }
 
-/// As the File menu shows it: `notes — work`.
 impl std::fmt::Display for Label {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.parents {
@@ -200,10 +171,7 @@ impl std::fmt::Display for Label {
     }
 }
 
-/// `labels`, with each folder's name apart from its parents, for a view that
-/// sets them differently.
 pub(crate) fn label_parts(folders: &[RecentFolder]) -> Vec<Label> {
-    // How many parent folders each label shows.
     let mut depths = vec![0; folders.len()];
     loop {
         let labels: Vec<Label> = folders
@@ -225,7 +193,6 @@ pub(crate) fn label_parts(folders: &[RecentFolder]) -> Vec<Label> {
     }
 }
 
-/// `path`'s name, and its nearest `depth` parent folders.
 fn label(path: &Path, depth: usize) -> Label {
     let name = folder_name(path);
     let parents = parent_names(path);
@@ -242,14 +209,6 @@ fn label(path: &Path, depth: usize) -> Label {
     }
 }
 
-/// Where `path` is, to show beside its name: the folder it is in, in two
-/// parts. The second is `parents`, from its `Label`, when the location ends
-/// with them; the first is the rest. Short of room, a view cuts the first
-/// from its start and the second from its end, so the folder that tells two
-/// same-named folders apart stays in view even when only the middle of
-/// their paths differs: `~/Drive-alice/Projects` and `~/Drive-bob/Projects`
-/// keep `Drive-alice/…` and `Drive-bob/…`. The root folder, in nothing,
-/// shows itself.
 pub(crate) fn location(
     path: &Path,
     parents: Option<&str>,
@@ -261,14 +220,10 @@ pub(crate) fn location(
     let shown = display_path(parent, home);
     match parents.and_then(|parents| Some((shown.strip_suffix(parents)?, parents))) {
         Some((rest, parents)) => (rest.to_string(), parents.to_string()),
-        // The parents are past the home folder, which shows as `~`.
         None => (shown, String::new()),
     }
 }
 
-/// [`location`], collapsing leading segments in the prefix behind `…/` when the
-/// full location exceeds `max_cols` display columns so deep paths never clip
-/// mid-word.
 pub(crate) fn compact_location(
     path: &Path,
     parents: Option<&str>,
@@ -303,8 +258,7 @@ fn shorten_prefix(rest: &str, has_parents: bool, budget: usize) -> String {
     }
 
     let suffix = if has_parents { "/" } else { "" };
-    // `root` + `…/` (2 cols) + optional trailing `/`.
-    let base_cols = display_width(root) + 2 + usize::from(has_parents);
+    let base_cols = display_width(root) + ELLIPSIS_PREFIX_COLS + usize::from(has_parents);
     let mut kept_cols = 0usize;
     let mut start = segments.len();
 
@@ -333,8 +287,6 @@ fn shorten_prefix(rest: &str, has_parents: bool, budget: usize) -> String {
     }
 }
 
-/// Approximate monospace/UI display width in columns, counting East Asian and
-/// fullwidth characters as two columns.
 fn display_width(text: &str) -> usize {
     text.chars()
         .map(|ch| {
@@ -357,7 +309,6 @@ fn display_width(text: &str) -> usize {
         .sum()
 }
 
-/// The names of the folders above `path`, outermost first.
 fn parent_names(path: &Path) -> Vec<String> {
     path.parent()
         .into_iter()
@@ -369,8 +320,6 @@ fn parent_names(path: &Path) -> Vec<String> {
         .collect()
 }
 
-/// `path` with the home folder shortened to `~`, as Finder's Go to Folder
-/// takes it.
 pub(crate) fn display_path(path: &Path, home: Option<&Path>) -> String {
     match home.and_then(|home| path.strip_prefix(home).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
@@ -419,7 +368,6 @@ mod tests {
         let ordered = list.ordered();
         assert_eq!(ordered.len(), 3 + MAX_RECENT);
         assert!(ordered[..3].iter().all(RecentFolder::is_pinned));
-        // The newest first; the five oldest are gone.
         assert_eq!(ordered[3].path(), Path::new("/fake/recent-24"));
         assert_eq!(ordered.last().unwrap().path(), Path::new("/fake/recent-5"));
     }
@@ -445,7 +393,6 @@ mod tests {
         assert!(ordered[1].is_pinned());
 
         list.set_pinned(Path::new("/fake/Zeta"), false);
-        // Unpinned, it rejoins the recent folders by when it was opened.
         assert_eq!(
             paths(&list.ordered()),
             [
@@ -479,7 +426,6 @@ mod tests {
         assert_eq!(paths(&list.ordered()), [a.as_path()]);
         assert!(a.is_dir() && b.is_dir() && c.is_dir());
 
-        // Removing or pinning a folder not on the list changes nothing.
         let before = list.clone();
         list.take(Path::new("/fake/missing"));
         list.set_pinned(Path::new("/fake/missing"), true);
@@ -497,7 +443,6 @@ mod tests {
         settings_file::write(&path, &list).unwrap();
         assert_eq!(settings_file::read::<FolderList>(&path), list);
 
-        // A folder saved before pinning existed reads as not pinned.
         std::fs::write(&path, r#"{"folders":[{"path":"/fake/old"}]}"#).unwrap();
         let old = settings_file::read::<FolderList>(&path);
         assert_eq!(paths(&old.ordered()), [Path::new("/fake/old")]);
@@ -524,8 +469,6 @@ mod tests {
             ["notes — work", "notes — home", "blog", "/"]
         );
 
-        // Same name, same parent's name: the next folder up tells them
-        // apart. A label that is already unique stays as short as it can.
         let folders: Vec<_> = [
             "/fake/a/work/notes",
             "/fake/b/work/notes",
@@ -545,12 +488,10 @@ mod tests {
                 "notes — a/work",
                 "notes — b/work",
                 "notes — c",
-                // Nothing above to tell them apart; it still ends.
                 "notes",
                 "notes",
             ]
         );
-        // Apart, for a view that sets the parents in a quieter style.
         let parents: Vec<_> = label_parts(&folders)
             .into_iter()
             .map(|label| (label.name, label.parents))
@@ -571,7 +512,6 @@ mod tests {
     fn location_keeps_the_parents_that_tell_folders_apart() {
         let home = Some(Path::new("/fake/home/me"));
         let location = |path: &str, parents: Option<&str>| location(Path::new(path), parents, home);
-        // One of its name: the folder it is in, whole.
         assert_eq!(
             location("/fake/home/me/work/notes", None),
             ("~/work".to_string(), String::new())
@@ -584,7 +524,6 @@ mod tests {
             location("/Volumes/USB/notes", None),
             ("/Volumes/USB".to_string(), String::new())
         );
-        // Two of one name: the parents that differ come apart.
         assert_eq!(
             location("/fake/home/me/work/notes", Some("work")),
             ("~/".to_string(), "work".to_string())
@@ -599,13 +538,10 @@ mod tests {
                 "Drive-alice@corp.com/My Drive/2024".to_string()
             )
         );
-        // The home folder's own name is hidden in `~`; the location stays
-        // whole.
         assert_eq!(
             location("/fake/home/me/notes", Some("me")),
             ("~".to_string(), String::new())
         );
-        // The root folder, in nothing, shows itself.
         assert_eq!(location("/", None), ("/".to_string(), String::new()));
     }
 
@@ -615,7 +551,6 @@ mod tests {
         let compact = |path: &str, parents: Option<&str>, max_cols: usize| {
             compact_location(Path::new(path), parents, home, max_cols)
         };
-        // Short paths stay intact.
         assert_eq!(
             compact(
                 "/fake/home/me/Desktop/七德/QD G11&G12/Chinese/鲁迅",
@@ -627,7 +562,6 @@ mod tests {
                 String::new()
             )
         );
-        // Deep paths drop whole leading segments instead of clipping mid-word.
         assert_eq!(
             compact(
                 "/fake/home/me/Documents/Clients/2026/Enterprise/Q4/Design/notes",
@@ -636,7 +570,6 @@ mod tests {
             ),
             ("~/…/2026/Enterprise/Q4/Design".to_string(), String::new())
         );
-        // Disambiguating parents stay intact while the prefix collapses cleanly.
         assert_eq!(
             compact(
                 "/fake/home/me/Documents/Clients/2026/Drive-alice/Projects/notes",
@@ -645,7 +578,6 @@ mod tests {
             ),
             ("~/…/2026/".to_string(), "Drive-alice/Projects".to_string())
         );
-        // Single short segment is never replaced with a longer ellipsis.
         assert_eq!(
             compact(
                 "/fake/home/me/a/Drive-alice/Projects/notes",
@@ -668,7 +600,6 @@ mod tests {
             display_path(Path::new("/Volumes/USB/notes"), Some(home)),
             "/Volumes/USB/notes"
         );
-        // A folder whose name merely starts like the home folder's.
         assert_eq!(
             display_path(Path::new("/fake/home/meow"), Some(home)),
             "/fake/home/meow"

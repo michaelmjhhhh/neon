@@ -1,5 +1,3 @@
-//! The document window: a Markdown editor beside its live preview.
-
 mod change_tree;
 mod chrome;
 mod commit_graph;
@@ -65,11 +63,8 @@ pub use workspace::{
 };
 
 const KEY_CONTEXT: &str = "Workspace";
-/// The sidebar's file tree while it has focus. Its Copy and Paste act on
-/// files, so they bind here alone and the editor keeps Cmd-C and Cmd-V.
 const TREE_KEY_CONTEXT: &str = "Workspace > Tree";
-/// The file tree, but not a name field in one of its rows. Bracketed:
-/// `>` binds loosest, and a `!` inside it sees no deeper than the tree.
+// EXTERNAL(gpui): `>` has lower precedence than `&&`, and `!` does not descend past `>` without parentheses.
 const TREE_OUTSIDE_INPUT_KEY_CONTEXT: &str = "(Workspace > Tree) && !Input";
 
 gpui_kit::assets::icon_assets!(
@@ -96,8 +91,6 @@ gpui_kit::assets::icon_assets!(
     ]
 );
 
-/// The icons the app draws: GPUI Kit's default set, plus the few beyond it
-/// that the workspace and the preview's callouts use.
 pub struct Assets;
 
 impl gpui_kit::AssetSource for Assets {
@@ -124,34 +117,30 @@ impl gpui_kit::AssetSource for Assets {
     }
 }
 const SETTINGS_KEY_CONTEXT: &str = "Settings";
-/// GPUI Kit's text fields and editor, which bind Find and Replace.
 const INPUT_KEY_CONTEXT: &str = "Input";
-/// The sidebar's search field.
 const SEARCH_FIELD_KEY_CONTEXT: &str = "SearchField > Input";
+const TRAFFIC_LIGHT_OFFSET_X_PX: f32 = 12.;
+const TRAFFIC_LIGHT_OFFSET_Y_PX: f32 = 13.;
 
-/// The traffic lights sit on the midline of the 40-point title bar.
 pub fn window_options() -> WindowOptions {
     WindowOptions {
         titlebar: Some(TitlebarOptions {
-            traffic_light_position: Some(point(px(12.), px(13.))),
+            traffic_light_position: Some(point(
+                px(TRAFFIC_LIGHT_OFFSET_X_PX),
+                px(TRAFFIC_LIGHT_OFFSET_Y_PX),
+            )),
             ..TitleBar::title_bar_options()
         }),
         ..TitleBar::window_options()
     }
 }
 
-/// Register the workspace's key bindings and those of its views. Call once at
-/// startup, before building menus, so the menus show the shortcuts.
 pub fn init(cx: &mut App) {
     theme::install(cx);
-    // From File > Open Recent, whatever window is in front.
     cx.on_action(|_: &ClearRecentFolders, cx| recent_folders::clear(cx));
-    // Every window follows the saved setting, as Zed's ToggleVimMode does.
     cx.on_action(|_: &ToggleVimMode, cx| {
         settings_file::update(cx, |settings| settings.vim_mode = !settings.vim_mode)
     });
-    // Quitting from Vim's Normal mode gives back the input method it
-    // switched away from.
     cx.on_app_quit(|_| {
         input_source::restore();
         async {}
@@ -163,9 +152,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-shift-n", NewFolder, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-c", workspace::CopyEntry, Some(TREE_KEY_CONTEXT)),
         KeyBinding::new("secondary-v", workspace::PasteEntry, Some(TREE_KEY_CONTEXT)),
-        // Space shows an image or opens an attachment, as Quick Look
-        // does in Finder. The name field binds no Space of its own, so it
-        // is left out here, or a rename could not type one.
         KeyBinding::new(
             "space",
             workspace::ViewEntry,
@@ -181,16 +167,12 @@ pub fn init(cx: &mut App) {
             image_viewer::NextImage,
             Some(image_viewer::KEY_CONTEXT),
         ),
-        // Return renames, as in Finder. The name field binds Return itself
-        // and wins over this while it is open.
         KeyBinding::new("enter", workspace::RenameEntry, Some(TREE_KEY_CONTEXT)),
-        // As in Finder.
         KeyBinding::new(
             "secondary-backspace",
             workspace::TrashEntry,
             Some(TREE_KEY_CONTEXT),
         ),
-        // As in Zed and VS Code.
         KeyBinding::new(
             "alt-secondary-c",
             workspace::CopyEntryPath,
@@ -202,11 +184,8 @@ pub fn init(cx: &mut App) {
             Some(TREE_KEY_CONTEXT),
         ),
         KeyBinding::new("secondary-shift-o", OpenFolder, Some(KEY_CONTEXT)),
-        // One binding only: the menu shows an action's first, tooltips its
-        // last, and a second shortcut would show differently in each.
+        // EXTERNAL(gpui-kit): menus show an action's first binding while tooltips show its last, so keep a single binding.
         KeyBinding::new("secondary-shift-p", SwitchFolder, Some(KEY_CONTEXT)),
-        // In Switch Folder's field, so they win over the field's own
-        // Command-Delete, which deletes to the start of the line.
         KeyBinding::new(
             "secondary-enter",
             folder_switcher::OpenInNewWindow,
@@ -225,15 +204,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-,", OpenSettings, Some(KEY_CONTEXT)),
         KeyBinding::new("escape", CloseSettings, Some(SETTINGS_KEY_CONTEXT)),
         KeyBinding::new("secondary-shift-b", ToggleSidebar, Some(KEY_CONTEXT)),
-        // Files and Changes in the sidebar, with VS Code's shortcuts on macOS.
         KeyBinding::new("secondary-shift-e", ShowFiles, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-g", ShowChanges, Some(KEY_CONTEXT)),
-        // The document's headings, with Typora's shortcut for its outline.
         KeyBinding::new("ctrl-secondary-1", ShowOutline, Some(KEY_CONTEXT)),
-        // Search in the folder takes ⌘⇧F, as in VS Code, Zed and Xcode, and
-        // Find and Replace moves to ⌥⌘F, as in TextEdit and Pages. Both
-        // bind in the field's context too: the editor binds ⌘⇧F to Replace
-        // there, and its binding would otherwise win.
+        // EXTERNAL(gpui-kit): Input binds secondary-shift-f to Replace, so override it in INPUT_KEY_CONTEXT and rebind Replace.
         KeyBinding::new("secondary-shift-f", ShowSearch, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-shift-f", ShowSearch, Some(INPUT_KEY_CONTEXT)),
         KeyBinding::new(
@@ -241,9 +215,6 @@ pub fn init(cx: &mut App) {
             gpui_kit::component::input::Replace,
             Some(INPUT_KEY_CONTEXT),
         ),
-        // In the search field, Return and the arrows step through the
-        // matches. They bind on the field inside the search's context, so
-        // they win over the field's own Return and arrows.
         KeyBinding::new(
             "enter",
             workspace::SelectNextMatch,
@@ -267,14 +238,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-p", Push, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-shift-l", ToggleLineNumbers, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-secondary-v", ToggleVimMode, Some(KEY_CONTEXT)),
-        // The menu shows the first binding; Cmd-+ also works, as in Safari.
         KeyBinding::new("secondary-=", ZoomIn, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-+", ZoomIn, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary--", ZoomOut, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-0", ResetZoom, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-b", ToggleBold, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-i", ToggleItalic, Some(KEY_CONTEXT)),
-        // As Format Document in VS Code.
         KeyBinding::new("alt-shift-f", FixLintIssues, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-o", Open, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-s", Save, Some(KEY_CONTEXT)),
@@ -285,23 +254,17 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-t", NewTab, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-w", CloseTab, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-shift-w", CloseWindow, Some(KEY_CONTEXT)),
-        // The menu shows the first binding: Control-Tab, as in Safari.
         KeyBinding::new("ctrl-tab", NextTab, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-}", NextTab, Some(KEY_CONTEXT)),
-        // As in iTerm. Not Duplicate in the sidebar, as in Finder: a click on
-        // a file leaves the tree focused, so Cmd-D right after it would
-        // copy the file instead of splitting.
         KeyBinding::new("secondary-d", SplitRight, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-shift-d", SplitLeft, Some(KEY_CONTEXT)),
-        // The editor leaves Option-Command arrows unbound.
         KeyBinding::new("alt-secondary-left", FocusLeftPane, Some(KEY_CONTEXT)),
         KeyBinding::new("alt-secondary-right", FocusRightPane, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-{", PreviousTab, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-q", Quit, None),
     ]);
-    // After GPUI Kit's, so Normal mode's Enter and Tab win over the
-    // editor's.
+    // EXTERNAL(gpui): later keybindings take precedence, so Vim bindings register after GPUI Kit's Input bindings.
     cx.bind_keys(vim::bindings());
 }
 
@@ -326,7 +289,6 @@ mod tests {
                 .depth_of(&stack(&["Workspace", "Tree", "Input"]))
                 .is_none()
         );
-        // The sidebar's search field is not in the tree at all.
         assert!(
             predicate
                 .depth_of(&stack(&["Workspace", "SearchField", "Input"]))

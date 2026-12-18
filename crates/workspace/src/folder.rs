@@ -8,23 +8,16 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::tree::TreeItem;
 
-/// The name of the row an empty folder shows. Hidden names are never listed,
-/// so it cannot collide with a real entry, and its parent is the folder.
 const EMPTY_PLACEHOLDER: &str = ".empty";
 
-/// Filesystem snapshots cross the background/UI boundary without GPUI state.
 pub(super) struct FolderEntry {
     path: PathBuf,
     is_dir: bool,
     children: Vec<FolderEntry>,
-    /// Whether a folder holds any visible entry, listed or not.
     has_visible: bool,
 }
 
 impl FolderEntry {
-    /// The tree item for this entry. A folder with nothing to list gets a
-    /// disabled child, "Empty" or "No Markdown files": the tree treats only
-    /// items with children as folders.
     pub(super) fn into_tree_item(self, expanded: &HashSet<SharedString>) -> TreeItem {
         let label = self
             .path
@@ -34,6 +27,7 @@ impl FolderEntry {
             .into_owned();
         let id: SharedString = self.path.to_string_lossy().into_owned().into();
         let is_expanded = expanded.contains(&id);
+        // EXTERNAL(gpui-kit): TreeItem only treats items with children as folders, so empty folders get a disabled placeholder child.
         let placeholder = (self.is_dir && self.children.is_empty()).then(|| {
             let id = self
                 .path
@@ -57,9 +51,6 @@ impl FolderEntry {
             .children(placeholder)
     }
 
-    /// Record how many Markdown files each folder holds, at any depth, and
-    /// return this entry's count. Attachments are listed but not counted:
-    /// the count says how many notes a folder holds.
     pub(super) fn count_files(&self, counts: &mut HashMap<SharedString, usize>) -> usize {
         if !self.is_dir {
             return usize::from(is_markdown(&self.path));
@@ -74,17 +65,15 @@ impl FolderEntry {
     }
 }
 
-/// Skip hidden directories and symlinks; never follow cycles or leave the folder.
-///
-/// Every visible directory is listed, so a folder of only images, such as
-/// `assets`, shows up beside the notes that link into it. Files are listed
-/// when Moonlit opens them: notes, images and other attachments.
-pub(super) fn scan_folder(path: &Path) -> std::io::Result<Vec<FolderEntry>> {
-    scan_dir(path).map(|(entries, _)| entries)
+struct DirScan {
+    entries: Vec<FolderEntry>,
+    has_visible: bool,
 }
 
-/// ASCII case-insensitive comparison of two file names without allocating.
-/// Matches `OsStr::to_ascii_lowercase` ordering byte-for-byte.
+pub(super) fn scan_folder(path: &Path) -> std::io::Result<Vec<FolderEntry>> {
+    scan_dir(path).map(|scan| scan.entries)
+}
+
 fn cmp_name_ascii_ci(a: Option<&OsStr>, b: Option<&OsStr>) -> Ordering {
     let a = a.unwrap_or_default().as_encoded_bytes();
     let b = b.unwrap_or_default().as_encoded_bytes();
@@ -93,8 +82,7 @@ fn cmp_name_ascii_ci(a: Option<&OsStr>, b: Option<&OsStr>) -> Ordering {
         .cmp(b.iter().map(u8::to_ascii_lowercase))
 }
 
-/// The directory's listed entries, and whether it has any visible entry.
-fn scan_dir(path: &Path) -> std::io::Result<(Vec<FolderEntry>, bool)> {
+fn scan_dir(path: &Path) -> std::io::Result<DirScan> {
     let mut entries = Vec::new();
     let mut has_visible = false;
     for entry in std::fs::read_dir(path)? {
@@ -107,12 +95,12 @@ fn scan_dir(path: &Path) -> std::io::Result<(Vec<FolderEntry>, bool)> {
         let kind = entry.file_type()?;
         if kind.is_dir() {
             let path = entry.path();
-            let (children, has_visible) = scan_dir(&path)?;
+            let child_scan = scan_dir(&path)?;
             entries.push(FolderEntry {
                 path,
                 is_dir: true,
-                children,
-                has_visible,
+                children: child_scan.entries,
+                has_visible: child_scan.has_visible,
             });
         } else if kind.is_file() && file_kind(Path::new(&name)).is_some() {
             entries.push(FolderEntry {
@@ -128,11 +116,12 @@ fn scan_dir(path: &Path) -> std::io::Result<(Vec<FolderEntry>, bool)> {
             .cmp(&a.is_dir)
             .then_with(|| cmp_name_ascii_ci(a.path.file_name(), b.path.file_name()))
     });
-    Ok((entries, has_visible))
+    Ok(DirScan {
+        entries,
+        has_visible,
+    })
 }
 
-/// Every Markdown file the sidebar lists for `folder`, in its order:
-/// folders before files, each by name.
 pub(super) fn markdown_files(folder: &Path) -> io::Result<Vec<PathBuf>> {
     fn walk(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
         let mut dirs = Vec::new();
@@ -167,23 +156,18 @@ pub(super) fn is_markdown(path: &Path) -> bool {
     file_kind(path) == Some(FileKind::Markdown)
 }
 
-/// What a listed file is, which decides how it opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FileKind {
-    /// A note, opened in a tab.
     Markdown,
-    /// An image Moonlit can draw, shown in the image viewer.
     Image,
-    /// Any other attachment, opened in its default app.
     Attachment(AttachmentKind),
 }
 
-/// Images GPUI decodes, so the viewer can show them.
+// EXTERNAL(gpui): image formats supported by GPUI's image decoder.
 const IMAGE_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "tif", "tiff", "ico",
 ];
 
-/// Attachments open externally, even when their icon represents an image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AttachmentKind {
     Image,
@@ -211,11 +195,7 @@ fn attachment_kind(ext: &str) -> Option<AttachmentKind> {
     }
 }
 
-/// How the sidebar treats the file at `path`, or `None` if it does not
-/// list it. Decided by extension, without case.
 pub(super) fn file_kind(path: &Path) -> Option<FileKind> {
-    // Runs for every sidebar row as it draws, so it compares in place
-    // rather than lowercasing a copy.
     let ext = path.extension()?.to_str()?;
     let listed = |list: &[&str]| list.iter().any(|known| known.eq_ignore_ascii_case(ext));
     if listed(&["md", "markdown"]) {
@@ -227,20 +207,12 @@ pub(super) fn file_kind(path: &Path) -> Option<FileKind> {
     }
 }
 
-/// A Markdown link from a note in `from_dir` to the file at `target`:
-/// `![name](path)` for an image, which embeds it, `[name](path)` for
-/// anything else. The path is relative, with `/` between parts, so the
-/// link works wherever the folder goes, on GitHub and in exports. A path
-/// with spaces or brackets is written as `<path>`, which CommonMark reads
-/// as it is. `from_dir` that is not absolute, as for an untitled note with
-/// no folder open, links from beside the target.
 pub(super) fn markdown_link(from_dir: &Path, target: &Path) -> String {
     let from_dir = match target.parent() {
         Some(parent) if !from_dir.is_absolute() => parent,
         _ => from_dir,
     };
-    // Readers cut a link at `#` or `?`, decode `%XX` and take `name:` as
-    // a scheme, so those characters in a file name are escaped.
+    // EXTERNAL(commonmark): escape URL fragment, query, percent, and scheme characters in link destinations.
     let path = relative_path(from_dir, target)
         .replace('%', "%25")
         .replace('#', "%23")
@@ -258,7 +230,6 @@ pub(super) fn markdown_link(from_dir: &Path, target: &Path) -> String {
     }
     .unwrap_or_default()
     .to_string_lossy()
-    // Brackets in the text would end it early.
     .replace(['[', ']'], "");
     let embed = if kind == Some(FileKind::Image) {
         "!"
@@ -268,11 +239,6 @@ pub(super) fn markdown_link(from_dir: &Path, target: &Path) -> String {
     format!("{embed}[{text}]({destination})")
 }
 
-/// What goes before and after an image link inserted at a cursor, so the
-/// image is a paragraph of its own: the preview, like GitHub, draws an
-/// image there and shows only its name inside a sentence. `before` and
-/// `after` are the cursor's line on each side of it; `above` and `below`
-/// say whether the lines next to it have text, if there are any.
 pub(super) fn embed_padding(
     before: &str,
     after: &str,
@@ -288,8 +254,7 @@ pub(super) fn embed_padding(
             ""
         }
     };
-    // Indentation before the cursor would make four spaces a code block;
-    // the link starts the next line, and the spaces leave a blank line.
+    // EXTERNAL(commonmark): four leading spaces start an indented code block, so start the link on the next line.
     let before = if !before.is_empty() && before.trim().is_empty() {
         "\n"
     } else {
@@ -298,8 +263,6 @@ pub(super) fn embed_padding(
     (before, padding(after, below))
 }
 
-/// `target` as seen from `from_dir`, both absolute: `img/a.png`,
-/// `../assets/a.png`.
 fn relative_path(from_dir: &Path, target: &Path) -> String {
     let from: Vec<_> = from_dir.components().collect();
     let to: Vec<_> = target.components().collect();
@@ -314,10 +277,6 @@ fn relative_path(from_dir: &Path, target: &Path) -> String {
         .join("/")
 }
 
-/// The Markdown file in `folder` that a link such as `Note.md` or
-/// `sub/Note.md` names, the way Obsidian resolves `[[Note]]`: a file whose
-/// path ends with the link, compared without case, and of several, the one
-/// nearest the top of the folder.
 pub(super) fn find_note(folder: &Path, link: &Path) -> Option<PathBuf> {
     fn lowercase(path: &Path) -> Vec<String> {
         path.components()
@@ -338,7 +297,6 @@ pub(super) fn find_note(folder: &Path, link: &Path) -> Option<PathBuf> {
         .min_by_key(|path| path.components().count())
 }
 
-/// Why `name` cannot name a file or folder the sidebar lists, if it cannot.
 pub(super) fn name_error(name: &str, is_dir: bool) -> Option<&'static str> {
     if name.is_empty() {
         Some(if is_dir {
@@ -359,10 +317,6 @@ pub(super) fn name_error(name: &str, is_dir: bool) -> Option<&'static str> {
     }
 }
 
-/// Rename `source` to `name` in the folder it is in and return the new
-/// path. An entry that already has the name is never replaced. A change of
-/// case alone, `plan.md` to `Plan.md`, finds the entry itself under the new
-/// name on a case-insensitive volume, and goes ahead.
 pub(super) fn rename_entry(source: &Path, name: &str) -> io::Result<PathBuf> {
     let source_metadata = existing_entry(source)?;
     let directory = source
@@ -383,8 +337,6 @@ pub(super) fn rename_entry(source: &Path, name: &str) -> io::Result<PathBuf> {
     Ok(target)
 }
 
-/// `path`'s metadata, or an error that reads as a reason if it is gone: a
-/// sidebar row can outlive its entry, deleted or renamed in Finder.
 fn existing_entry(path: &Path) -> io::Result<fs::Metadata> {
     fs::symlink_metadata(path).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => io::Error::new(error.kind(), "it no longer exists"),
@@ -392,19 +344,11 @@ fn existing_entry(path: &Path) -> io::Result<fs::Metadata> {
     })
 }
 
-/// Move `path`, a file or a folder with everything in it, to the Trash, from
-/// which Finder can restore it. As VS Code and Zed do on macOS, this asks
-/// `NSFileManager`, which picks a free name in the Trash and needs no
-/// permission to script Finder. A volume with no Trash, such as some network
-/// shares, fails with [`io::ErrorKind::Unsupported`].
 pub(super) fn trash_entry(path: &Path) -> io::Result<()> {
     existing_entry(path)?;
     move_to_trash(path)
 }
 
-/// Delete `path`, a file or a folder with everything in it, for good: for a
-/// volume with no Trash, as Finder's Delete Immediately. A link goes, not
-/// what it points to.
 pub(super) fn delete_entry(path: &Path) -> io::Result<()> {
     if existing_entry(path)?.is_dir() {
         fs::remove_dir_all(path)
@@ -423,21 +367,20 @@ fn move_to_trash(path: &Path) -> io::Result<()> {
     let path = path
         .to_str()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "its name isn’t valid UTF-8"))?;
-    // Background threads have no pool of their own to release Foundation's
-    // temporary objects into.
+    // EXTERNAL(objc): background threads have no autorelease pool for temporary Foundation objects.
     objc2::rc::autoreleasepool(|_| {
         let url = NSURL::fileURLWithPath(&NSString::from_str(path));
         NSFileManager::defaultManager()
             .trashItemAtURL_resultingItemURL_error(&url, None)
             .map_err(|error| {
+                // SAFETY: NSCocoaErrorDomain is an immutable static Foundation constant.
                 let cocoa = *error.domain() == *unsafe { NSCocoaErrorDomain };
                 if cocoa && error.code() == NSFeatureUnsupportedError {
                     io::Error::new(io::ErrorKind::Unsupported, "its volume has no Trash")
                 } else if cocoa && error.code() == NSFileNoSuchFileError {
                     io::Error::new(io::ErrorKind::NotFound, "it no longer exists")
                 } else {
-                    // The reason alone, "You don’t have permission.": the
-                    // description repeats the name and the failed move.
+                    // EXTERNAL(cocoa): localizedDescription includes the path and operation, whereas localizedFailureReason holds the cause.
                     let reason = error
                         .localizedFailureReason()
                         .unwrap_or_else(|| error.localizedDescription());
@@ -455,10 +398,7 @@ fn move_to_trash(_: &Path) -> io::Result<()> {
     ))
 }
 
-/// Whether `name`, beside `path`, names an entry other than `path` itself.
-/// A change of case or of Unicode normalization alone finds `path` itself
-/// on macOS's default volumes, so it is not taken; on a case-sensitive
-/// volume it may be.
+// EXTERNAL(macos): default APFS volumes are case-insensitive and normalization-preserving, so compare dev/ino to allow case-only renames.
 pub(super) fn is_taken(path: &Path, name: &str) -> bool {
     let Ok(target) = fs::symlink_metadata(path.with_file_name(name)) else {
         return false;
@@ -477,12 +417,9 @@ fn same_entry(_: &fs::Metadata, _: &fs::Metadata) -> bool {
     false
 }
 
-/// `path` with its leading `from` swapped for `to`: where something at
-/// `path` is once `from` is renamed to `to`. `None` if `path` is not `from`
-/// or inside it.
 pub(super) fn renamed_path(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
     let rest = path.strip_prefix(from).ok()?;
-    // `to.join("")` would add a trailing separator.
+    // EXTERNAL(rust-std): Path::join("") appends a trailing path separator.
     Some(if rest.as_os_str().is_empty() {
         to.to_path_buf()
     } else {
@@ -490,10 +427,6 @@ pub(super) fn renamed_path(path: &Path, from: &Path, to: &Path) -> Option<PathBu
     })
 }
 
-/// Copy `source`, a file or a folder, into `directory` and return the copy's
-/// path. The copy keeps its name where that is free, else takes the first
-/// free one of `name copy`, `name copy 2`, and so on, as in Finder. Nothing
-/// is ever overwritten.
 pub(super) fn copy_entry(source: &Path, directory: &Path) -> io::Result<PathBuf> {
     let metadata = fs::symlink_metadata(source).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => io::Error::new(error.kind(), "it no longer exists"),
@@ -511,8 +444,6 @@ pub(super) fn copy_entry(source: &Path, directory: &Path) -> io::Result<PathBuf>
         ));
     }
     if metadata.is_dir() {
-        // Copying `notes` into `notes/daily` would copy its own copy over
-        // and over, a level deeper each time.
         if fs::canonicalize(directory)?.starts_with(fs::canonicalize(source)?) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -525,8 +456,6 @@ pub(super) fn copy_entry(source: &Path, directory: &Path) -> io::Result<PathBuf>
     }
 }
 
-/// The folder pasted and dropped files go in for a note in `note_dir`:
-/// `assets` beside the note, or the note's own folder.
 pub(super) fn attachment_folder(note_dir: &Path, in_assets: bool) -> PathBuf {
     if in_assets {
         note_dir.join("assets")
@@ -535,16 +464,11 @@ pub(super) fn attachment_folder(note_dir: &Path, in_assets: bool) -> PathBuf {
     }
 }
 
-/// Copy the file at `source` into `directory`, made first if it is not
-/// there yet, under the first free name as [`copy_entry`] picks it.
 pub(super) fn copy_attachment(source: &Path, directory: &Path) -> io::Result<PathBuf> {
     fs::create_dir_all(directory)?;
     copy_entry(source, directory)
 }
 
-/// Write `bytes` into `directory`, made first if it is not there yet, as
-/// `stem.extension`, or if that is taken `stem-2.extension` and so on, and
-/// return the new file's path. Nothing is ever overwritten.
 pub(super) fn write_new_file(
     directory: &Path,
     stem: &str,
@@ -559,7 +483,6 @@ pub(super) fn write_new_file(
             n => format!("{stem}-{n}.{extension}"),
         };
         let target = directory.join(name);
-        // Creating the file claims its name, as in `copy_file`.
         let mut file = match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -581,8 +504,6 @@ pub(super) fn write_new_file(
     unreachable!("file names never run out")
 }
 
-/// Whether `path` is in `folder` or below it, after resolving links, so a
-/// file reached through `/tmp` is found in `/private/tmp`.
 pub(super) fn is_inside(path: &Path, folder: &Path) -> bool {
     let resolve = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     resolve(path).starts_with(resolve(folder))
@@ -591,8 +512,6 @@ pub(super) fn is_inside(path: &Path, folder: &Path) -> bool {
 fn copy_file(source: &Path, directory: &Path, name: &str) -> io::Result<PathBuf> {
     for candidate in copy_names(name, false) {
         let target = directory.join(candidate);
-        // Creating the file claims its name, so a file that appeared there
-        // since the name was chosen is never written over.
         match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -613,13 +532,9 @@ fn copy_file(source: &Path, directory: &Path, name: &str) -> io::Result<PathBuf>
     unreachable!("copy names never run out")
 }
 
-/// Build the copy under a hidden name, which the sidebar never lists, then
-/// rename it into place: a half-made copy never shows, and a failed one
-/// leaves nothing behind.
 fn copy_folder(source: &Path, directory: &Path, name: &str) -> io::Result<PathBuf> {
     let staging = (1..)
-        // Not named after the source: a name near the length limit would
-        // leave no room for a suffix.
+        // EXTERNAL(posix): filenames near NAME_MAX (255 bytes) leave no room for a staging suffix, so use a short fixed prefix.
         .map(|n| directory.join(format!(".moonlit-copy-{n}")))
         .find_map(|path| match fs::create_dir(&path) {
             Ok(()) => Some(Ok(path)),
@@ -630,8 +545,7 @@ fn copy_folder(source: &Path, directory: &Path, name: &str) -> io::Result<PathBu
     let result = copy_dir_contents(source, &staging).and_then(|()| {
         for candidate in copy_names(name, true) {
             let target = directory.join(candidate);
-            // A rename replaces an empty folder, so check first. One made in
-            // the moment between is empty, and losing it loses nothing.
+            // EXTERNAL(posix): rename(2) replaces an existing empty target directory, so skip existing paths first.
             if fs::symlink_metadata(&target).is_ok() {
                 continue;
             }
@@ -658,10 +572,6 @@ fn copy_folder(source: &Path, directory: &Path, name: &str) -> io::Result<PathBu
     result
 }
 
-/// Copy everything in `from` into the existing folder `to`: hidden files and
-/// files the sidebar does not list too, since notes link to their images.
-/// Links are copied as links, not followed, so a link to an enclosing folder
-/// cannot loop.
 fn copy_dir_contents(from: &Path, to: &Path) -> io::Result<()> {
     for entry in fs::read_dir(from)? {
         let entry = entry?;
@@ -676,14 +586,10 @@ fn copy_dir_contents(from: &Path, to: &Path) -> io::Result<()> {
         } else if kind.is_file() {
             fs::copy(entry.path(), &target)?;
         }
-        // Sockets and pipes have no contents to copy.
     }
     Ok(())
 }
 
-/// The names a copy of `name` may take, best first: `name` itself, then
-/// `name copy`, `name copy 2`, and so on, before a file's extension. A copy
-/// of a copy counts on from its base name rather than reading `copy copy`.
 fn copy_names(name: &str, is_dir: bool) -> impl Iterator<Item = String> {
     let (stem, extension) = match name.rsplit_once('.') {
         Some((stem, extension)) if !is_dir && !stem.is_empty() => (stem, format!(".{extension}")),
@@ -696,7 +602,6 @@ fn copy_names(name: &str, is_dir: bool) -> impl Iterator<Item = String> {
     }))
 }
 
-/// `plan` from `plan copy` or `plan copy 3`; any other stem as it is.
 fn without_copy_suffix(stem: &str) -> &str {
     if let Some(base) = stem.strip_suffix(" copy") {
         return base;
@@ -760,10 +665,7 @@ mod tests {
             ["code", "empty", "hidden-only", "images", "notes", "b.md"]
         );
         assert_eq!(images, ["photo.png", "scan.PDF"]);
-        // Folder search and the counts see notes alone.
         assert_eq!(notes, [root.join("notes/a.md"), root.join("b.md")]);
-        // A folder of only code shows its placeholder; a hidden file
-        // leaves a folder empty.
         let code = &entries[0];
         assert!(code.children.is_empty());
         assert!(code.has_visible);
@@ -791,18 +693,14 @@ mod tests {
 
     #[test]
     fn gives_an_image_a_paragraph_of_its_own() {
-        // Mid-sentence: the line splits around it.
         assert_eq!(
             embed_padding("Some ", "text", Some(false), None),
             ("\n\n", "\n\n")
         );
-        // On an empty line between paragraphs: a blank line each side.
         assert_eq!(embed_padding("", "", Some(true), Some(true)), ("\n", "\n"));
-        // Already apart, or at either end of the note: nothing to add.
         assert_eq!(embed_padding("", "", Some(false), Some(false)), ("", ""));
         assert_eq!(embed_padding("", "", None, None), ("", ""));
         assert_eq!(embed_padding("End.", "", Some(true), None), ("\n\n", ""));
-        // After indentation, which would make it code.
         assert_eq!(embed_padding("    ", "", Some(false), None), ("\n", ""));
     }
 
@@ -821,18 +719,14 @@ mod tests {
             markdown_link(&root.join("daily"), Path::new("/notes/Ideas.md")),
             "[Ideas](../Ideas.md)"
         );
-        // Spaces and brackets keep the path whole; brackets leave the text.
         assert_eq!(
             markdown_link(root, Path::new("/notes/my files/shot (2) [x].png")),
             "![shot (2) x](<my files/shot (2) [x].png>)"
         );
-        // Characters readers take for an anchor, a query, an escape or
-        // a scheme are escaped.
         assert_eq!(
             markdown_link(root, Path::new("/notes/what? #2 100%:a.png")),
             "![what? #2 100%:a](<what%3F %232 100%25%3Aa.png>)"
         );
-        // With nowhere to link from, the link starts beside the file.
         assert_eq!(
             markdown_link(Path::new(""), Path::new("/notes/a.png")),
             "![a](a.png)"
@@ -852,12 +746,10 @@ mod tests {
         std::fs::write(root.join("projects/old/plan.md"), b"").unwrap();
         std::fs::write(root.join("projects/old/Notes.md"), b"").unwrap();
 
-        // By name, the shallowest match wins, whatever its case.
         assert_eq!(
             find_note(root, Path::new("plan.md")),
             Some(root.join("projects/Plan.md"))
         );
-        // A path narrows the match to that folder.
         assert_eq!(
             find_note(root, Path::new("old/Plan.md")),
             Some(root.join("projects/old/plan.md"))
@@ -895,13 +787,11 @@ mod tests {
             copy_entry(&source, root).unwrap(),
             root.join("plan copy.md")
         );
-        // `plan copy 2.md` is taken, and is left as it was.
         assert_eq!(
             copy_entry(&source, root).unwrap(),
             root.join("plan copy 3.md")
         );
         assert_eq!(fs::read(root.join("plan copy 2.md")).unwrap(), b"keep");
-        // A copy of a copy counts on instead of reading `copy copy`.
         assert_eq!(
             copy_entry(&root.join("plan copy.md"), root).unwrap(),
             root.join("plan copy 4.md")
@@ -918,7 +808,6 @@ mod tests {
         fs::write(notes.join("a.md"), b"![](images/photo.png)").unwrap();
         fs::write(notes.join("images/photo.png"), b"png").unwrap();
         fs::write(notes.join(".hidden"), b"").unwrap();
-        // A link to the folder it is in would loop if followed.
         std::os::unix::fs::symlink("..", notes.join("images/up")).unwrap();
 
         let copy = copy_entry(&notes, root).unwrap();
@@ -934,7 +823,6 @@ mod tests {
             fs::read_link(copy.join("images/up")).unwrap(),
             Path::new("..")
         );
-        // No staging folder is left behind.
         let mut names: Vec<_> = fs::read_dir(root)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -990,7 +878,6 @@ mod tests {
         assert_eq!(first, assets.join("photo.png"));
         assert_eq!(second, assets.join("photo copy.png"));
         assert_eq!(fs::read(&first).unwrap(), b"new");
-        // The source stays where it was.
         assert_eq!(fs::read(downloads.join("photo.png")).unwrap(), b"new");
     }
 
@@ -1002,7 +889,6 @@ mod tests {
         fs::create_dir_all(root.join("notes-archive")).unwrap();
         fs::write(root.join("notes/assets/a.png"), b"").unwrap();
         fs::write(root.join("notes-archive/b.png"), b"").unwrap();
-        // The same folder through a link still counts as inside.
         std::os::unix::fs::symlink(root.join("notes"), root.join("link")).unwrap();
 
         assert!(is_inside(
@@ -1070,8 +956,6 @@ mod tests {
         fs::create_dir(root.join(&name)).unwrap();
         fs::write(root.join(&name).join("a.md"), b"").unwrap();
 
-        // `name copy` is 255 bytes, at the limit; a staging name built from
-        // `name` would be past it.
         let copy = copy_entry(&root.join(&name), root).unwrap();
         assert_eq!(copy, root.join(format!("{name} copy")));
         assert!(copy.join("a.md").is_file());
@@ -1082,10 +966,8 @@ mod tests {
         let names = |name, is_dir| copy_names(name, is_dir).take(3).collect::<Vec<_>>();
         assert_eq!(names("a.md", false), ["a.md", "a copy.md", "a copy 2.md"]);
         assert_eq!(names("a copy 7.md", false)[1], "a copy.md");
-        // Folders and dotfiles have no extension to keep last.
         assert_eq!(names("v1.2", true)[1], "v1.2 copy");
         assert_eq!(names(".env", false)[1], ".env copy");
-        // `copy` alone or with a non-number after it is part of the name.
         assert_eq!(names("hard copy x", true)[1], "hard copy x copy");
     }
 
@@ -1131,7 +1013,6 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(root.join("a.md")).unwrap(), b"a");
         assert_eq!(fs::read(root.join("b.md")).unwrap(), b"b");
-        // A plain rename would replace an empty folder.
         let error = rename_entry(&root.join("notes"), "empty").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert!(root.join("notes").is_dir());
@@ -1174,8 +1055,6 @@ mod tests {
         assert_eq!(error.to_string(), "it no longer exists");
     }
 
-    // Only a missing entry is tried: a test that succeeded would fill the
-    // real Trash.
     #[test]
     fn reports_a_trashed_entry_that_is_gone() {
         let root = tempfile::tempdir().unwrap();
@@ -1217,7 +1096,6 @@ mod tests {
             renamed_path(Path::new("/n/notes/daily/a.md"), from, to),
             Some(PathBuf::from("/n/journal/daily/a.md"))
         );
-        // A name that only starts the same is another entry.
         assert_eq!(renamed_path(Path::new("/n/notes-old/a.md"), from, to), None);
     }
 }

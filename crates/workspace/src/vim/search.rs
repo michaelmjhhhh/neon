@@ -1,7 +1,3 @@
-//! `/`, `?`, `n`, `N`, `*` and `#`, after Zed's `vim::normal::search`:
-//! the last search, and where its matches are. As with Zed's
-//! `use_smartcase_search`, a query without capitals ignores case.
-
 use std::ops::Range;
 
 use gpui_kit::component::input::{Rope, RopeExt as _};
@@ -12,9 +8,7 @@ use super::motion::{clamp, row};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Search {
     pub(crate) query: String,
-    /// `*` and `#` find the word alone, not inside longer ones.
     pub(crate) whole_word: bool,
-    /// `?` and `#` search up; `n` then goes up too.
     pub(crate) backward: bool,
 }
 
@@ -33,9 +27,6 @@ impl Search {
             .ok()
     }
 
-    /// The start of the `times`th match after `offset`, or before it when
-    /// the search goes up, the other way with `reverse`, as `N`. Wraps
-    /// around the text, as Vim's `wrapscan` does.
     pub(crate) fn find(
         &self,
         text: &Rope,
@@ -64,8 +55,6 @@ impl Search {
     }
 }
 
-/// The word `*` searches for: the one under the caret, or the next on its
-/// line.
 pub(crate) fn word_at(text: &Rope, caret: usize) -> Option<Range<usize>> {
     let caret = clamp(text, caret);
     let line_end = text.line_end_offset(row(text, caret));

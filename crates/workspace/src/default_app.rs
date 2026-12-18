@@ -1,18 +1,11 @@
-//! Which app Finder opens Markdown files in, and asking macOS to make it
-//! Moonlit. macOS shows its own confirmation first, so the user decides.
-
 use gpui_kit::SharedString;
 
-/// The app that opens Markdown files from Finder.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Handler {
     Moonlit,
-    /// Another app, by its display name, or none at all.
     Other(Option<SharedString>),
 }
 
-/// The current handler, or `None` when this build can't be one: a build
-/// outside an app bundle, such as `cargo run`, or another system.
 pub(crate) fn current() -> Option<Handler> {
     #[cfg(target_os = "macos")]
     return mac::current();
@@ -20,9 +13,6 @@ pub(crate) fn current() -> Option<Handler> {
     None
 }
 
-/// Ask macOS to open Markdown files with this app. Resolves once the user
-/// answers macOS's confirmation; read `current` then for the outcome, since
-/// declining and failing both leave the handler as it was.
 pub(crate) fn make_default() -> impl Future<Output = ()> {
     #[cfg(target_os = "macos")]
     let answered = mac::make_default();
@@ -58,7 +48,6 @@ mod mac {
         let Some(handler) = handler else {
             return Some(Handler::Other(None));
         };
-        // By bundle identifier, so any copy of Moonlit counts, not only this one.
         let id = NSBundle::bundleWithURL(&handler).and_then(|bundle| bundle.bundleIdentifier());
         if id.is_some() && id == moonlit.bundleIdentifier() {
             return Some(Handler::Moonlit);
@@ -71,12 +60,11 @@ mod mac {
         Some(Handler::Other(name.map(Into::into)))
     }
 
-    /// `None` when there is nothing to ask: see `current`.
     pub(super) fn make_default() -> Option<oneshot::Receiver<()>> {
         let app = app_url(&NSBundle::mainBundle())?;
         let markdown = markdown()?;
         let (answered, receiver) = oneshot::channel();
-        // macOS calls this once, on a queue of its own.
+        // EXTERNAL(appkit): NSWorkspace invokes the completion handler once on an arbitrary dispatch queue.
         let answered = Mutex::new(Some(answered));
         let completion = RcBlock::new(move |_: *mut NSError| {
             if let Some(answered) = answered.lock().ok().and_then(|mut it| it.take()) {
@@ -92,8 +80,7 @@ mod mac {
         Some(receiver)
     }
 
-    /// The app bundle's URL, if this build runs from one on macOS 12 or
-    /// later, which has the workspace calls above; Moonlit also runs on 11.
+    // EXTERNAL(appkit): setDefaultApplicationAtURL:toOpenContentType:completionHandler: requires macOS 12+, while Moonlit targets macOS 11.
     fn app_url(bundle: &NSBundle) -> Option<Retained<NSURL>> {
         let supported = NSWorkspace::sharedWorkspace().respondsToSelector(
             sel!(setDefaultApplicationAtURL:toOpenContentType:completionHandler:),

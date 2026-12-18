@@ -1,5 +1,3 @@
-//! One parse of a document, shared by every rule.
-
 use std::hash::{BuildHasher as _, Hash, Hasher};
 use std::ops::Range;
 
@@ -10,8 +8,6 @@ use pulldown_cmark::{
 
 use crate::suppress::Suppressions;
 
-/// The dialect Moonlit reads, as in `markdown::PARSER_OPTIONS`, plus math so
-/// `$…$` and `$$…$$` are left alone.
 const OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_FOOTNOTES)
     .union(Options::ENABLE_STRIKETHROUGH)
@@ -33,7 +29,6 @@ pub(crate) enum BlockKind {
     Other,
 }
 
-/// A block at the top level of the document, outside any list or quote.
 #[derive(Clone, Debug)]
 pub(crate) struct Block {
     pub kind: BlockKind,
@@ -44,15 +39,12 @@ pub(crate) struct Block {
 pub(crate) struct Heading {
     pub level: u8,
     pub range: Range<usize>,
-    /// The heading's last inline piece of text, if it ends the heading.
     pub last_text: Option<Range<usize>>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct List {
-    /// The first number of an ordered list.
     pub start: Option<u64>,
-    /// Where each item's marker starts.
     pub items: Vec<usize>,
 }
 
@@ -69,15 +61,19 @@ pub(crate) struct Fence {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct TableRow {
+    pub range: Range<usize>,
+    pub cells: Vec<Range<usize>>,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct Table {
     pub range: Range<usize>,
     pub alignments: Vec<Alignment>,
-    /// Each row's range and its cells' ranges; the header first.
-    pub rows: Vec<(Range<usize>, Vec<Range<usize>>)>,
+    pub rows: Vec<TableRow>,
     pub top_level: bool,
 }
 
-/// The line structure of a source.
 #[derive(Clone, Debug)]
 pub(crate) struct Lines {
     starts: Vec<usize>,
@@ -95,7 +91,6 @@ impl Lines {
         }
     }
 
-    /// Lines holding text; a final line ending does not start another.
     pub fn count(&self) -> usize {
         if self.len == 0 {
             0
@@ -114,13 +109,11 @@ impl Lines {
         self.starts[line]
     }
 
-    /// The line with its line ending.
     pub fn full(&self, line: usize) -> Range<usize> {
         let end = self.starts.get(line + 1).copied().unwrap_or(self.len);
         self.starts[line]..end
     }
 
-    /// The line without its line ending.
     pub fn content(&self, source: &str, line: usize) -> Range<usize> {
         let Range { start, mut end } = self.full(line);
         let bytes = source.as_bytes();
@@ -143,43 +136,27 @@ impl Lines {
 pub(crate) struct Context<'a> {
     pub source: &'a str,
     pub lines: Lines,
-    /// The document's line ending, for inserted lines.
     pub newline: &'static str,
-    /// Whether some line ends with a carriage return alone, as in files
-    /// from classic Mac OS. [`Lines`] only splits at line feeds, so rules
-    /// that work line by line leave such a file alone.
     pub lone_cr: bool,
-    /// Ranges no fix may touch, sorted and merged.
     pub protected: Vec<Range<usize>>,
     pub blocks: Vec<Block>,
     pub headings: Vec<Heading>,
-    /// Runs of plain text, adjacent text events joined, outside code, math,
-    /// HTML and links whose text is their target.
     pub texts: Vec<Range<usize>>,
-    /// Hard line breaks written with trailing spaces.
     pub hard_breaks: Vec<Range<usize>>,
     pub lists: Vec<List>,
     pub emphasis: Vec<Emphasis>,
     pub fences: Vec<Fence>,
     pub tables: Vec<Table>,
     pub suppressions: Suppressions,
-    /// Whether the file ends in code or HTML kept verbatim, which a line
-    /// ending added at the end would change.
     pub ends_in_verbatim: bool,
-    /// A hash of what fixes must keep: the tags, code, math, HTML and link
-    /// targets. Text and blank lines are left out. Zero unless parsed with
-    /// [`Self::parse_checked`].
     pub signature: u64,
 }
 
 impl<'a> Context<'a> {
-    /// Parse `source` for linting.
     pub fn parse(source: &'a str) -> Self {
         Self::parse_with(source, false)
     }
 
-    /// Parse `source` and hash its structure into [`Self::signature`], so a
-    /// fix can be checked against it.
     pub fn parse_checked(source: &'a str) -> Self {
         Self::parse_with(source, true)
     }
@@ -242,8 +219,6 @@ impl<'a> Context<'a> {
         } = builder;
         protected.sort_unstable_by_key(|range| range.start);
         let mut protected = merge(protected);
-        // Obsidian's `%% comments %%` are hidden; their text is not the
-        // note's.
         if memchr::memmem::find(bytes, b"%%").is_some() {
             protected.extend(obsidian_comments(source, &protected));
             protected.sort_unstable_by_key(|range| range.start);
@@ -270,8 +245,6 @@ impl<'a> Context<'a> {
         }
     }
 
-    /// Whether an edit of `range` would touch protected text. An insertion
-    /// at the edge of a protected range is allowed.
     pub fn is_protected(&self, range: &Range<usize>) -> bool {
         let ix = self
             .protected
@@ -287,8 +260,6 @@ impl<'a> Context<'a> {
     }
 }
 
-/// Compute the exact same structure hash as [`Context::parse_checked`] without
-/// allocating lines, blocks, protected ranges, or offset iterators.
 pub(crate) fn structure_signature(source: &str) -> u64 {
     let mut hasher = FixedState::default().build_hasher();
     let mut parser = Parser::new_ext(source, OPTIONS);
@@ -372,8 +343,6 @@ pub(crate) fn structure_signature(source: &str) -> u64 {
     hasher.finish()
 }
 
-/// The ranges of `%% … %%` comments outside the `protected` ranges, which
-/// are sorted and merged: code may hold `%%` of its own.
 fn obsidian_comments(source: &str, protected: &[Range<usize>]) -> Vec<Range<usize>> {
     let inside = |offset: usize| {
         let ix = protected.partition_point(|range| range.end <= offset);
@@ -390,7 +359,7 @@ fn obsidian_comments(source: &str, protected: &[Range<usize>]) -> Vec<Range<usiz
             Some(start) => comments.push(start..ix + 2),
         }
     }
-    // An unclosed comment runs to the end, as in Obsidian.
+    // EXTERNAL(obsidian): Unclosed `%%` comments run to the end of the file.
     if let Some(start) = open {
         comments.push(start..source.len());
     }
@@ -410,10 +379,7 @@ fn merge(ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
 
 struct OpenLink {
     start: usize,
-    /// Where the link's text last ended, so the target after it is
-    /// protected.
     text_end: usize,
-    /// A wikilink or autolink, whose text is its target.
     opaque: bool,
 }
 
@@ -430,19 +396,12 @@ struct Builder<'a> {
     tables: Vec<Table>,
     comments: Vec<Range<usize>>,
     ends_in_verbatim: bool,
-    /// Whether to hash the structure; only fixes need it.
     hashing: bool,
     hasher: FoldHasher<'static>,
-    /// How many tags are open.
     depth: usize,
-    /// Open code blocks, front matter and HTML blocks, whose text is kept
-    /// verbatim.
     verbatim: usize,
-    /// Open links whose text is their target: wikilinks and autolinks.
     opaque_links: usize,
-    /// Open links and images.
     links: Vec<OpenLink>,
-    /// Indexes into `lists` of the lists open around the current event.
     open_lists: Vec<usize>,
     open_heading: Option<usize>,
     open_table: Option<usize>,
@@ -461,8 +420,6 @@ impl Builder<'_> {
         {
             link.text_end = link.text_end.max(range.end);
         }
-        // Only text that ends the heading counts as its last text: `# A *b*`
-        // ends in emphasis.
         if let Some(ix) = self.open_heading
             && !matches!(event, Event::End(TagEnd::Heading(_)))
         {
@@ -484,7 +441,6 @@ impl Builder<'_> {
                 if self.verbatim > 0 {
                     self.mix(&text);
                     self.ends_in_verbatim |= range.end == self.source.len();
-                    // A fenced block's fences may change; its code may not.
                     self.protect(range);
                     return;
                 }
@@ -612,7 +568,10 @@ impl Builder<'_> {
             }
             Tag::TableHead | Tag::TableRow => {
                 if let Some(table) = self.open_table {
-                    self.tables[table].rows.push((range.clone(), Vec::new()));
+                    self.tables[table].rows.push(TableRow {
+                        range: range.clone(),
+                        cells: Vec::new(),
+                    });
                 }
                 BlockKind::Other
             }
@@ -620,7 +579,7 @@ impl Builder<'_> {
                 if let Some(table) = self.open_table
                     && let Some(row) = self.tables[table].rows.last_mut()
                 {
-                    row.1.push(range.clone());
+                    row.cells.push(range.clone());
                 }
                 BlockKind::Other
             }
@@ -687,11 +646,8 @@ impl Builder<'_> {
             TagEnd::Link | TagEnd::Image => {
                 if let Some(link) = self.links.pop() {
                     if link.opaque {
-                        // Protected whole as it started.
                         self.opaque_links -= 1;
                     } else {
-                        // `[text](target)`: what follows the text is the
-                        // target.
                         let target_start = link.text_end.max(link.start + 1).min(range.end);
                         self.protect(target_start..range.end);
                     }

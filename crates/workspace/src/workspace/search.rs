@@ -1,11 +1,3 @@
-//! The sidebar's Search view: where text occurs in the open folder's
-//! Markdown files, grouped by file. Picking a match opens its file with the
-//! match selected; Return and the arrow keys in the field step through them.
-//!
-//! A search runs off the main thread as typing pauses, and shows its results
-//! batch by batch while it reads; a newer query cancels it. How files are
-//! read and matched is in [`crate::folder_search`].
-
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -44,20 +36,12 @@ gpui_kit::actions!(
     [ShowSearch, SelectNextMatch, SelectPreviousMatch]
 );
 
-/// The search field, whose Return and arrow keys step through the matches.
 pub(crate) const FIELD_KEY_CONTEXT: &str = "SearchField";
 
-/// How long typing pauses before the query runs, so each keystroke does
-/// not start a search of its own.
 const DEBOUNCE: Duration = Duration::from_millis(150);
-/// How many files the first batch reads. Each batch reads twice as many as
-/// the one before, up to [`MAX_BATCH`]: the first results show soon, and a
-/// large folder still takes few trips to the main thread.
 const FIRST_BATCH: usize = 32;
 const MAX_BATCH: usize = 1024;
 
-/// A match by what it is, not by its place in the list, so it stays picked
-/// when the list is read again after a save.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct MatchId {
     path: PathBuf,
@@ -75,47 +59,46 @@ impl MatchId {
     }
 }
 
-/// One row of the list: a file, or one of its matches, by index into the
-/// results.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MatchIndex {
+    file_ix: usize,
+    match_ix: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum StepDirection {
+    Forward,
+    Backward,
+}
+
+struct SearchBatchSummary {
+    match_count: usize,
+    truncated: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Row {
     File { file_ix: usize, expanded: bool },
-    Match(usize, usize),
+    Match(MatchIndex),
 }
 
-/// The Search view's state.
 pub(super) struct Search {
     query: Entity<InputState>,
     options: SearchOptions,
-    /// The query the results are for. A match picked in a document edited
-    /// since is found again on its line with it.
     ran: Option<Query>,
-    /// Why the query cannot run, such as an invalid regex.
     problem: Option<SharedString>,
     results: Rc<Vec<FileMatches>>,
     match_count: usize,
-    /// Whether matches beyond [`MAX_MATCHES`] were left out.
     truncated: bool,
     task: Option<Task<()>>,
-    /// The list is for another query or other options: typed or toggled
-    /// since, and the new results not in yet.
     stale: bool,
-    /// The search waits for typing to pause.
     debouncing: bool,
-    /// The folder changed while the view was hidden; it searches again
-    /// once shown.
     outdated: bool,
-    /// Set to stop the search reading in the background once another
-    /// replaces it.
     cancelled: Arc<AtomicBool>,
-    /// A step through the matches asked for before the query ran; taken
-    /// once the first matches arrive.
-    pending_step: Option<bool>,
-    /// Files shown closed, by path.
+    pending_step: Option<StepDirection>,
     collapsed: HashSet<PathBuf>,
     rows: Rc<Vec<Row>>,
     selected: Option<MatchId>,
-    /// A match picked in a file still being read; selected once it shows.
     pending_reveal: Option<MatchId>,
     list_scroll: UniformListScrollHandle,
     _subscription: Subscription,
@@ -124,8 +107,6 @@ pub(super) struct Search {
 impl Search {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
-        // An IME composition, such as pinyin not yet turned into
-        // characters, sends no Change, so only committed text is searched.
         let subscription =
             cx.subscribe_in(&query, window, |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -165,9 +146,6 @@ impl Search {
         self.rows = Rc::default();
     }
 
-    /// Add a batch of results, in place of the last search's for the first
-    /// batch of a new one. The last search's stay until then, so the list
-    /// does not flash empty as each key is typed.
     fn add_results(&mut self, batch: Vec<FileMatches>, replace: bool) {
         let results = Rc::make_mut(&mut self.results);
         if replace {
@@ -196,14 +174,16 @@ impl Search {
             let expanded = !self.collapsed.contains(&file.path);
             rows.push(Row::File { file_ix, expanded });
             if expanded {
-                rows.extend((0..file.matches.len()).map(|ix| Row::Match(file_ix, ix)));
+                rows.extend(
+                    (0..file.matches.len())
+                        .map(|match_ix| Row::Match(MatchIndex { file_ix, match_ix })),
+                );
             }
         }
         self.rows = Rc::new(rows);
     }
 
-    /// The selected match's place in the results.
-    fn selected_index(&self) -> Option<(usize, usize)> {
+    fn selected_index(&self) -> Option<MatchIndex> {
         let selected = self.selected.as_ref()?;
         let file_ix = self
             .results
@@ -213,45 +193,58 @@ impl Search {
             .matches
             .iter()
             .position(|found| found.line == selected.line && found.columns == selected.columns)?;
-        Some((file_ix, match_ix))
+        Some(MatchIndex { file_ix, match_ix })
     }
 
-    /// The match `forward` or back from the selected one, wrapping around;
-    /// the first or last when none is selected.
-    fn step(&self, forward: bool) -> Option<(usize, usize)> {
+    fn step(&self, direction: StepDirection) -> Option<MatchIndex> {
         let total = self.results.len();
         if total == 0 {
             return None;
         }
-        let Some((file_ix, match_ix)) = self.selected_index() else {
-            return Some(if forward {
-                (0, 0)
-            } else {
-                (total - 1, self.results[total - 1].matches.len() - 1)
+        let Some(MatchIndex { file_ix, match_ix }) = self.selected_index() else {
+            return Some(match direction {
+                StepDirection::Forward => MatchIndex {
+                    file_ix: 0,
+                    match_ix: 0,
+                },
+                StepDirection::Backward => MatchIndex {
+                    file_ix: total - 1,
+                    match_ix: self.results[total - 1].matches.len() - 1,
+                },
             });
         };
         let count = self.results[file_ix].matches.len();
-        Some(match (forward, match_ix) {
-            (true, ix) if ix + 1 < count => (file_ix, ix + 1),
-            (true, _) => ((file_ix + 1) % total, 0),
-            (false, 0) => {
+        Some(match (direction, match_ix) {
+            (StepDirection::Forward, ix) if ix + 1 < count => MatchIndex {
+                file_ix,
+                match_ix: ix + 1,
+            },
+            (StepDirection::Forward, _) => MatchIndex {
+                file_ix: (file_ix + 1) % total,
+                match_ix: 0,
+            },
+            (StepDirection::Backward, 0) => {
                 let file_ix = (file_ix + total - 1) % total;
-                (file_ix, self.results[file_ix].matches.len() - 1)
+                MatchIndex {
+                    file_ix,
+                    match_ix: self.results[file_ix].matches.len() - 1,
+                }
             }
-            (false, ix) => (file_ix, ix - 1),
+            (StepDirection::Backward, ix) => MatchIndex {
+                file_ix,
+                match_ix: ix - 1,
+            },
         })
     }
 
-    fn row_of(&self, file_ix: usize, match_ix: usize) -> Option<usize> {
+    fn row_of(&self, target: MatchIndex) -> Option<usize> {
         self.rows
             .iter()
-            .position(|row| matches!(row, Row::Match(f, m) if *f == file_ix && *m == match_ix))
+            .position(|row| matches!(row, Row::Match(index) if *index == target))
     }
 }
 
 impl Workspace {
-    /// Show the Search view with its field focused. The editor's selection,
-    /// on one line, becomes the query, as in Find.
     pub(super) fn show_search(
         &mut self,
         _: &ShowSearch,
@@ -260,7 +253,6 @@ impl Workspace {
     ) {
         self.set_sidebar_view(SidebarView::Search, window, cx);
         let query = self.search.query.clone();
-        // Only a selection on screen: a hidden editor's is left over.
         let selection = self
             .layout
             .shows_editor()
@@ -286,14 +278,10 @@ impl Workspace {
         });
     }
 
-    /// Search the folder again, as after a save or a refresh, unless nothing
-    /// is being searched for.
     pub(super) fn refresh_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search.query.read(cx).value().is_empty() {
             return;
         }
-        // Hidden, the list waits: a save would otherwise read every file
-        // for results nobody sees.
         if self.search_shown() {
             self.run_search(None, window, cx);
         } else {
@@ -301,7 +289,6 @@ impl Workspace {
         }
     }
 
-    /// Search again if the folder changed while the view was hidden.
     pub(super) fn catch_up_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search.outdated && self.search_shown() {
             self.run_search(None, window, cx);
@@ -312,7 +299,6 @@ impl Workspace {
         self.sidebar_visible && self.sidebar_view == SidebarView::Search
     }
 
-    /// Run the query, after `delay` if given; a newer run replaces it.
     fn run_search(&mut self, delay: Option<Duration>, window: &mut Window, cx: &mut Context<Self>) {
         let search = &mut self.search;
         search.cancelled.store(true, Ordering::Relaxed);
@@ -339,10 +325,6 @@ impl Workspace {
             cx.notify();
             return;
         };
-        // Open documents with unsaved edits are searched as they read now.
-        // Clone the O(1) Ropes on the UI thread; flatten off-thread after
-        // the debounce timer so typing never copies multi-MB buffers on the
-        // main thread or for cancelled queries.
         let unsaved_ropes: Vec<(PathBuf, Rope)> = self
             .tabs
             .iter()
@@ -401,13 +383,13 @@ impl Workspace {
                 let landed = this.update_in(cx, |this, window, cx| {
                     this.land_search_results(results, start == 0, &query, window, cx)
                 });
-                let Ok((total, truncated)) = landed else {
+                let Ok(summary) = landed else {
                     return;
                 };
-                found = total;
+                found = summary.match_count;
                 start = end;
                 batch = (batch * 2).min(MAX_BATCH);
-                if start >= files.len() || truncated {
+                if start >= files.len() || summary.truncated {
                     break;
                 }
             }
@@ -424,9 +406,6 @@ impl Workspace {
 }
 
 impl Workspace {
-    /// Add a batch of results, in place of the last search's for the first
-    /// batch, and take a step asked for before they came. Returns how many
-    /// matches the list holds now, and whether it holds all there are.
     fn land_search_results(
         &mut self,
         results: Vec<FileMatches>,
@@ -434,7 +413,7 @@ impl Workspace {
         query: &Query,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (usize, bool) {
+    ) -> SearchBatchSummary {
         let search = &mut self.search;
         if replace {
             search.ran = Some(query.clone());
@@ -443,51 +422,50 @@ impl Workspace {
         let changed = replace || !results.is_empty();
         search.add_results(results, replace);
         if search.match_count > 0
-            && let Some(forward) = search.pending_step.take()
-            && let Some((file_ix, match_ix)) = search.step(forward)
+            && let Some(direction) = search.pending_step.take()
+            && let Some(index) = search.step(direction)
         {
-            self.pick_search_match(file_ix, match_ix, window, cx);
+            self.pick_search_match(index, window, cx);
         }
         if changed {
             cx.notify();
         }
-        (self.search.match_count, self.search.truncated)
+        SearchBatchSummary {
+            match_count: self.search.match_count,
+            truncated: self.search.truncated,
+        }
     }
 
-    /// Pick the next match, or the previous one, from the keyboard. Asked
-    /// for while the query is still to run, the step waits for its results.
-    fn step_search_match(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn step_search_match(
+        &mut self,
+        direction: StepDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let search = &mut self.search;
-        // The list is for an older query, or still empty: step once the
-        // query's matches arrive. A query still waiting for typing to pause
-        // runs at once.
         if search.stale || (search.task.is_some() && search.match_count == 0) {
-            search.pending_step = Some(forward);
+            search.pending_step = Some(direction);
             if search.stale && (search.task.is_none() || search.debouncing) {
                 self.run_search(None, window, cx);
             }
             return;
         }
-        if let Some((file_ix, match_ix)) = self.search.step(forward) {
-            self.pick_search_match(file_ix, match_ix, window, cx);
+        if let Some(index) = self.search.step(direction) {
+            self.pick_search_match(index, window, cx);
         }
     }
 
-    /// Select a match in the list and show it in its document. A document
-    /// with unsaved edits stays open in its tab and the match opens in a
-    /// new one, as a linked note does.
     fn pick_search_match(
         &mut self,
-        file_ix: usize,
-        match_ix: usize,
+        index: MatchIndex,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(found) = self
             .search
             .results
-            .get(file_ix)
-            .and_then(|file| Some(MatchId::new(&file.path, file.matches.get(match_ix)?)))
+            .get(index.file_ix)
+            .and_then(|file| Some(MatchId::new(&file.path, file.matches.get(index.match_ix)?)))
         else {
             return;
         };
@@ -495,7 +473,7 @@ impl Workspace {
         if self.search.collapsed.remove(&found.path) {
             self.search.rebuild_rows();
         }
-        if let Some(row) = self.search.row_of(file_ix, match_ix) {
+        if let Some(row) = self.search.row_of(index) {
             self.search
                 .list_scroll
                 .scroll_to_item(row, ScrollStrategy::Nearest);
@@ -508,9 +486,6 @@ impl Workspace {
         if self.is_busy() {
             return;
         }
-        // Showing another tab focuses its editor; stepping from the field
-        // keeps the field focused, so the next Return steps again instead
-        // of typing into the document.
         let field = self.search.query.focus_handle(cx);
         let from_field = field.is_focused(window);
         self.search.pending_reveal = None;
@@ -531,8 +506,6 @@ impl Workspace {
         }
     }
 
-    /// Select a match picked while its document was being read, now that
-    /// the document shows.
     pub(super) fn reveal_pending_search_match(
         &mut self,
         window: &mut Window,
@@ -546,9 +519,6 @@ impl Workspace {
         }
     }
 
-    /// Select the match in the active document and scroll to it. If the
-    /// document changed since the search, the match is looked for again on
-    /// its line, nearest where it was.
     fn reveal_search_match(
         &mut self,
         found: &MatchId,
@@ -572,8 +542,6 @@ impl Workspace {
                     found.columns.start.min(line.len())..found.columns.end.min(line.len())
                 });
             let range = start + columns.start..start + columns.end;
-            // Stepping through matches keeps the focus in the field; the
-            // selection shows meanwhile all the same.
             editor.set_selection_focus(Some(field), cx);
             editor.set_selected_range(range.clone(), cx);
             Some(range)
@@ -586,8 +554,7 @@ impl Workspace {
                 .preview
                 .update(cx, |preview, cx| preview.reveal_offset(range.start, cx));
         }
-        // A document just read has no layout yet to scroll by, so the
-        // selection is made again once it has one.
+        // EXTERNAL(gpui): a newly loaded document has no layout metrics until the next frame; re-apply selection to scroll it into view.
         cx.on_next_frame(window, move |_, _, cx| {
             editor.update(cx, |editor, cx| {
                 if editor.selected_range() == range {
@@ -616,8 +583,6 @@ impl Workspace {
         self.run_search(None, window, cx);
     }
 
-    /// The Search view below the window controls: the field and its
-    /// options, what the search found, and the matches by file.
     pub(super) fn render_search(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(folder) = self.folder.as_deref() else {
             let can_open_folder = self.folder_task.is_none() && !self.is_busy();
@@ -669,10 +634,10 @@ impl Workspace {
             .flex_none()
             .mx_2()
             .on_action(cx.listener(|this, _: &SelectNextMatch, window, cx| {
-                this.step_search_match(true, window, cx);
+                this.step_search_match(StepDirection::Forward, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectPreviousMatch, window, cx| {
-                this.step_search_match(false, window, cx);
+                this.step_search_match(StepDirection::Backward, window, cx);
             }))
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
                 this.focus_content(window, cx);
@@ -772,23 +737,24 @@ impl Workspace {
             format!("{results} in {files}").into()
         };
         let tnum = super::tabular_nums();
-        // Where the picked match is among them all, as Find counts.
-        let position = search.selected_index().map(|(file_ix, match_ix)| {
-            let before: usize = search.results[..file_ix]
+        let position = search.selected_index().map(|index| {
+            let before: usize = search.results[..index.file_ix]
                 .iter()
                 .map(|file| file.matches.len())
                 .sum();
             format!(
                 "{} of {}",
-                format_count(before + match_ix + 1),
+                format_count(before + index.match_ix + 1),
                 format_count(search.match_count)
             )
         });
-        let step = |id: &'static str, icon: IconName, label: &'static str, forward: bool| {
-            let action: &dyn gpui_kit::Action = if forward {
-                &SelectNextMatch
-            } else {
-                &SelectPreviousMatch
+        let step = |id: &'static str,
+                    icon: IconName,
+                    label: &'static str,
+                    direction: StepDirection| {
+            let action: &dyn gpui_kit::Action = match direction {
+                StepDirection::Forward => &SelectNextMatch,
+                StepDirection::Backward => &SelectPreviousMatch,
             };
             Button::new(id)
                 .xsmall()
@@ -817,8 +783,6 @@ impl Workspace {
                 div()
                     .flex_1()
                     .min_w_0()
-                    // The count fits on the line beside the arrows; a problem
-                    // wraps rather than lose its end.
                     .when(has_matches, |this| this.truncate())
                     .child(summary),
             )
@@ -834,18 +798,22 @@ impl Workspace {
                         "previous-match",
                         IconName::ChevronUp,
                         "Previous match",
-                        false,
+                        StepDirection::Backward,
                     )
-                    .on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.step_search_match(false, window, cx)
-                        }),
-                    ),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.step_search_match(StepDirection::Backward, window, cx)
+                    })),
                 )
                 .child(
-                    step("next-match", IconName::ChevronDown, "Next match", true).on_click(
-                        cx.listener(|this, _, window, cx| this.step_search_match(true, window, cx)),
-                    ),
+                    step(
+                        "next-match",
+                        IconName::ChevronDown,
+                        "Next match",
+                        StepDirection::Forward,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.step_search_match(StepDirection::Forward, window, cx)
+                    })),
                 )
             });
 
@@ -855,7 +823,6 @@ impl Workspace {
         let selected = search.selected.clone();
         let folder = Arc::<Path>::from(folder);
         let workspace = cx.weak_entity();
-        // Virtualized: a common word can match thousands of lines.
         let list = uniform_list("search-results", rows.len(), move |range, _, cx| {
             range
                 .map(|ix| {
@@ -879,8 +846,6 @@ impl Workspace {
     }
 }
 
-/// A row of the results: a file with its folder and how many matches it
-/// has, or a match's line with the match marked.
 fn render_row(
     row: Row,
     results: &[FileMatches],
@@ -987,14 +952,12 @@ fn render_row(
                         ),
                 )
         }
-        Row::Match(file_ix, match_ix) => {
-            let file = &results[file_ix];
-            let found = &file.matches[match_ix];
+        Row::Match(index) => {
+            let file = &results[index.file_ix];
+            let found = &file.matches[index.match_ix];
             let id = MatchId::new(&file.path, found);
             let is_selected = selected == Some(&id);
             let label = format!("Line {}: {}", found.line + 1, found.preview);
-            // The one accent in the list: the match, lit in the tint the
-            // editor selects it with, and set heavier so it reads at a glance.
             let highlight = HighlightStyle {
                 background_color: Some(theme.selection),
                 font_weight: Some(FontWeight::SEMIBOLD),
@@ -1013,14 +976,11 @@ fn render_row(
             .accessibility_label(label)
             .on_click(move |_, window, cx| {
                 workspace
-                    .update(cx, |this, cx| {
-                        this.pick_search_match(file_ix, match_ix, window, cx)
-                    })
+                    .update(cx, |this, cx| this.pick_search_match(index, window, cx))
                     .ok();
             })
             .child(
                 content()
-                    // The line starts under the file's name.
                     .child(disclosure_slot())
                     .child(div().flex_1().min_w_0().truncate().child(preview)),
             )

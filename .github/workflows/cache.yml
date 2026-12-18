@@ -1,6 +1,3 @@
-# Warm and keep alive the Rust dependency caches on main so tag-triggered
-# release builds inherit precompiled dependencies instead of compiling from
-# scratch on every release.
 name: Warm Rust Cache
 
 on:
@@ -14,7 +11,7 @@ on:
       - "rust-toolchain.toml"
       - ".github/workflows/cache.yml"
   schedule:
-    # GitHub Actions evicts caches unused for 7 days; touch them every 5 days.
+    # EXTERNAL(github-actions): GitHub Actions evicts caches unused for 7 days; touch every 5 days.
     - cron: "0 4 */5 * *"
   workflow_dispatch:
 
@@ -39,7 +36,7 @@ jobs:
           rustup toolchain install
           rustc --version
 
-      # GPUI compiles its Metal shaders at build time.
+      # EXTERNAL(gpui): GPUI compiles Metal shaders at build time.
       - name: Make sure the Metal compiler is available
         run: xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
 
@@ -72,12 +69,11 @@ jobs:
           rustup toolchain install
           rustc --version
 
-      # GPUI compiles its Metal shaders at build time.
+      # EXTERNAL(gpui): GPUI compiles Metal shaders at build time.
       - name: Make sure the Metal compiler is available
         run: xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
 
-      # Match release.yml's RUSTFLAGS before rust-cache runs so the environment
-      # hash and Cargo fingerprints match exactly.
+      # EXTERNAL(cargo): rust-cache hashes RUSTFLAGS into the Cargo fingerprint.
       - name: Set build flags
         run: echo "RUSTFLAGS=--remap-path-prefix=$HOME=~ --remap-path-prefix=$GITHUB_WORKSPACE=." >> "$GITHUB_ENV"
 

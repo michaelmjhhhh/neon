@@ -1,12 +1,3 @@
-//! The sidebar's Changes view: what changed in the Git repository the open
-//! folder is in, grouped by folder, which of it the next commit takes, the
-//! commit message, and pushing. A change picked in the list shows its diff
-//! in the sheet, in place of the document, until Escape, Edit or another
-//! view.
-//!
-//! The view, and History beside it, appear only for a folder inside a Git
-//! working tree.
-
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
@@ -61,12 +52,10 @@ gpui_kit::actions!(
     ]
 );
 
-/// What the sidebar lists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum SidebarView {
     #[default]
     Files,
-    /// The shown document's headings; see [`super::outline`].
     Outline,
     Search,
     Changes,
@@ -74,60 +63,43 @@ pub(super) enum SidebarView {
 }
 
 impl SidebarView {
-    /// Whether the view shows the repository, and so needs one.
     fn needs_repository(self) -> bool {
         matches!(self, Self::Changes | Self::History)
     }
 }
 
-/// A commit or push in flight. Staging has no state of its own: a checkbox
-/// shows its new value at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Operation {
     Committing,
     Pushing,
 }
 
-/// The window's Git state, found again each time the folder is read.
+#[derive(PartialEq, Eq)]
+struct ShownPatch {
+    path: String,
+    patch_hash: u64,
+}
+
 pub(super) struct Changes {
-    /// The working tree the open folder is in; `None` outside one, or
-    /// without Git installed.
     repo: Option<Repo>,
-    /// The last status read, kept while the next one runs.
     status: Option<Status>,
     status_error: Option<SharedString>,
     status_task: Option<Task<()>>,
-    /// A refresh asked for while one ran; it runs when that one ends.
     refresh_queued: bool,
-    /// Counts the commands that change the repository. A status read that
-    /// started before one of them is stale when it lands.
     revision: u64,
     discover_task: Option<Task<()>>,
-    /// The last command that changes the repository. The next waits for it,
-    /// so two never hold Git's index lock at once.
     git_task: Option<Task<()>>,
-    /// Commands that change the repository, started and not yet done. A
-    /// status read landing meanwhile may predate them, so it is dropped.
     git_pending: usize,
     operation: Option<Operation>,
-    /// ⌘P pressed while a commit ran; the push follows the commit.
     push_queued: bool,
     message: Entity<TextareaState>,
-    /// Whether the message is blank, so typing redraws the panel only when
-    /// that, and with it the Commit button, changes.
     message_empty: bool,
-    /// The change whose diff the sheet shows, by path.
     selected: Option<String>,
     diff: Entity<DiffState>,
-    /// The path the diff shows and a hash of its patch, so an unchanged
-    /// patch is not installed again and the reader keeps their place.
-    shown_patch: Option<(String, u64)>,
+    shown_patch: Option<ShownPatch>,
     diff_error: Option<SharedString>,
     diff_task: Option<Task<()>>,
-    /// Folders of the list shown closed, by path.
     collapsed: HashSet<String>,
-    /// The list's rows, made again when the status or a folder changes
-    /// rather than on every frame.
     rows: Rc<Vec<ListRow>>,
     list_scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -141,10 +113,8 @@ impl Changes {
                 .placeholder("Message (⌘↵ to commit)")
         });
         let diff = cx.new(|cx| DiffState::new([], cx));
-        // The Commit button follows whether a message is written.
         let subscriptions = vec![
-            // The diff measures itself once painted and asks for another
-            // frame through its state; the sheet that shows it must follow.
+            // EXTERNAL(gpui-kit): Diff notifies DiffState after measuring during paint; observe it so the parent sheet re-renders.
             cx.observe(&diff, |_, _, cx| cx.notify()),
             cx.subscribe(&message, |this, message, event, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -190,7 +160,6 @@ impl Changes {
         self.status.as_ref()?.change(path)
     }
 
-    /// Make the list's rows again from the status and the closed folders.
     fn rebuild_rows(&mut self) {
         let Some(status) = &self.status else {
             self.rows = Rc::default();
@@ -222,7 +191,6 @@ impl Changes {
                     let change = &changes[index];
                     let path = change.path();
                     let name = path.rsplit('/').next().unwrap_or(path);
-                    // As in the Files view, Markdown names go without `.md`.
                     let name = if crate::folder::is_markdown(Path::new(name)) {
                         split_extension(name).0
                     } else {
@@ -261,8 +229,6 @@ impl Workspace {
         self.changes.repo.is_some()
     }
 
-    /// Whether the sheet shows a change's or a commit's diff in place of
-    /// the document.
     pub(super) fn showing_diff(&self) -> bool {
         let picked = match self.sidebar_view {
             SidebarView::Files | SidebarView::Outline | SidebarView::Search => false,
@@ -272,8 +238,6 @@ impl Workspace {
         picked && self.sidebar_visible && !self.settings_open
     }
 
-    /// Find the repository `folder` is in, then read its status. Runs on
-    /// every folder read, so a `git init` in Terminal shows up on refresh.
     pub(super) fn discover_repository(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
         let discover = cx.background_spawn(async move { Repo::discover(&folder) });
         self.changes.discover_task = Some(cx.spawn(async move |this, cx| {
@@ -303,7 +267,6 @@ impl Workspace {
         }));
     }
 
-    /// Read the repository's status again, and the shown diff with it.
     pub(super) fn refresh_changes(&mut self, cx: &mut Context<Self>) {
         let Some(repo) = self.changes.repo.clone() else {
             return;
@@ -318,9 +281,6 @@ impl Workspace {
             let result = read.await;
             this.update(cx, |this, cx| {
                 this.changes.status_task = None;
-                // A read from before a command that changed the repository
-                // would undo what its checkbox already shows. While one
-                // runs, its end reads the status again.
                 let pending = this.changes.git_pending > 0;
                 let stale = pending || this.changes.revision != revision;
                 let queued = std::mem::take(&mut this.changes.refresh_queued);
@@ -333,8 +293,6 @@ impl Workspace {
                 match result {
                     Ok(status) => {
                         this.changes.status_error = None;
-                        // A committed or reverted change leaves the list; the
-                        // sheet goes back to the document.
                         if let Some(path) = &this.changes.selected
                             && status.change(path).is_none()
                         {
@@ -343,7 +301,6 @@ impl Workspace {
                         this.changes.status = Some(status);
                         this.changes.rebuild_rows();
                         this.load_diff(cx);
-                        // A commit, push or branch switch changes the history.
                         if this.history_visible() {
                             this.load_history(cx);
                         }
@@ -358,8 +315,6 @@ impl Workspace {
         }));
     }
 
-    /// Run `command` after any Git command still running, then read the
-    /// status again. `done` gets the result back on the main thread.
     fn run_git<T: Send + 'static>(
         &mut self,
         window: &mut Window,
@@ -372,6 +327,7 @@ impl Workspace {
         };
         self.changes.revision += 1;
         self.changes.git_pending += 1;
+        // EXTERNAL(git): serialize mutating git commands so concurrent runs do not contend on .git/index.lock.
         let previous = self.changes.git_task.take();
         self.changes.git_task = Some(cx.spawn_in(window, async move |this, cx| {
             if let Some(previous) = previous {
@@ -389,8 +345,6 @@ impl Workspace {
         }));
     }
 
-    /// Stage or unstage the changes at `paths`. Their checkboxes show the
-    /// new state at once; a failure puts them back on the next status read.
     fn set_staged(
         &mut self,
         paths: Vec<String>,
@@ -463,8 +417,6 @@ impl Workspace {
             .status
             .iter()
             .flat_map(Status::changes)
-            // Stage All takes the rest of partly staged files; Unstage All
-            // takes back any part.
             .filter(|change| match change.staged() {
                 Staged::No => stage,
                 Staged::Partly => true,
@@ -495,12 +447,11 @@ impl Workspace {
                 this.changes.operation = None;
                 let push = std::mem::take(&mut this.changes.push_queued);
                 match result {
-                    // The committed files leave the list, which shows it worked.
                     Ok(()) => {
                         this.changes.message.update(cx, |message, cx| {
                             message.set_value("", window, cx);
                         });
-                        // Setting the value emits no change event.
+                        // EXTERNAL(gpui-kit): TextareaState::set_value does not emit InputEvent::Change.
                         this.changes.message_empty = true;
                         if push {
                             this.push(&Push, window, cx);
@@ -522,7 +473,6 @@ impl Workspace {
     pub(super) fn push(&mut self, _: &Push, window: &mut Window, cx: &mut Context<Self>) {
         match self.changes.operation {
             Some(Operation::Pushing) => return,
-            // ⌘P right after ⌘↵ pushes the new commit once it exists.
             Some(Operation::Committing) => {
                 self.changes.push_queued = true;
                 return;
@@ -537,8 +487,6 @@ impl Workspace {
             window,
             cx,
             |repo| {
-                // The status shown may predate a commit made a moment ago,
-                // here or in Terminal, so read it again.
                 let status = repo.status()?;
                 if !status.can_push() {
                     return Ok(None);
@@ -549,15 +497,12 @@ impl Workspace {
             |this, result, window, cx| {
                 this.changes.operation = None;
                 match result {
-                    // Nothing in the window changes but a count, so say so.
                     Ok(Some((branch, remote))) => {
                         window.push_notification(
                             Notification::success(format!("Pushed {branch} to {remote}.")),
                             cx,
                         );
                     }
-                    // ⌘P works without the Push button, so say why nothing
-                    // happened.
                     Ok(None) => {
                         window.push_notification(Notification::info("Nothing to push."), cx);
                     }
@@ -611,7 +556,6 @@ impl Workspace {
         }
     }
 
-    /// Whether the folder is in a repository; says why not if it isn't.
     fn require_repository(&self, what: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.has_repository() {
             return true;
@@ -636,8 +580,6 @@ impl Workspace {
         if view.needs_repository() && !self.has_repository() {
             return;
         }
-        // The other views do not show the name being edited, and a click on
-        // the switch leaves the field focused; rename as a click away would.
         if view != SidebarView::Files {
             self.commit_rename(false, window, cx);
         }
@@ -645,8 +587,6 @@ impl Workspace {
         self.sidebar_visible = true;
         self.sidebar_view = view;
         if view == SidebarView::Changes && !shown {
-            // Open on the document being written, if it changed; otherwise
-            // on the first change.
             let active = self.tab().document.path().and_then(|path| {
                 let repo = self.changes.repo.as_ref()?;
                 let relative = path.strip_prefix(repo.root()).ok()?;
@@ -662,7 +602,6 @@ impl Workspace {
                 });
             self.changes.selected = selected;
             self.changes.diff_error = None;
-            // Diffs load only while Changes shows, so this one may be stale.
             self.load_diff(cx);
             self.refresh_changes(cx);
         }
@@ -683,7 +622,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Back to the document from a change's or a commit's diff.
     pub(super) fn close_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.sidebar_view {
             SidebarView::History => self.select_commit(None, cx),
@@ -700,7 +638,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Stage or unstage everything inside the folder at `path`.
     fn stage_folder(
         &mut self,
         path: &str,
@@ -715,7 +652,6 @@ impl Workspace {
         self.set_staged(paths, stage, window, cx);
     }
 
-    /// Open the shown change's file in the editor, in place of its diff.
     fn edit_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self
             .changes
@@ -736,10 +672,7 @@ impl Workspace {
         }
     }
 
-    /// Read the selected change's patch into the diff, unless it is the one
-    /// already shown.
     fn load_diff(&mut self, cx: &mut Context<Self>) {
-        // Nothing shows it outside the Changes view; entering it loads.
         if self.sidebar_view != SidebarView::Changes {
             self.changes.diff_task = None;
             return;
@@ -763,19 +696,25 @@ impl Workspace {
                 .map_err(|error| GitError::new(error.message().to_string()))?;
             let mut hasher = DefaultHasher::new();
             patch.hash(&mut hasher);
-            Ok::<_, GitError>((change.path().to_string(), hasher.finish(), files))
+            Ok::<_, GitError>((
+                ShownPatch {
+                    path: change.path().to_string(),
+                    patch_hash: hasher.finish(),
+                },
+                files,
+            ))
         });
         self.changes.diff_task = Some(cx.spawn(async move |this, cx| {
             let result = read.await;
             this.update(cx, |this, cx| {
                 this.changes.diff_task = None;
                 match result {
-                    Ok((path, patch, files)) => {
-                        if this.changes.selected.as_ref() != Some(&path) {
+                    Ok((shown, files)) => {
+                        if this.changes.selected.as_ref() != Some(&shown.path) {
                             return;
                         }
                         this.changes.diff_error = None;
-                        let shown = Some((path, patch));
+                        let shown = Some(shown);
                         if this.changes.shown_patch != shown {
                             this.changes.shown_patch = shown;
                             this.changes
@@ -793,8 +732,6 @@ impl Workspace {
         }));
     }
 
-    /// The switch between the sidebar's views. Changes and History join
-    /// Files, Outline and Search for a folder in a Git repository.
     pub(super) fn render_sidebar_switch(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let tab = |view: SidebarView| {
             let (icon, label, action): (Icon, &'static str, &'static dyn gpui_kit::Action) =
@@ -830,8 +767,6 @@ impl Workspace {
             })
     }
 
-    /// The branch, how far it is from its upstream, and pushing, where the
-    /// Files view shows the folder's name. Shared by Changes and History.
     pub(super) fn render_branch_header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let status = self.changes.status.as_ref()?;
         let muted = cx.theme().muted_foreground;
@@ -853,7 +788,6 @@ impl Workspace {
         };
         let can_stage_all = !busy && staged < total;
         let can_unstage_all = !busy && staged > 0;
-        // Staging applies to the Changes list only.
         let staging = self.sidebar_view == SidebarView::Changes;
         let reading = self.changes.status_task.is_some() || self.history.is_reading();
         Some(
@@ -953,8 +887,6 @@ impl Workspace {
         )
     }
 
-    /// The Changes view below the window controls: the branch, the changed
-    /// files, and the commit message.
     pub(super) fn render_changes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let header = self.render_branch_header(cx);
         let theme = cx.theme();
@@ -1017,7 +949,6 @@ impl Workspace {
         let rows = self.changes.rows.clone();
         let selected = self.changes.selected.clone();
         let workspace = cx.weak_entity();
-        // Virtualized: an unignored build folder can list thousands of files.
         let list = uniform_list("changes-list", rows.len(), move |range, _, cx| {
             range
                 .map(|ix| render_row(&rows[ix], selected.as_deref(), busy, rem, &workspace, cx))
@@ -1046,9 +977,6 @@ impl Workspace {
         let committing = self.changes.operation == Some(Operation::Committing);
         let can_commit = self.can_commit();
         let focused = self.changes.message.focus_handle(cx).is_focused(window);
-        // One box: the message, then what it commits and the button. The
-        // button sits inside the box's corner, so its radius is the box's
-        // less the inset between them.
         let composer = div()
             .flex()
             .flex_none()
@@ -1092,7 +1020,6 @@ impl Workspace {
                             .id("commit-message")
                             .px_1()
                             .pt_1()
-                            // Cmd-Enter commits instead of starting a new line.
                             .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
                                 if enter.secondary {
                                     cx.stop_propagation();
@@ -1114,7 +1041,6 @@ impl Workspace {
                             .justify_between()
                             .gap_2()
                             .p_1()
-                            // The count starts where the message's text does.
                             .pl_3()
                             .child(
                                 div()
@@ -1127,8 +1053,6 @@ impl Workspace {
                             .child(
                                 Button::new("commit")
                                     .small()
-                                    // Neutral until there is something to
-                                    // commit, so the accent marks readiness.
                                     .when(can_commit || committing, |this| this.primary())
                                     .rounded(theme.radius_lg - rem * 0.25)
                                     .label("Commit")
@@ -1152,8 +1076,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The sheet's header while it shows a diff: the file, how it changed,
-    /// and the way back to writing.
     pub(super) fn render_diff_header(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if self.sidebar_view == SidebarView::History {
             return self.render_commit_header(window, cx);
@@ -1169,7 +1091,7 @@ impl Workspace {
             .changes
             .shown_patch
             .as_ref()
-            .is_some_and(|(shown, _)| *shown == path);
+            .is_some_and(|shown| shown.path == path);
         let counts = file
             .filter(|_| shown)
             .map(|file| (file.additions(), file.deletions()));
@@ -1225,8 +1147,6 @@ impl Workspace {
                                 .child(label),
                         )
                     })
-                    // Signs and colors together: the counts do not rely on
-                    // color alone.
                     .when_some(counts, |this, (added, removed)| {
                         this.child(
                             div()
@@ -1284,7 +1204,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The diff itself, or why there is none to show.
     pub(super) fn render_diff_body(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.sidebar_view == SidebarView::History {
             return self.render_commit_body(cx);
@@ -1294,7 +1213,7 @@ impl Workspace {
             .changes
             .shown_patch
             .as_ref()
-            .is_some_and(|(shown, _)| shown == path);
+            .is_some_and(|shown| shown.path == path);
         let message = |icon: IconName, title: &'static str, description: String| {
             Empty::new()
                 .size_full()
@@ -1335,12 +1254,10 @@ impl Workspace {
             ),
             Some(file) if file.has_changes() => Diff::new(&self.changes.diff)
                 .soft_wrap(true)
-                // As in History: changed lines tinted, changed words darker.
                 .change_background(true)
                 .header_visible(false)
                 .hunk_separator(DiffHunkSeparator::LineInfo)
                 .change_indicator(DiffChangeIndicator::Signs)
-                // The sheet draws the frame; the diff's own border would double it.
                 .border_0()
                 .size_full()
                 .into_any_element(),
@@ -1367,7 +1284,6 @@ impl Workspace {
         }
     }
 
-    /// The sheet's footer while it shows a diff: what it compares with.
     pub(super) fn render_diff_footer(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.sidebar_view == SidebarView::History {
             return self.render_commit_footer(cx);
@@ -1418,12 +1334,10 @@ fn files(count: usize) -> String {
     }
 }
 
-/// Why a push failed, in terms of what to do next.
 fn push_problem(error: &GitError) -> String {
     let text = error.to_string();
     let says = |words: &[&str]| words.iter().any(|word| text.contains(word));
-    // Git's own mark for a push the remote is ahead of; a hook's
-    // `[remote rejected]` says something else, so its words show as they are.
+    // EXTERNAL(git): git prints "[rejected]" for non-fast-forward pushes, while server hooks print "[remote rejected]".
     if says(&["[rejected]", "(fetch first)", "(non-fast-forward)"]) {
         "The remote has commits this branch doesn’t. Pull them in Terminal, then push again.".into()
     } else if says(&[
@@ -1439,16 +1353,13 @@ fn push_problem(error: &GitError) -> String {
     }
 }
 
-/// How much of a file or folder the next commit takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Included {
     None,
-    /// Part of a file's edits, or some of a folder's files.
     Some,
     All,
 }
 
-/// Git's mark for a change, as the list's status lane shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mark {
     Modified,
@@ -1457,6 +1368,13 @@ enum Mark {
     Deleted,
     Renamed,
     Conflict,
+}
+
+#[derive(Clone, Copy)]
+struct MarkAppearance {
+    letter: &'static str,
+    meaning: &'static str,
+    color: gpui_kit::Hsla,
 }
 
 impl Mark {
@@ -1471,22 +1389,24 @@ impl Mark {
         }
     }
 
-    /// The letter, what it means, and its color: the letters and colors
-    /// most Git tools share, so the column reads at a glance.
-    fn appearance(self, cx: &gpui_kit::App) -> (&'static str, &'static str, gpui_kit::Hsla) {
+    fn appearance(self, cx: &gpui_kit::App) -> MarkAppearance {
         let theme = cx.theme();
-        match self {
+        let (letter, meaning, color) = match self {
             Self::Modified => ("M", "Modified", theme.warning),
             Self::Added => ("A", "Added", theme.success),
             Self::Untracked => ("U", "Untracked", theme.success),
             Self::Deleted => ("D", "Deleted", theme.danger),
             Self::Renamed => ("R", "Renamed", theme.info),
             Self::Conflict => ("C", "Conflict", theme.danger),
+        };
+        MarkAppearance {
+            letter,
+            meaning,
+            color,
         }
     }
 }
 
-/// One row of the Changes list, resolved when the status is read.
 #[derive(Clone, Debug)]
 enum ListRow {
     Folder {
@@ -1505,8 +1425,6 @@ enum ListRow {
     },
 }
 
-/// A row of the Changes list: the Files view's tree, on its leading edge,
-/// with Git's letter and the staging ring in fixed lanes at the end.
 fn render_row(
     row: &ListRow,
     selected: Option<&str>,
@@ -1524,7 +1442,6 @@ fn render_row(
             .px_0()
             .py_0()
             .pl(rem * 0.25)
-            // The ring's center lines up with the ⋯ button above it.
             .pr(rem * 0.125)
             .rounded(theme.radius)
             .text_size(crate::chrome::label_size())
@@ -1620,7 +1537,7 @@ fn render_row(
         } => {
             let included = *included;
             let is_selected = selected == Some(path.as_ref());
-            let (letter, meaning, color) = mark.appearance(cx);
+            let appearance = mark.appearance(cx);
             let select = path.to_string();
             let workspace_for_click = workspace.clone();
             item(format!("change-{path}"))
@@ -1654,8 +1571,6 @@ fn render_row(
                                 })
                                 .child(name.clone()),
                         )
-                        // Git's own letter, in a fixed lane; the tooltip
-                        // says it in words.
                         .child(
                             div()
                                 .id(SharedString::from(format!("status-{path}")))
@@ -1664,9 +1579,11 @@ fn render_row(
                                 .text_center()
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(color)
-                                .tooltip(move |window, cx| Tooltip::new(meaning).build(window, cx))
-                                .child(letter),
+                                .text_color(appearance.color)
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(appearance.meaning).build(window, cx)
+                                })
+                                .child(appearance.letter),
                         )
                         .child(stage_ring(
                             format!("stage-{path}"),
@@ -1678,7 +1595,6 @@ fn render_row(
                             {
                                 let path = path.to_string();
                                 move |this, window, cx| {
-                                    // A partly staged file takes the rest.
                                     let stage = included != Included::All;
                                     this.set_staged(vec![path.clone()], stage, window, cx);
                                 }
@@ -1688,14 +1604,10 @@ fn render_row(
                 )
         }
     };
-    // Each row is laid out at the list's width, so the inset is padding
-    // around the row, not its margin.
+    // EXTERNAL(gpui): uniform_list lays out each item at the full list width; inset via wrapper padding instead of margin.
     div().px_2().child(element).into_any_element()
 }
 
-/// The ring at a row's end that stages and unstages it: empty, filled with
-/// a check, or filled with a dash for part. In the text's color, not the
-/// accent, so a list of staged files stays calm beside the Commit button.
 #[allow(clippy::too_many_arguments)]
 fn stage_ring(
     id: String,
@@ -1741,7 +1653,6 @@ fn stage_ring(
         .tooltip(tooltip)
         .disabled(busy)
         .on_click(move |_, window, cx| {
-            // The row's own click selects or folds it; this one stages.
             cx.stop_propagation();
             workspace
                 .update(cx, |this, cx| toggle(this, window, cx))

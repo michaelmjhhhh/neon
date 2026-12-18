@@ -1,14 +1,3 @@
-/// Counts words across text pushed in pieces, so a rope can be counted chunk
-/// by chunk without flattening it.
-///
-/// The rules follow common word processors:
-/// - Scripts written with spaces count one word per run of non-space text.
-///   A run needs a letter or digit, so Markdown markers such as `#` or `-`
-///   do not count.
-/// - Chinese and Japanese are written without spaces, so each Han, kana, or
-///   Bopomofo character counts as one word. Korean uses spaces and is
-///   counted like Latin text.
-/// - East Asian punctuation separates words, as a space would.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WordCounter {
     words: usize,
@@ -18,25 +7,19 @@ pub struct WordCounter {
 
 impl WordCounter {
     pub fn push(&mut self, text: &str) {
-        // Most notes are mostly ASCII: classify those bytes directly instead
-        // of decoding each as a `char` and looking it up in Unicode's tables.
         let bytes = text.as_bytes();
         let mut ix = 0;
         while ix < bytes.len() {
             let byte = bytes[ix];
             if byte.is_ascii() {
                 ix += 1;
-                // `char::is_whitespace` in ASCII: tab through carriage return,
-                // and space. `u8::is_ascii_whitespace` leaves out the vertical
-                // tab.
+                // EXTERNAL(rust-std): `u8::is_ascii_whitespace` omits vertical tab (0x0B), unlike `char::is_whitespace`.
                 if matches!(byte, b'\t'..=b'\r' | b' ') {
                     self.in_run = false;
                 } else {
                     self.continue_run(byte.is_ascii_alphanumeric());
                 }
             } else {
-                // A non-ASCII byte starts a character, as ASCII bytes are
-                // whole characters.
                 let character = text[ix..].chars().next().unwrap_or_default();
                 ix += character.len_utf8();
                 self.push_char(character);
@@ -55,8 +38,6 @@ impl WordCounter {
         }
     }
 
-    /// Add a character that joins a run of non-space text; the run counts
-    /// once it holds a letter or digit.
     fn continue_run(&mut self, alphanumeric: bool) {
         if !self.in_run {
             self.in_run = true;
@@ -80,32 +61,39 @@ pub fn count_words(text: &str) -> usize {
 }
 
 fn is_counted_per_character(character: char) -> bool {
+    is_ideographic_mark(character)
+        || is_kana_or_bopomofo(character)
+        || is_cjk_ideograph(character)
+}
+
+fn is_ideographic_mark(character: char) -> bool {
+    matches!(character, '\u{3005}'..='\u{3007}')
+}
+
+fn is_kana_or_bopomofo(character: char) -> bool {
     matches!(
         character,
-        // Ideographic iteration mark, closing mark, and number zero.
-        '\u{3005}'..='\u{3007}'
-            // Hiragana, Katakana, Bopomofo.
-            | '\u{3040}'..='\u{30FF}'
+        '\u{3040}'..='\u{30FF}'
             | '\u{3100}'..='\u{312F}'
             | '\u{31A0}'..='\u{31BF}'
             | '\u{31F0}'..='\u{31FF}'
-            // CJK Unified Ideographs, Extension A, and compatibility forms.
-            | '\u{3400}'..='\u{4DBF}'
+            | '\u{FF66}'..='\u{FF9F}'
+    )
+}
+
+fn is_cjk_ideograph(character: char) -> bool {
+    matches!(
+        character,
+        '\u{3400}'..='\u{4DBF}'
             | '\u{4E00}'..='\u{9FFF}'
             | '\u{F900}'..='\u{FAFF}'
-            // Halfwidth Katakana.
-            | '\u{FF66}'..='\u{FF9F}'
-            // Extensions B through I and compatibility supplement.
             | '\u{20000}'..='\u{323AF}'
     )
 }
 
 fn is_east_asian_punctuation(character: char) -> bool {
     match character {
-        // CJK Symbols and Punctuation, CJK Compatibility Forms.
         '\u{3000}'..='\u{303F}' | '\u{FE30}'..='\u{FE4F}' => true,
-        // Fullwidth forms: punctuation separates, fullwidth letters and digits
-        // stay part of a word.
         '\u{FF00}'..='\u{FFEF}' => !character.is_alphanumeric(),
         _ => false,
     }
@@ -155,7 +143,6 @@ mod tests {
                 .for_each(|character| counter.push_char(character));
             counter.words()
         };
-        // Every ASCII character, alone and between letters and spaces.
         for byte in 0..=0x7f_u8 {
             let character = char::from(byte);
             for text in [

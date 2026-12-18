@@ -30,18 +30,43 @@ use crate::vim::repeat::{Change, Command, InsertKind, Inserted, TargetKind, Visu
 use crate::vim::search::{self, Search as VimSearch};
 use crate::vim::{self, InsertStart, Mode, Operator, Vim, Waiting};
 
-/// Takes a paste the editor would insert as text, such as an image, and
-/// returns whether it did; see [`Editor::on_paste`].
 pub(crate) type PasteHandler =
     Rc<dyn Fn(&gpui_kit::ClipboardItem, &mut Window, &mut gpui_kit::App) -> bool>;
 
-/// The source editor as its own view, so the workspace can cache it: a
-/// keystroke re-renders this view alone, and a preview update or status
-/// change reuses the editor's last frame instead of laying it out again.
-///
-/// It also stands in for the editor as the window's text input handler, to
-/// place the input method's candidate window; see
-/// [`EditorPane::bounds_for_range`].
+#[derive(Clone, Copy)]
+struct SyncedAnchor {
+    layout: LayoutKey,
+    anchor: SourceAnchor,
+}
+
+#[derive(Clone, Copy)]
+struct VisibleRows {
+    first: usize,
+    last: usize,
+}
+
+#[derive(Clone, Copy)]
+enum ScreenPlace {
+    Top,
+    Middle,
+    Bottom,
+}
+
+impl ScreenPlace {
+    fn fraction(self) -> f32 {
+        match self {
+            ScreenPlace::Top => 0.,
+            ScreenPlace::Middle => 0.5,
+            ScreenPlace::Bottom => 1.,
+        }
+    }
+}
+
+struct CaretOrigin {
+    origin: Point<Pixels>,
+    line_height: Pixels,
+}
+
 pub(crate) struct EditorPane {
     editor: Entity<EditorState>,
     typography: Entity<Typography>,
@@ -49,36 +74,18 @@ pub(crate) struct EditorPane {
     slash_menu: Entity<SlashMenu>,
     on_paste: PasteHandler,
     readonly: bool,
-    /// The editor's text as of its last layout.
     laid_out_text: Rc<RefCell<Rope>>,
-    /// The text size of the editor's last layout; zero before the first.
     laid_out_size: Rc<Cell<f32>>,
-    /// The line to keep in place while a typography change takes effect.
     scroll_anchor: Rc<Cell<Option<ScrollAnchor>>>,
-    /// The preview of the same document, which follows the editor's scroll
-    /// while `sync_preview` is on, as in Split.
     preview: Entity<MarkdownPreview>,
     sync_preview: bool,
-    /// The layout the anchor was last computed for and the anchor sent to
-    /// the preview, so a paint that did not move the editor neither
-    /// recomputes it nor moves a preview the reader scrolled alone.
-    synced: Rc<Cell<Option<(LayoutKey, SourceAnchor)>>>,
-    /// A double-click asked to bring the preview beside the caret's line.
+    synced: Rc<Cell<Option<SyncedAnchor>>>,
     align_caret: Rc<Cell<bool>>,
-    /// Vim keys, while they are on in Settings; see [`crate::vim`].
     vim: Option<Vim>,
-    /// The mode indicator's state last sent to the window, so moves that
-    /// leave it alone do not redraw the status bar.
     shown_status: Option<(Mode, SharedString)>,
-    /// Keys typed toward a binding of several, such as the `g` of `gg`, for
-    /// the mode indicator.
     pending_keys: String,
-    /// The selection Visual mode last gave the editor, to tell it from one
-    /// made otherwise.
     visual_shown: Option<Range<usize>>,
-    /// Undo is running, and the text it selects is not a Visual selection.
     collapsing: bool,
-    /// Where the caret was when `/` opened the find bar.
     search_origin: Option<usize>,
     _slash_menu_changed: Subscription,
     _find_bar_search: Subscription,
@@ -87,7 +94,6 @@ pub(crate) struct EditorPane {
     _focus_changes: [Subscription; 3],
 }
 
-/// The pane's Vim mode or count changed, for the status bar.
 pub(crate) struct VimChanged;
 
 impl EventEmitter<VimChanged> for EditorPane {}
@@ -111,12 +117,7 @@ impl EditorPane {
                 this.submit_search(search, window, cx)
             },
         );
-        // Normal mode keeps the caret on a character, and Visual mode
-        // follows selections made with the mouse.
         let editor_changed = cx.observe(&editor, |this, _, cx| this.sync_selection(cx));
-        // Keys typed toward a binding of several, for the mode indicator.
-        // Each tab's pane hears every key in the window; only the one with
-        // the keys shows them.
         let pending_input_changed = cx.observe_pending_input(window, |this, window, cx| {
             if this.vim.is_none() {
                 return;
@@ -134,17 +135,12 @@ impl EditorPane {
                 this.vim_changed(cx);
             }
         });
-        // Normal mode types on an English keyboard while the editor has the
-        // keys, and gives the user's input method back when it does not.
-        // Only the pane with the keys switches, so another tab's pane cannot
-        // undo it.
         let focus = editor.read(cx).focus_handle(cx);
         let focus_changes = [
             cx.on_focus_in(&focus, window, |this, window, cx| {
                 this.sync_input_source(window, cx)
             }),
             cx.on_blur(&focus, window, |this, _, cx| {
-                // As in Zed, an operator does not wait across a focus change.
                 this.clear_operators(cx);
                 input_source::restore();
             }),
@@ -182,9 +178,6 @@ impl EditorPane {
         }
     }
 
-    /// Have the preview follow the editor's scroll, and a double-click
-    /// bring the preview's text beside the clicked line. Turning it on
-    /// matches the preview to the editor on the next paint.
     pub(crate) fn set_sync_preview(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.sync_preview != on {
             self.sync_preview = on;
@@ -193,21 +186,15 @@ impl EditorPane {
         }
     }
 
-    /// Match the preview to the editor again on the next paint, even if the
-    /// editor did not move, as after the caret moved: editing brings back a
-    /// preview the reader scrolled elsewhere.
     pub(crate) fn resync(&self) {
         self.synced.set(None);
     }
 
-    /// Keep the line at the top of the editor in place after a typography
-    /// change. Call before the editor lays out with the new typography.
     pub(crate) fn anchor_scroll(&mut self, cx: &mut Context<Self>) {
         let laid_out_size = self.laid_out_size.get();
         if laid_out_size == 0. {
             return;
         }
-        // Changes since the last layout keep the line found before them.
         let Some(anchor) = self
             .scroll_anchor
             .get()
@@ -220,8 +207,6 @@ impl EditorPane {
         self.scroll_anchor.set(Some(anchor));
     }
 
-    /// Bring buffer `row` to `lines` line heights below the editor's top,
-    /// over the next few frames as the rows around it are laid out.
     pub(crate) fn scroll_row_to_top(&mut self, row: usize, lines: f32, cx: &mut Context<Self>) {
         let size = self.typography.read(cx).editor_size(cx);
         self.scroll_anchor
@@ -238,7 +223,6 @@ impl EditorPane {
         }
     }
 
-    /// Turn Vim keys on, starting in Normal mode, or off.
     pub(crate) fn set_vim(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         if on == self.vim.is_some() {
             return;
@@ -251,42 +235,30 @@ impl EditorPane {
         self.vim_changed(cx);
     }
 
-    /// Whether this pane's editor takes the keys: focused, in the window in
-    /// front.
     fn has_keys(&self, window: &Window, cx: &gpui_kit::App) -> bool {
         window.is_window_active() && self.editor.read(cx).focus_handle(cx).is_focused(window)
     }
 
-    /// Whether the editor is in Vim's Normal mode, where keys do not type.
     pub(crate) fn in_normal_mode(&self) -> bool {
         self.is_normal()
     }
 
-    /// Whether Vim keys are on and in Insert mode, where keys type.
     pub(crate) fn in_insert_mode(&self) -> bool {
         self.vim
             .as_ref()
             .is_some_and(|vim| vim.mode == Mode::Insert)
     }
 
-    /// Where the status bar's line and column are: the caret, or in Visual
-    /// mode, the selection's moving end, where the block caret is, rather
-    /// than the editor's caret past the selection.
     pub(crate) fn caret_offset(&self, cx: &gpui_kit::App) -> usize {
         self.head(cx).1
     }
 
-    /// The Vim mode and the keys typed toward a command, while Vim keys are
-    /// on, for the mode indicator.
     pub(crate) fn vim_status(&self) -> Option<(Mode, SharedString)> {
         let vim = self.vim.as_ref()?;
         let pending = format!("{}{}", vim.status(), self.pending_keys);
         Some((vim.mode, pending.into()))
     }
 
-    /// Redraw the pane, whose key context and caret follow the Vim state,
-    /// and the status bar, once the mode indicator would change. A plain
-    /// `j` changes neither.
     fn vim_changed(&mut self, cx: &mut Context<Self>) {
         self.sync_line_origin(cx);
         self.sync_caret(cx);
@@ -298,10 +270,6 @@ impl EditorPane {
         }
     }
 
-    /// Relative line numbers count from the block caret. In Visual mode
-    /// that is the selection's moving end, while the editor's cursor sits
-    /// at the selection's end: after `Vkkk` from line 20, `5k` moves from
-    /// line 17, not 20.
     fn sync_line_origin(&self, cx: &mut Context<Self>) {
         let origin = self
             .vim
@@ -315,9 +283,6 @@ impl EditorPane {
         });
     }
 
-    /// The editor's thin caret only in Insert mode or without Vim keys. The
-    /// block caret drawn in its place has rounded corners, which would show
-    /// the thin caret's ends at its left edge.
     fn sync_caret(&self, cx: &mut Context<Self>) {
         let hidden = self
             .vim
@@ -327,8 +292,6 @@ impl EditorPane {
             .update(cx, |editor, cx| editor.set_caret_hidden(hidden, cx));
     }
 
-    /// An English keyboard while Normal mode has the keys, else the input
-    /// method the user had.
     fn sync_input_source(&self, window: &Window, cx: &gpui_kit::App) {
         if self.is_normal() && self.has_keys(window, cx) {
             input_source::use_ascii();
@@ -337,12 +300,6 @@ impl EditorPane {
         }
     }
 
-    /// Follow the editor's selection, as Zed's `local_selections_changed`
-    /// does. In Normal mode, bring a caret past the end of a line back
-    /// onto its last character, as Zed's `clip_at_line_ends`, and switch to
-    /// Visual mode when text gets selected, as by dragging over it. In
-    /// Visual mode, take a selection made otherwise, as by ⌘B, or go back
-    /// to Normal mode when a click clears it.
     fn sync_selection(&mut self, cx: &mut Context<Self>) {
         let Some(mode) = self.vim.as_ref().map(|vim| vim.mode) else {
             return;
@@ -380,12 +337,7 @@ impl EditorPane {
             vim.anchor = anchor;
             vim.head = head;
         }
-        // A single selection already is the Visual one, so keep it as the
-        // editor made it. Setting it again would scroll to its start and
-        // drop its direction: while dragging with the start scrolled off the
-        // top, every step pulled the view back there, against auto-scroll.
-        // Several selections, as from a block drag, collapse to the active
-        // one, the only one Vim acts on.
+        // EXTERNAL(gpui-kit): EditorState::set_selected_range resets selection direction and scrolls to the selection start, fighting drag auto-scroll; keep a single editor selection in place.
         if single_selection {
             self.visual_shown = Some(selected);
         } else {
@@ -394,14 +346,12 @@ impl EditorPane {
         self.vim_changed(cx);
     }
 
-    /// Normal or Visual mode, where keys do not type.
     fn is_normal(&self) -> bool {
         self.vim
             .as_ref()
             .is_some_and(|vim| vim.mode != Mode::Insert)
     }
 
-    /// Zed's `switch_mode`: a new mode drops any waiting operator and count.
     fn switch_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         let Some(vim) = &mut self.vim else {
             return;
@@ -422,8 +372,6 @@ impl EditorPane {
         (editor.text().clone(), editor.cursor())
     }
 
-    /// Where motions start: the caret, or in Visual mode, the end of the
-    /// selection that moves.
     fn head(&self, cx: &gpui_kit::App) -> (Rope, usize) {
         let (text, caret) = self.caret(cx);
         match &self.vim {
@@ -440,8 +388,6 @@ impl EditorPane {
             .update(cx, |editor, cx| editor.set_selected_range(caret..caret, cx));
     }
 
-    /// A motion key: move the caret or the selection's end, or with an
-    /// operator waiting, run it over the text the motion covers.
     fn vim_motion(&mut self, motion: Motion, window: &mut Window, cx: &mut Context<Self>) {
         let times = self.vim.as_mut().and_then(Vim::take_count);
         self.motion_with(motion, times, window, cx);
@@ -462,9 +408,6 @@ impl EditorPane {
         if vim.mode.is_visual() {
             vim.operator = None;
             if let Some((head, goal)) = motion.move_point(&text, caret, goal, times) {
-                // As in Zed, whose Visual mode does not clip at line ends,
-                // `$` takes the line break too, so `v$d` joins the lines;
-                // `j` and `k` after it keep doing so.
                 let head = if goal == Some(motion::Goal::EndOfLine) {
                     text.line_end_offset(motion::row(&text, head))
                 } else {
@@ -499,8 +442,6 @@ impl EditorPane {
         self.vim_changed(cx);
     }
 
-    /// Run `operator` over the text `target` covers from the caret, and
-    /// keep it for `.`.
     fn operate(
         &mut self,
         operator: Operator,
@@ -537,8 +478,6 @@ impl EditorPane {
         }
     }
 
-    /// Keep a change for `.`. One that switched to Insert mode is kept once
-    /// Insert mode ends, with what it typed.
     fn record(&mut self, command: Command, count: Option<usize>, cx: &mut Context<Self>) {
         let (text, caret) = self.caret(cx);
         let Some(vim) = &mut self.vim else {
@@ -564,8 +503,6 @@ impl EditorPane {
         }
     }
 
-    /// `.`: make the last change again at the caret, with the count typed
-    /// before it in place of its own.
     fn repeat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(vim) = &mut self.vim else {
             return;
@@ -592,8 +529,6 @@ impl EditorPane {
             .as_ref()
             .is_some_and(|vim| vim.mode == Mode::Insert);
         if let Some(inserted) = change.inserted.as_ref().filter(|_| in_insert) {
-            // As in Vim and Zed, `3.` after `ifoo` Esc types `foo` three
-            // times; a count after an operator went to the operator.
             let times = match change.command {
                 Command::Insert(
                     InsertKind::Before
@@ -622,7 +557,6 @@ impl EditorPane {
         self.vim_changed(cx);
     }
 
-    /// `x`, `D`, `J` and the like: an operator and its motion in one key.
     fn operator_motion(
         &mut self,
         operator: Operator,
@@ -643,7 +577,6 @@ impl EditorPane {
         self.vim_changed(cx);
     }
 
-    /// `f`, `r`, `i` and the like: wait for the next key.
     fn push_waiting(&mut self, waiting: Waiting, cx: &mut Context<Self>) {
         if let Some(vim) = &mut self.vim {
             vim.waiting = Some(waiting);
@@ -651,7 +584,6 @@ impl EditorPane {
         self.vim_changed(cx);
     }
 
-    /// The character typed after `f`, `t`, `r` and the like.
     fn waiting_input(&mut self, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
         let waiting = self.vim.as_mut().and_then(|vim| vim.waiting.take());
         let Some(ch) = typed.chars().next() else {
@@ -689,7 +621,6 @@ impl EditorPane {
         }
     }
 
-    /// `;` and `,`: the last `f`, `t`, `F` or `T` again, or the other way.
     fn repeat_find(&mut self, reversed: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(last) = self.vim.as_ref().and_then(|vim| vim.last_find) else {
             self.clear_operators(cx);
@@ -721,8 +652,6 @@ impl EditorPane {
         self.vim_motion(motion, window, cx);
     }
 
-    /// The key after `i` or `a`: run the waiting operator over the object,
-    /// or in Visual mode, select it.
     fn object(&mut self, object: Object, window: &mut Window, cx: &mut Context<Self>) {
         let (text, head) = self.head(cx);
         let Some(vim) = &mut self.vim else {
@@ -760,7 +689,6 @@ impl EditorPane {
         self.vim_changed(cx);
     }
 
-    /// Drop a waiting operator and count. Returns whether there was one.
     fn clear_operators(&mut self, cx: &mut Context<Self>) -> bool {
         let cleared = self.vim.as_mut().is_some_and(Vim::clear_operators);
         if cleared {
@@ -769,8 +697,6 @@ impl EditorPane {
         cleared
     }
 
-    /// `gj` and `gk`: the editor's own move down or up a row on screen,
-    /// which follows wrapped lines.
     fn display_motion(
         &mut self,
         action: impl gpui_kit::Action + Clone,
@@ -780,8 +706,6 @@ impl EditorPane {
         let Some(vim) = &mut self.vim else {
             return;
         };
-        // The editor's move would drop a Visual selection, which moves by
-        // lines through the text instead.
         if vim.mode.is_visual() {
             let motion = if action.partial_eq(&MoveDown) {
                 Motion::Down
@@ -792,7 +716,6 @@ impl EditorPane {
             return;
         }
         let times = vim.take_count().unwrap_or(1);
-        // Operators take text by lines through the text, not the screen.
         if vim.operator.take().is_none() {
             for _ in 0..times {
                 window.dispatch_action(action.boxed_clone(), cx);
@@ -801,9 +724,7 @@ impl EditorPane {
         self.vim_changed(cx);
     }
 
-    /// The first and last line wholly on screen, from the editor's last
-    /// layout.
-    fn visible_rows(&self, cx: &gpui_kit::App) -> Option<(usize, usize)> {
+    fn visible_rows(&self, cx: &gpui_kit::App) -> Option<VisibleRows> {
         let editor = self.editor.read(cx);
         let text_top = editor.text_bounds()?.top();
         let view = editor.input_bounds();
@@ -825,37 +746,34 @@ impl EditorPane {
             .find(|&&(_, _, row_bottom)| row_bottom <= bottom + slack)
             .or(rows.last())?
             .0;
-        Some((first, last.max(first)))
+        Some(VisibleRows {
+            first,
+            last: last.max(first),
+        })
     }
 
-    /// `H`, `M` and `L`: the line at the top, middle or bottom of the
-    /// screen, or with a count, that many lines from the top or bottom.
-    fn window_motion(&mut self, place: f32, window: &mut Window, cx: &mut Context<Self>) {
+    fn window_motion(&mut self, place: ScreenPlace, window: &mut Window, cx: &mut Context<Self>) {
         let times = self.vim.as_mut().and_then(Vim::take_count);
-        let Some((first, last)) = self.visible_rows(cx) else {
+        let Some(visible) = self.visible_rows(cx) else {
             self.clear_operators(cx);
             return;
         };
         let back = times.unwrap_or(1) - 1;
-        let row = if place <= 0. {
-            (first + back).min(last)
-        } else if place >= 1. {
-            last.saturating_sub(back).max(first)
-        } else {
-            (first + last) / 2
+        let row = match place {
+            ScreenPlace::Top => (visible.first + back).min(visible.last),
+            ScreenPlace::Bottom => visible.last.saturating_sub(back).max(visible.first),
+            ScreenPlace::Middle => (visible.first + visible.last) / 2,
         };
         self.motion_with(Motion::Row(row), None, window, cx);
     }
 
-    /// Ctrl-D, Ctrl-U, Ctrl-F and Ctrl-B: scroll half a screen or a screen,
-    /// and move the caret as many lines.
     fn scroll_by(&mut self, down: bool, page: bool, window: &mut Window, cx: &mut Context<Self>) {
         let times = self.vim.as_mut().and_then(Vim::take_count);
-        let Some((first, last)) = self.visible_rows(cx) else {
+        let Some(visible) = self.visible_rows(cx) else {
             self.clear_operators(cx);
             return;
         };
-        let screen = last - first + 1;
+        let screen = visible.last - visible.first + 1;
         let lines = if page {
             screen.saturating_sub(2).max(1) * times.unwrap_or(1)
         } else {
@@ -875,9 +793,7 @@ impl EditorPane {
         self.motion_with(motion, Some(lines), window, cx);
     }
 
-    /// `zt`, `zz` and `zb`: scroll the caret's line to the top, middle or
-    /// bottom of the screen.
-    fn scroll_caret_to(&mut self, place: f32, cx: &mut Context<Self>) {
+    fn scroll_caret_to(&mut self, place: ScreenPlace, cx: &mut Context<Self>) {
         self.clear_operators(cx);
         let (text, head) = self.head(cx);
         let editor = self.editor.read(cx);
@@ -885,11 +801,10 @@ impl EditorPane {
             return;
         };
         let screen_lines = editor.input_bounds().size.height / line_height;
-        let lines = ((screen_lines - 1.) * place).max(0.);
+        let lines = ((screen_lines - 1.) * place.fraction()).max(0.);
         self.scroll_row_to_top(motion::row(&text, head), lines, cx);
     }
 
-    /// `/` and `?`: type the search in the find bar.
     fn start_search(&mut self, backward: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_operators(cx);
         self.search_origin = Some(self.head(cx).1);
@@ -898,8 +813,6 @@ impl EditorPane {
         });
     }
 
-    /// Enter in the find bar after `/` or `?`: go to the first match from
-    /// where the caret was.
     fn submit_search(
         &mut self,
         search: &VimSearchSubmitted,
@@ -922,7 +835,6 @@ impl EditorPane {
         }
     }
 
-    /// `n` and `N`: the next match of the last search, or the one before.
     fn search_again(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (text, head) = self.head(cx);
         let Some(vim) = &mut self.vim else {
@@ -941,7 +853,6 @@ impl EditorPane {
         }
     }
 
-    /// `*` and `#`: search for the word under the caret, down or up.
     fn search_word(&mut self, backward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (text, head) = self.head(cx);
         let Some(vim) = &mut self.vim else {
@@ -967,10 +878,7 @@ impl EditorPane {
         }
     }
 
-    /// Run an editor action as many times as the count, as `u` runs undo.
-    /// Once they have run, put the caret at the start of what they
-    /// selected: undo selects the text it brings back, and Normal mode has
-    /// no selection.
+    // EXTERNAL(gpui-kit): EditorState undo/redo selects the restored range asynchronously after action dispatch; collapse it on defer without entering Visual mode.
     fn repeat_and_collapse(
         &mut self,
         action: impl gpui_kit::Action + Clone,
@@ -981,13 +889,11 @@ impl EditorPane {
         for _ in 0..times {
             window.dispatch_action(action.boxed_clone(), cx);
         }
-        // Until then, the selection undo makes is not a Visual one.
         self.collapsing = true;
         cx.defer_in(window, |this, _, cx| {
             this.collapsing = false;
             let (text, _) = this.caret(cx);
             let selected = this.editor.read(cx).selected_range();
-            // Undoing `dd` selects from the newline before the line.
             let start = if !selected.is_empty() && text.char(selected.start) == '\n' {
                 selected.start + 1
             } else {
@@ -1016,7 +922,6 @@ impl EditorPane {
         }
     }
 
-    /// `i`, `a`, `o` and the rest.
     fn insert_kind(&mut self, kind: InsertKind, window: &mut Window, cx: &mut Context<Self>) {
         match kind {
             InsertKind::Before => self.insert_at(normal::insert_before, kind, window, cx),
@@ -1030,7 +935,6 @@ impl EditorPane {
         }
     }
 
-    /// `i`, `a`, `I`, `A`: put the caret where `place` says, then type.
     fn insert_at(
         &mut self,
         place: fn(&Rope, usize) -> usize,
@@ -1048,7 +952,6 @@ impl EditorPane {
         self.record(Command::Insert(kind), None, cx);
     }
 
-    /// `o` and `O`.
     fn insert_line(&mut self, above: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.readonly {
             self.clear_operators(cx);
@@ -1064,7 +967,6 @@ impl EditorPane {
         self.record(Command::Insert(kind), None, cx);
     }
 
-    /// `p` and `P`, or in Visual mode, paste over the selection.
     fn paste(&mut self, before: bool, window: &mut Window, cx: &mut Context<Self>) {
         let count = self.vim.as_mut().and_then(Vim::take_count);
         if self.is_visual() {
@@ -1092,7 +994,6 @@ impl EditorPane {
         }
     }
 
-    /// `r`: put `ch` in place of the characters under the caret.
     fn replace_char(
         &mut self,
         ch: char,
@@ -1108,7 +1009,6 @@ impl EditorPane {
         }
     }
 
-    /// `~`: switch the case of the characters under the caret.
     fn toggle_case(&mut self, count: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let (text, caret) = self.caret(cx);
         let outcome = normal::toggle_case_forward(&text, caret, count.unwrap_or(1));
@@ -1118,7 +1018,6 @@ impl EditorPane {
         }
     }
 
-    /// Insert mode's Ctrl-T and Ctrl-D: indent the line or take it back.
     fn insert_shift(&mut self, outdent: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (text, caret) = self.caret(cx);
         let outcome = normal::shift_line_keeping_caret(&text, caret, outdent);
@@ -1127,9 +1026,6 @@ impl EditorPane {
         }
     }
 
-    /// Esc in Insert mode, Zed's `NormalBefore`: close the `/` menu, then
-    /// back to Normal mode on the character before the caret. What Insert
-    /// mode typed goes with the change that started it, for `.`.
     fn normal_before(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.slash_menu.update(cx, |menu, cx| {
             if menu.close() {
@@ -1154,8 +1050,6 @@ impl EditorPane {
         self.vim.as_ref().is_some_and(|vim| vim.mode.is_visual())
     }
 
-    /// Select the Visual selection in the editor: from the anchor's
-    /// character to the head's, or their whole lines.
     fn show_visual(&mut self, cx: &mut Context<Self>) {
         let Some(vim) = &self.vim else {
             return;
@@ -1167,22 +1061,19 @@ impl EditorPane {
         self.editor
             .update(cx, |editor, cx| editor.set_selected_range(range, cx));
         self.sync_line_origin(cx);
-        // The editor keeps the selection's end in view, and GPUI Kit sets
-        // no selection that ends at its start; bring a head above the
-        // anchor into view here.
+        // EXTERNAL(gpui-kit): EditorState::set_selected_range only supports forward ranges and reveals the end, so reveal `head` manually when selecting upward.
         if head < anchor {
             self.reveal_row(motion::row(&text, head), cx);
         }
     }
 
-    /// Scroll `row` into view if it is off screen, to the top or bottom.
     fn reveal_row(&mut self, row: usize, cx: &mut Context<Self>) {
-        let Some((first, last)) = self.visible_rows(cx) else {
+        let Some(visible) = self.visible_rows(cx) else {
             return;
         };
-        if row < first {
+        if row < visible.first {
             self.scroll_row_to_top(row, 0., cx);
-        } else if row > last {
+        } else if row > visible.last {
             let editor = self.editor.read(cx);
             let Some(line_height) = editor.line_height() else {
                 return;
@@ -1192,8 +1083,6 @@ impl EditorPane {
         }
     }
 
-    /// Back to Normal mode from Visual mode, keeping the selection for
-    /// `gv`. The caller places the caret.
     fn leave_visual(&mut self, cx: &mut Context<Self>) {
         let Some(vim) = &mut self.vim else {
             return;
@@ -1207,8 +1096,6 @@ impl EditorPane {
         self.vim_changed(cx);
     }
 
-    /// `v` and `V`: start selecting, switch between characters and lines,
-    /// or with the same key again, stop.
     fn toggle_visual(&mut self, mode: Mode, cx: &mut Context<Self>) {
         let (text, head) = self.head(cx);
         let Some(vim) = &mut self.vim else {
@@ -1230,14 +1117,12 @@ impl EditorPane {
         self.vim_changed(cx);
     }
 
-    /// Esc in Visual mode: back to Normal mode on the selection's head.
     fn exit_visual(&mut self, cx: &mut Context<Self>) {
         let (text, head) = self.head(cx);
         self.leave_visual(cx);
         self.move_caret(motion::clamp(&text, head), cx);
     }
 
-    /// `gv`: select the last Visual selection again.
     fn restore_visual(&mut self, cx: &mut Context<Self>) {
         let len = self.editor.read(cx).text().len();
         let Some(vim) = &mut self.vim else {
@@ -1256,7 +1141,6 @@ impl EditorPane {
         self.vim_changed(cx);
     }
 
-    /// `o` in Visual mode: move the other end instead.
     fn other_end(&mut self, cx: &mut Context<Self>) {
         if let Some(vim) = &mut self.vim {
             std::mem::swap(&mut vim.anchor, &mut vim.head);
@@ -1265,9 +1149,6 @@ impl EditorPane {
         self.show_visual(cx);
     }
 
-    /// `d`, `c`, `y`, `>` and the rest in Visual mode: run the operator
-    /// over the selection, or its whole lines with `line`, and go back to
-    /// Normal mode.
     fn visual_operate(
         &mut self,
         operator: Operator,
@@ -1300,7 +1181,6 @@ impl EditorPane {
         }
     }
 
-    /// `r` in Visual mode: `ch` in place of each selected character.
     fn replace_selection(&mut self, ch: char, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.editor.read(cx).text().clone();
         let Some(vim) = &self.vim else {
@@ -1316,8 +1196,6 @@ impl EditorPane {
         self.apply_outcome(normal::replace_selection(&text, covered, ch), window, cx);
     }
 
-    /// `p` and `P` in Visual mode: the clipboard in place of the selection,
-    /// which `p` then puts on the clipboard.
     fn paste_over(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.editor.read(cx).text().clone();
         let Some(vim) = &self.vim else {
@@ -1335,7 +1213,6 @@ impl EditorPane {
         self.apply_outcome(outcome, window, cx);
     }
 
-    /// `I` and `A` in Visual mode: type before the selection or after it.
     fn visual_insert(&mut self, after: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.editor.read(cx).text().clone();
         let Some(vim) = &self.vim else {
@@ -1346,7 +1223,6 @@ impl EditorPane {
         if self.readonly {
             return;
         }
-        // After `v$`, the selection ends past the line break; type before it.
         let last = motion::prev_char(&text, range.end);
         let end = if range.end > range.start && text.char(last) == '\n' {
             last
@@ -1358,9 +1234,6 @@ impl EditorPane {
         self.record(Command::Insert(InsertKind::Before), None, cx);
     }
 
-    /// The keys of Vim's Normal and Visual modes and its operators, while
-    /// Vim keys are on. The bindings that send them are live only in those
-    /// modes; see [`vim::bindings`].
     fn on_vim_actions(div: Div, cx: &mut Context<Self>) -> Div {
         macro_rules! on {
             ($div:expr, $action:ty, |$this:ident, $window:ident, $cx:ident| $body:expr) => {
@@ -1426,11 +1299,11 @@ impl EditorPane {
         let div = on!(div, vim::RepeatFindReversed, |this, window, cx| this
             .repeat_find(true, window, cx));
         let div = on!(div, vim::WindowTop, |this, window, cx| this
-            .window_motion(0., window, cx));
+            .window_motion(ScreenPlace::Top, window, cx));
         let div = on!(div, vim::WindowMiddle, |this, window, cx| this
-            .window_motion(0.5, window, cx));
+            .window_motion(ScreenPlace::Middle, window, cx));
         let div = on!(div, vim::WindowBottom, |this, window, cx| this
-            .window_motion(1., window, cx));
+            .window_motion(ScreenPlace::Bottom, window, cx));
         let div = on!(div, vim::ScrollDown, |this, window, cx| this
             .scroll_by(true, false, window, cx));
         let div = on!(div, vim::ScrollUp, |this, window, cx| this
@@ -1440,11 +1313,11 @@ impl EditorPane {
         let div = on!(div, vim::PageUp, |this, window, cx| this
             .scroll_by(false, true, window, cx));
         let div = on!(div, vim::ScrollCursorTop, |this, _window, cx| this
-            .scroll_caret_to(0., cx));
+            .scroll_caret_to(ScreenPlace::Top, cx));
         let div = on!(div, vim::ScrollCursorCenter, |this, _window, cx| this
-            .scroll_caret_to(0.5, cx));
+            .scroll_caret_to(ScreenPlace::Middle, cx));
         let div = on!(div, vim::ScrollCursorBottom, |this, _window, cx| this
-            .scroll_caret_to(1., cx));
+            .scroll_caret_to(ScreenPlace::Bottom, cx));
         let div = on!(div, vim::MoveToNextMatch, |this, window, cx| this
             .search_again(false, window, cx));
         let div = on!(div, vim::MoveToPreviousMatch, |this, window, cx| this
@@ -1644,20 +1517,13 @@ impl EditorPane {
         )
     }
 
-    /// Where `offset` in the editor's current text is drawn, and the line
-    /// height there, even when the last layout predates the latest edit.
-    ///
-    /// The last layout is still right for the offset's line up to the first
-    /// character that changed, so the editor places that point; the text
-    /// after it is measured by shaping it in the editor's font. Returns
-    /// `None` when lines above the offset changed since the layout.
     fn current_origin(
         &self,
         offset: usize,
         editor_bounds: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<(Point<Pixels>, Pixels)> {
+    ) -> Option<CaretOrigin> {
         let text = self.editor.read(cx).text().clone();
         let laid_out = self.laid_out_text.borrow().clone();
         let row = text.offset_to_point(offset).row;
@@ -1696,7 +1562,10 @@ impl EditorPane {
                 .shape_line(typed, size, &[run], None)
                 .width;
         }
-        Some((origin, anchor_bounds.size.height))
+        Some(CaretOrigin {
+            origin,
+            line_height: anchor_bounds.size.height,
+        })
     }
 }
 
@@ -1715,8 +1584,6 @@ impl Render for EditorPane {
             align_caret: self.align_caret.clone(),
         });
         let size = typography.editor_size(cx);
-        // A block in Normal and Visual mode, on the selection's moving end,
-        // and an underline while an operator waits.
         let block_caret = self
             .vim
             .as_ref()
@@ -1745,7 +1612,6 @@ impl Render for EditorPane {
         let pane = div()
             .size_full()
             .relative()
-            // From the editor or the find bar itself.
             .on_action(cx.listener(|this, _: &Search, window, cx| {
                 this.find_bar
                     .update(cx, |find_bar, cx| find_bar.show(false, window, cx));
@@ -1754,10 +1620,6 @@ impl Render for EditorPane {
                 this.find_bar
                     .update(cx, |find_bar, cx| find_bar.show(true, window, cx));
             }))
-            // Escape the editor had no use for, such as with no menu open,
-            // closes the find bar too, then drops a Vim count being typed.
-            // Only after that does it reach the window, to leave a diff.
-            // Vim's Insert mode binds Escape itself; see [`vim::bindings`].
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
                 if !this
                     .find_bar
@@ -1768,9 +1630,7 @@ impl Render for EditorPane {
                 }
             }))
             .child(
-                // Vim's key context wraps the editor alone: the find bar's
-                // field is an `Input` too, and `VimControl > Input` would
-                // take its keys.
+                // EXTERNAL(gpui-kit): Both Editor and FindBar's Input use the "Input" key context; scope Vim's key context to the editor so `VimControl > Input` does not capture FindBar keys.
                 div()
                     .size_full()
                     .when_some(self.vim.as_ref().map(Vim::key_context), |this, context| {
@@ -1781,16 +1641,13 @@ impl Render for EditorPane {
                             .readonly(self.readonly)
                             .font_family(typography.editor_font(cx))
                             .text_size(gpui_kit::rems(typography.editor_size(cx) / 16.))
-                            // The workspace sheet draws the boundary; the editor stays flat.
                             .bordered(false)
                             .on_paste(move |item, window, cx| on_paste(item, window, cx))
                             .size_full(),
                     ),
             )
             .child(
-                // Paints after the editor, so this handler replaces the one
-                // the editor registered for the frame, and the list guides
-                // use the editor's layout for this frame.
+                // EXTERNAL(gpui): Painting after Editor lets list guides read this frame's layout and lets window.handle_input replace Editor's input handler for IME bounds.
                 canvas(
                     |_, _, _| {},
                     move |bounds, _, window, cx| {
@@ -1810,9 +1667,6 @@ impl Render for EditorPane {
                         window.handle_input(&focus, ElementInputHandler::new(bounds, pane), cx);
                     },
                 )
-                // Pinned over the editor: without an inset it sits below it,
-                // and the guides it clips to its bounds show only past the
-                // editor's bottom edge.
                 .absolute()
                 .inset_0(),
             )
@@ -1826,8 +1680,6 @@ impl Render for EditorPane {
     }
 }
 
-/// The text a Visual selection from `anchor` to `head` covers: their
-/// characters and those between, or in Visual Line mode, their lines.
 fn visual_target(text: &Rope, mode: Mode, anchor: usize, head: usize) -> Target {
     let (anchor, head) = (motion::snap(text, anchor), motion::snap(text, head));
     let (start, end) = (anchor.min(head), anchor.max(head));
@@ -1838,8 +1690,6 @@ fn visual_target(text: &Rope, mode: Mode, anchor: usize, head: usize) -> Target 
     }
 }
 
-/// A Visual mode operator over `covered`, from its start. A count before
-/// `>` or `<` shifts that many levels, as in Vim.
 fn visual_outcome(
     text: &Rope,
     covered: Target,
@@ -1860,25 +1710,17 @@ fn visual_outcome(
     }
 }
 
-/// How much of the caret's color tints the block caret's fill.
 const BLOCK_CARET_TINT: f32 = 0.3;
+// EXTERNAL(gpui-kit): Matches gpui-kit's thin caret height (85% of line height, vertically centered).
+const CARET_HEIGHT_RATIO: f32 = 0.85;
 
-/// Normal mode's caret: a rounded block, tinted with the caret's color, with
-/// the character it is on drawn over it in the text color. It is as tall as
-/// the editor's own thin caret, which GPUI Kit centers in the line at 85% of
-/// its height, so switching modes keeps the caret's height. The thin caret
-/// is hidden meanwhile; see [`EditorPane::sync_caret`].
 struct BlockCaret {
-    /// The character the block is on, when it is not the editor's caret.
     offset: Option<usize>,
     font: SharedString,
     size: Pixels,
-    /// The underline's color.
     color: gpui_kit::Hsla,
-    /// The block's color, opaque.
     fill: gpui_kit::Hsla,
     text_color: gpui_kit::Hsla,
-    /// A bar under the character instead.
     underline: bool,
 }
 
@@ -1892,7 +1734,6 @@ impl BlockCaret {
             return;
         };
         let text = state.text().clone();
-        // Visual mode's head may be on a line break, after `v$`.
         let offset = match self.offset {
             Some(offset) => motion::snap(&text, offset),
             None => motion::clamp(&text, state.cursor()),
@@ -1907,8 +1748,6 @@ impl BlockCaret {
         let Some(start) = caret_at(offset, window, cx) else {
             return;
         };
-        // The character's width, or a space's on an empty line or where
-        // the next character wraps to the next row.
         let on_character = next > offset && text.char(offset) != '\n';
         let shape = |text: SharedString, window: &mut Window| {
             let run = TextRun {
@@ -1930,7 +1769,7 @@ impl BlockCaret {
             .map(|end| end.origin.x - start.origin.x)
             .unwrap_or_else(|| shape(" ".into(), window).width);
         let line_height = start.size.height;
-        let height = line_height * 0.85;
+        let height = line_height * CARET_HEIGHT_RATIO;
         let top = start.origin.y + (line_height - height) / 2.;
         let radius = gpui_kit::px(3.);
         if self.underline {
@@ -1949,7 +1788,6 @@ impl BlockCaret {
             )
             .corner_radii(radius),
         );
-        // Past the last character, as in an empty note, there is none.
         let ch = on_character.then(|| text.char(offset));
         if let Some(ch) = ch.filter(|ch| !ch.is_whitespace()) {
             let glyph = shape(ch.to_string().into(), window);
@@ -1965,42 +1803,38 @@ impl BlockCaret {
     }
 }
 
-/// The pane's state for matching the preview to the editor, for its paint.
 struct PreviewSync {
     preview: Entity<MarkdownPreview>,
-    synced: Rc<Cell<Option<(LayoutKey, SourceAnchor)>>>,
+    synced: Rc<Cell<Option<SyncedAnchor>>>,
     align_caret: Rc<Cell<bool>>,
 }
 
 impl PreviewSync {
-    /// Match the preview to the editor's layout for this frame: beside the
-    /// caret's line after a double-click, or else by scroll when the editor
-    /// moved. Then listen for the next double-click.
     fn paint(&self, editor: &Entity<EditorState>, window: &mut Window, cx: &mut gpui_kit::App) {
         let state = editor.read(cx);
-        let key = LayoutKey::of(state);
+        let layout = LayoutKey::of(state);
         let last = self.synced.get();
         let scroll_anchor = || {
-            if last.map(|(key, _)| key) == Some(key) {
-                return last.map(|(_, anchor)| anchor);
+            if last.map(|synced| synced.layout) == Some(layout) {
+                return last.map(|synced| synced.anchor);
             }
             preview_sync::scroll_anchor(state)
         };
         let anchor = if self.align_caret.take() {
-            // Recorded as sent, so the line stays beside the caret until the
-            // editor scrolls.
-            self.synced.set(scroll_anchor().map(|anchor| (key, anchor)));
+            self.synced
+                .set(scroll_anchor().map(|anchor| SyncedAnchor { layout, anchor }));
             preview_sync::line_anchor(state, state.cursor())
-        } else if last.map(|(key, _)| key) != Some(key) {
+        } else if last.map(|synced| synced.layout) != Some(layout) {
             let anchor = scroll_anchor();
-            self.synced.set(anchor.map(|anchor| (key, anchor)));
-            anchor.filter(|&anchor| last.map(|(_, sent)| sent) != Some(anchor))
+            self.synced
+                .set(anchor.map(|anchor| SyncedAnchor { layout, anchor }));
+            anchor.filter(|&anchor| last.map(|synced| synced.anchor) != Some(anchor))
         } else {
             None
         };
         if let Some(anchor) = anchor {
             let preview = self.preview.clone();
-            // Not while painting: the preview moves on the next frame.
+            // EXTERNAL(gpui): Entity updates cannot run during paint; defer preview scroll to the next frame.
             cx.defer(move |cx| {
                 preview.update(cx, |preview, cx| preview.scroll_to_source_line(anchor, cx));
             });
@@ -2010,22 +1844,18 @@ impl PreviewSync {
         let align_caret = self.align_caret.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             let state = editor.read(cx);
-            // Focus excludes the find bar and menus over the editor: the
-            // first click of the pair moved focus there.
             if phase == DispatchPhase::Bubble
                 && event.button == MouseButton::Left
                 && event.click_count == 2
                 && state.input_bounds().contains(&event.position)
                 && state.focus_handle(cx).is_focused(window)
             {
-                // The next paint aligns, once the click has placed the caret.
                 align_caret.set(true);
             }
         });
     }
 }
 
-/// Forwards to the editor, except for [`Self::bounds_for_range`].
 impl EntityInputHandler for EditorPane {
     fn text_for_range(
         &mut self,
@@ -2071,9 +1901,6 @@ impl EntityInputHandler for EditorPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Normal mode types nothing: a key it has no command for is
-        // dropped, and drops a waiting operator, as in Zed. A key such as
-        // `f` waiting for a character takes it.
         if self.is_normal() {
             if self.vim.as_ref().is_some_and(|vim| vim.waiting.is_some()) {
                 self.waiting_input(text, window, cx);
@@ -2104,13 +1931,7 @@ impl EntityInputHandler for EditorPane {
         });
     }
 
-    /// Where the input method puts its candidate window.
-    ///
-    /// macOS asks right after each change to the text being composed, usually
-    /// before the next frame. The editor answers from its last layout, so
-    /// typing faster than the frame rate placed the window a few characters
-    /// behind the caret, and it jumped forward on the next keystroke. This
-    /// answers from the current text instead.
+    // EXTERNAL(macos): AppKit queries IME candidate bounds immediately after text changes, before the next paint; EditorState answers from stale layout, so measure from the current text.
     fn bounds_for_range(
         &mut self,
         range_utf16: Range<usize>,
@@ -2125,15 +1946,14 @@ impl EntityInputHandler for EditorPane {
         let origins = self
             .current_origin(start, editor_bounds, window, cx)
             .zip(self.current_origin(end, editor_bounds, window, cx));
-        let Some(((start, line_height), (end, _))) = origins else {
+        let Some((start, end)) = origins else {
             return self.editor.update(cx, |editor, cx| {
                 editor.bounds_for_range(range_utf16, editor_bounds, window, cx)
             });
         };
-        // Below the line, like the editor, so the window does not cover it.
         Some(Bounds::from_corners(
-            start,
-            point(end.x, start.y + line_height),
+            start.origin,
+            point(end.origin.x, start.origin.y + start.line_height),
         ))
     }
 

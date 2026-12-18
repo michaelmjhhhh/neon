@@ -1,7 +1,3 @@
-//! Rules over the words: spaces between them, between scripts, and
-//! ellipses. Each reads only runs of plain text, so code, math, HTML and
-//! link targets are never changed.
-
 use super::{Options, Sink};
 use crate::Edit;
 use crate::context::Context;
@@ -18,7 +14,6 @@ pub(super) fn multiple_spaces(cx: &Context<'_>, _: &Options, sink: &mut Sink<'_,
                 end += 1;
             }
             from = end;
-            // Only between words: not spaces that open or close the run.
             if start > 0 && end < bytes.len() {
                 let range = text.start + start..text.start + end;
                 sink.report(
@@ -34,8 +29,6 @@ pub(super) fn multiple_spaces(cx: &Context<'_>, _: &Options, sink: &mut Sink<'_,
     }
 }
 
-/// Han, kana, Hangul and their extensions; not CJK punctuation, which needs
-/// no space.
 fn is_cjk(ch: char) -> bool {
     matches!(ch,
         '\u{2E80}'..='\u{2FDF}'
@@ -54,7 +47,6 @@ fn is_cjk(ch: char) -> bool {
 pub(super) fn cjk_spacing(cx: &Context<'_>, _: &Options, sink: &mut Sink<'_, '_>) {
     for text in &cx.texts {
         let words = &cx.source[text.clone()];
-        // Pure ASCII text has no CJK to space from.
         if words.is_ascii() {
             continue;
         }
@@ -91,8 +83,6 @@ pub(super) fn proper_ellipsis(cx: &Context<'_>, _: &Options, sink: &mut Sink<'_,
                 end += 1;
             }
             from = end;
-            // Four or more periods are something else, as in a table of
-            // contents.
             if end - start != 3 || (start > 0 && bytes[start - 1] == b'.') {
                 continue;
             }
@@ -118,7 +108,6 @@ mod tests {
         assert_eq!(fixed("multiple-spaces", "", "a  b   c\n"), "a b c\n");
         let kept = "`a  b` [x](<a  b>)\n";
         assert_eq!(fixed("multiple-spaces", "", kept), kept);
-        // Indentation and line breaks are not between words.
         let indented = "- a\n\n    b\n\nc  \nd\n";
         assert_eq!(fixed("multiple-spaces", "", indented), indented);
     }
@@ -133,7 +122,6 @@ mod tests {
             fixed("cjk-spacing", "", "中文，English。\n"),
             "中文，English。\n"
         );
-        // Code, link targets and wikilinks stay as written.
         let kept = "`中文abc` [[笔记A]] <https://例子.com/a>\n";
         assert_eq!(fixed("cjk-spacing", "", kept), kept);
         assert_eq!(

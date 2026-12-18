@@ -12,6 +12,18 @@ use gpui_kit::{
 use markdown::BlockKind;
 use workspace::{LayoutMode, Workspace};
 
+const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(200);
+const COMMIT_MESSAGE_OFFSET_ABOVE_BUTTON: gpui_kit::Pixels = px(12.);
+
+// EXTERNAL(gpui-kit): TestWindowExt has no click-at-point helper, so a zero-distance drag clicks coordinates.
+fn click_point(
+    target: gpui_kit::Point<gpui_kit::Pixels>,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+) {
+    window.drag(target, target, cx);
+}
+
 fn open_workspace(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>) {
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -31,8 +43,7 @@ fn open_workspace(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace
     })
 }
 
-/// Focus the editor once it has been laid out; focus requests made before
-/// the first frame have no element to land on.
+// EXTERNAL(gpui): focus requests made before the first frame have no laid-out element to land on.
 fn focus_content(handle: AnyWindowHandle, workspace: &Entity<Workspace>, cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -69,15 +80,13 @@ async fn edits_flow_to_the_preview_and_save_to_disk(cx: &mut TestAppContext) {
         assert_eq!(workspace.preview().read(cx).document().blocks().len(), 2);
     });
 
-    // Type at the end of the document through real key events.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.press("secondary-down", cx);
         window.input("\nA *new* block.", cx);
     })
     .unwrap();
-    // The preview catches up with typing at most every 200 ms.
-    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.executor().advance_clock(PREVIEW_DEBOUNCE);
     cx.run_until_parked();
 
     assert_eq!(
@@ -115,7 +124,6 @@ async fn layout_shortcuts_switch_panes(cx: &mut TestAppContext) {
         .unwrap();
     cx.read(|cx| assert_eq!(workspace.read(cx).layout(), LayoutMode::Preview));
 
-    // The preview now has focus, so the workspace bindings still reach it.
     cx.update_window(handle, |_, window, cx| window.press("secondary-1", cx))
         .unwrap();
     cx.read(|cx| assert_eq!(workspace.read(cx).layout(), LayoutMode::Editor));
@@ -133,7 +141,6 @@ async fn new_file_asks_before_discarding_edits(cx: &mut TestAppContext) {
         .unwrap();
     cx.run_until_parked();
 
-    // The edit is still there until the user confirms.
     assert_eq!(editor_text(&workspace, cx), "Draft");
     cx.update_window(handle, |_, window, cx| {
         assert!(window.has_active_dialog(cx));
@@ -148,8 +155,7 @@ async fn new_file_asks_before_discarding_edits(cx: &mut TestAppContext) {
     cx.read(|cx| assert!(workspace.read(cx).document().is_dirty()));
 }
 
-/// Keep Git, here and in the window, off the machine's own configuration:
-/// a signing key, hooks or credential helpers there would run in tests.
+// EXTERNAL(git): isolate tests from host git config (signing keys, hooks, credential helpers).
 fn isolate_git() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -177,7 +183,6 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// A clone of an empty remote with one pushed commit, open in a window.
 fn open_pushed_repository(dir: &Path, cx: &mut TestAppContext) -> (PathBuf, AnyWindowHandle) {
     let remote = dir.join("remote.git");
     let work = dir.join("work");
@@ -223,7 +228,6 @@ async fn push_shortcut_reads_the_status_again(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (work, handle) = open_pushed_repository(dir.path(), cx);
 
-    // A commit made in Terminal, which the window's status has not seen.
     std::fs::write(work.join("notes.md"), "# Notes\n\nMore.\n").unwrap();
     git(&work, &["commit", "--quiet", "-am", "Two"]);
     assert!(git(&work, &["status", "-sb"]).contains("ahead 1"));
@@ -247,11 +251,12 @@ async fn push_shortcut_works_after_committing_every_change(cx: &mut TestAppConte
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        // The message box spans the panel just above the Commit button. A
-        // drag that does not move is a click at a point, not an element.
         let button = window.find("commit").bounds();
-        let message = point(button.center().x, button.top() - px(12.));
-        window.drag(message, message, cx);
+        let message = point(
+            button.center().x,
+            button.top() - COMMIT_MESSAGE_OFFSET_ABOVE_BUTTON,
+        );
+        click_point(message, window, cx);
         window.input("Two", cx);
     })
     .unwrap();
@@ -263,8 +268,6 @@ async fn push_shortcut_works_after_committing_every_change(cx: &mut TestAppConte
         git(&work, &["status", "-sb"]).contains("ahead 1"),
         "the message box did not commit"
     );
-    // The commit took every change, so the message box left the panel
-    // with the focus in it.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("commit").is_none());

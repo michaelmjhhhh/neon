@@ -1,6 +1,3 @@
-//! The folder and file the last active window showed, kept as JSON beside the
-//! settings so the next launch can open them again.
-
 use std::path::PathBuf;
 
 use gpui_kit::{App, Global};
@@ -16,8 +13,6 @@ pub struct Session {
 }
 
 impl Session {
-    /// The paths that still exist, in the order to open them: the folder
-    /// first, so the sidebar can select the file once both are read.
     pub fn existing_paths(&self) -> Vec<PathBuf> {
         let folder = self.folder.clone().filter(|path| path.is_dir());
         let file = self.file.clone().filter(|path| path.is_file());
@@ -25,8 +20,6 @@ impl Session {
     }
 }
 
-/// The loaded session and where it is saved. Absent until [`load`] runs, so
-/// tests and benchmarks never touch the user's file.
 struct SessionFile {
     path: PathBuf,
     session: Session,
@@ -34,8 +27,6 @@ struct SessionFile {
 
 impl Global for SessionFile {}
 
-/// Read the session the last launch left, and save each change from now on.
-/// Call once at startup, after any benchmark has had its chance to run.
 pub fn load(cx: &mut App) {
     let Some(path) = settings_file::config_dir().map(|dir| dir.join("session.json")) else {
         return;
@@ -44,14 +35,12 @@ pub fn load(cx: &mut App) {
     cx.set_global(SessionFile { path, session });
 }
 
-/// The folder and file to open in place of an empty window.
 pub fn saved(cx: &App) -> Session {
     cx.try_global::<SessionFile>()
         .map(|file| file.session.clone())
         .unwrap_or_default()
 }
 
-/// Record what a window shows and save it, if the session was loaded.
 pub(crate) fn remember(session: Session, cx: &mut App) {
     if !cx.has_global::<SessionFile>() {
         return;
@@ -100,7 +89,7 @@ mod tests {
         assert_eq!(session.existing_paths(), [folder.clone(), file.clone()]);
 
         std::fs::remove_file(&file).unwrap();
-        assert_eq!(session.existing_paths(), [folder.clone()]);
+        assert_eq!(session.existing_paths(), std::slice::from_ref(&folder));
 
         std::fs::remove_dir(&folder).unwrap();
         assert!(session.existing_paths().is_empty());

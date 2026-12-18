@@ -1,42 +1,3 @@
-//! Which rules run, merged from layers of configuration.
-//!
-//! From lowest to highest precedence:
-//!
-//! 1. The built-in defaults: spacing rules on, the rest off.
-//! 2. A global `lint.toml` in Moonlit's settings folder.
-//! 3. Each `.neonlint.toml` from the open folder down to the note's own
-//!    folder. A file with `root = true` ends the search upward.
-//! 4. Within each file, `[[overrides]]` whose `files` match the note, in
-//!    order.
-//!
-//! A layer changes only what it names: `rules.trailing-spaces = false` in a
-//! subfolder turns that rule off there and leaves the others as the parent
-//! set them.
-//!
-//! ```toml
-//! # Show issues in the editor and fix on save for notes under this folder,
-//! # whatever Moonlit's settings say.
-//! show-issues = true
-//! fix-on-save = true
-//! ignore = ["Templates", "*.excalidraw.md"]
-//!
-//! [rules]
-//! consecutive-blank-lines = { max = 2 }
-//! cjk-spacing = true
-//! proper-ellipsis = { level = "info", fix-on-save = true }
-//! heading-increment = "off"
-//!
-//! [[overrides]]
-//! files = ["Journal/**"]
-//! rules = { single-h1 = true }
-//!
-//! [[custom]]
-//! name = "full-width-colon"
-//! pattern = '(\p{Han}):'
-//! replacement = '$1：'
-//! message = "Use a full-width colon after Chinese"
-//! ```
-
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -51,10 +12,9 @@ use crate::glob::Glob;
 use crate::rules::{Options, RuleInfo, rules};
 use crate::{Edit, Finding, RuleName};
 
-/// The name of a folder's configuration file.
 pub const CONFIG_FILE_NAME: &str = ".neonlint.toml";
+const REGEX_SIZE_LIMIT_BYTES: usize = 8 << 20;
 
-/// How a rule's findings show, or that the rule does not run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Level {
     Off,
@@ -64,8 +24,6 @@ pub enum Level {
 }
 
 impl Level {
-    /// `"off"`, `"warn"`, `"info"`, or `true` and `false` for the rule's
-    /// usual level and off.
     fn parse(value: &toml::Value, on: Level) -> Result<Level, String> {
         match value {
             toml::Value::Boolean(true) => Ok(on),
@@ -81,7 +39,6 @@ impl Level {
     }
 }
 
-/// The level `true` turns a rule on at.
 fn on_level(info: &RuleInfo) -> Level {
     match info.default_level {
         Level::Off => Level::Warning,
@@ -89,7 +46,6 @@ fn on_level(info: &RuleInfo) -> Level {
     }
 }
 
-/// A rule set to run, with its options read.
 pub(crate) struct ActiveRule {
     pub info: &'static RuleInfo,
     pub level: Level,
@@ -97,7 +53,6 @@ pub(crate) struct ActiveRule {
     pub options: Options,
 }
 
-/// The rules that apply to one file.
 pub struct Config {
     rules: Vec<ActiveRule>,
     custom: Vec<Arc<Custom>>,
@@ -108,15 +63,12 @@ pub struct Config {
 }
 
 impl Default for Config {
-    /// The built-in defaults alone.
     fn default() -> Self {
         Merged::default().build()
     }
 }
 
 impl Config {
-    /// The defaults with one configuration file's text on top, read as if
-    /// for a file outside any folder its patterns name.
     pub fn from_toml(text: &str) -> Self {
         let mut merged = Merged::default();
         match Layer::parse(text, PathBuf::new()) {
@@ -126,36 +78,26 @@ impl Config {
         merged.build()
     }
 
-    /// Whether the file is ignored and nothing runs on it.
     pub fn is_ignored(&self) -> bool {
         self.ignored
     }
 
-    /// Problems in the configuration files, each naming its file. Rules
-    /// with bad options run with their defaults; files that cannot be read
-    /// are skipped.
     pub fn errors(&self) -> &[String] {
         &self.errors
     }
 
-    /// Whether the files set the editor to show issues, overriding the
-    /// app's setting.
     pub fn show_issues(&self) -> Option<bool> {
         self.show_issues
     }
 
-    /// Whether the files set saving to fix issues, overriding the app's
-    /// setting.
     pub fn fix_on_save(&self) -> Option<bool> {
         self.fix_on_save
     }
 
-    /// Whether any rule runs.
     pub fn is_empty(&self) -> bool {
         self.ignored || (self.rules.is_empty() && self.custom.is_empty())
     }
 
-    /// Whether any rule would fix something on save.
     pub fn fixes_on_save(&self) -> bool {
         !self.ignored
             && (self
@@ -176,7 +118,6 @@ impl Config {
         &self.custom
     }
 
-    /// Only the rule `name`, turned on with the options in `options`.
     #[cfg(test)]
     pub(crate) fn only(name: &str, options: &str) -> Self {
         let options: toml::Table = toml::from_str(options).unwrap();
@@ -194,12 +135,10 @@ impl Config {
     }
 }
 
-/// A pattern from a `[[custom]]` table.
 pub(crate) struct Custom {
     pub name: Arc<str>,
     regex: Regex,
     replacement: Option<String>,
-    /// Whether `replacement` refers to groups, so matches need captures.
     expands: bool,
     message: Cow<'static, str>,
     level: Level,
@@ -216,8 +155,6 @@ impl Custom {
             {
                 return;
             }
-            // A replacement that changes nothing is not a finding: fixing
-            // it would never settle.
             if text.as_deref() == Some(&source[range.clone()]) {
                 return;
             }
@@ -289,7 +226,11 @@ struct CustomConfig {
     case_insensitive: bool,
 }
 
-/// One configuration file, read and compiled.
+struct CustomEntry {
+    name: Arc<str>,
+    rule: Option<Arc<Custom>>,
+}
+
 pub(crate) struct Layer {
     dir: PathBuf,
     root: bool,
@@ -298,10 +239,7 @@ pub(crate) struct Layer {
     ignore: Vec<Glob>,
     rules: toml::Table,
     overrides: Vec<Override>,
-    /// Patterns, including those turned off, which turn off a pattern of
-    /// the same name from a layer below.
-    custom: Vec<(Arc<str>, Option<Arc<Custom>>)>,
-    /// Problems that leave the rest of the file usable.
+    custom: Vec<CustomEntry>,
     errors: Vec<String>,
 }
 
@@ -337,7 +275,10 @@ impl Layer {
             .filter_map(|config| {
                 let name: Arc<str> = config.name.trim().into();
                 match compile(config) {
-                    Ok(custom) => Some((name, custom.map(Arc::new))),
+                    Ok(custom) => Some(CustomEntry {
+                        name,
+                        rule: custom.map(Arc::new),
+                    }),
                     Err(error) => {
                         errors.push(format!("custom rule `{name}`: {error}"));
                         None
@@ -359,7 +300,6 @@ impl Layer {
     }
 }
 
-/// A `[[custom]]` table compiled, or `None` for one turned off.
 fn compile(config: CustomConfig) -> Result<Option<Custom>, String> {
     if config.name.trim().is_empty() {
         return Err("needs a name".into());
@@ -374,9 +314,7 @@ fn compile(config: CustomConfig) -> Result<Option<Custom>, String> {
     let regex = RegexBuilder::new(&config.pattern)
         .case_insensitive(config.case_insensitive)
         .multi_line(true)
-        // Keeps a pathological pattern from taking memory without bound,
-        // while leaving room for Unicode classes such as `\w{20}`.
-        .size_limit(8 << 20)
+        .size_limit(REGEX_SIZE_LIMIT_BYTES)
         .build()
         .map_err(|error| error.to_string())?;
     let expands = config
@@ -394,7 +332,6 @@ fn compile(config: CustomConfig) -> Result<Option<Custom>, String> {
         expands,
         message,
         level,
-        // Custom patterns usually change words, so wait for an explicit fix.
         fix_on_save: config.fix_on_save.unwrap_or(false),
         replacement: config.replacement,
     }))
@@ -407,11 +344,10 @@ struct RuleState {
     options: toml::Table,
 }
 
-/// Layers merged so far.
 #[derive(Default)]
 struct Merged {
     rules: HashMap<&'static str, RuleState>,
-    custom: Vec<(Arc<str>, Option<Arc<Custom>>)>,
+    custom: Vec<CustomEntry>,
     ignored: bool,
     show_issues: Option<bool>,
     fix_on_save: Option<bool>,
@@ -419,8 +355,6 @@ struct Merged {
 }
 
 impl Merged {
-    /// Merge `layer` for the file at `file`, a path relative to the layer's
-    /// folder with `/` between segments; `None` for a file with no path.
     fn apply(&mut self, layer: &Layer, file: Option<&str>) {
         let origin = layer.dir.join(CONFIG_FILE_NAME);
         for error in &layer.errors {
@@ -434,9 +368,12 @@ impl Merged {
         self.show_issues = layer.show_issues.or(self.show_issues);
         self.fix_on_save = layer.fix_on_save.or(self.fix_on_save);
         self.apply_rules(&layer.rules, &origin);
-        for (name, custom) in &layer.custom {
-            self.custom.retain(|(existing, _)| existing != name);
-            self.custom.push((name.clone(), custom.clone()));
+        for entry in &layer.custom {
+            self.custom.retain(|existing| existing.name != entry.name);
+            self.custom.push(CustomEntry {
+                name: entry.name.clone(),
+                rule: entry.rule.clone(),
+            });
         }
         let Some(file) = file else {
             return;
@@ -485,8 +422,6 @@ impl Merged {
                 self.errors
                     .push(format!("{}: {}: {error}", origin.display(), info.name));
             }
-            // A table with options alone turns the rule on, so
-            // `consecutive-blank-lines = { max = 2 }` means what it says.
             if matches!(value, toml::Value::Table(_)) && state.level.is_none() {
                 state.level = Some(on_level(info));
             }
@@ -524,7 +459,7 @@ impl Merged {
             custom: self
                 .custom
                 .into_iter()
-                .filter_map(|(_, custom)| custom)
+                .filter_map(|entry| entry.rule)
                 .collect(),
             ignored: self.ignored,
             show_issues: self.show_issues,
@@ -534,17 +469,15 @@ impl Merged {
     }
 }
 
-/// Finds and caches the configuration files that apply to a note.
-///
-/// Files are read again only when their modification time or size
-/// changes, so resolving a note's configuration costs a few `stat` calls.
-/// Resolving reads the disk: call it off the main thread.
+struct BuiltConfig {
+    layer_ids: Vec<usize>,
+    config: Arc<Config>,
+}
+
 pub struct Resolver {
     global: Option<PathBuf>,
     files: HashMap<PathBuf, Cached>,
-    /// The last configuration built for each note, and the layers it was
-    /// built from.
-    built: HashMap<PathBuf, (Vec<usize>, Arc<Config>)>,
+    built: HashMap<PathBuf, BuiltConfig>,
 }
 
 struct Cached {
@@ -552,12 +485,9 @@ struct Cached {
     layer: Result<Arc<Layer>, String>,
 }
 
-/// More notes than this and the cache of built configurations starts over.
 const BUILT_LIMIT: usize = 256;
 
 impl Resolver {
-    /// `global` is the path of the global configuration file, read if it
-    /// exists.
     pub fn new(global: Option<PathBuf>) -> Self {
         Self {
             global,
@@ -566,11 +496,6 @@ impl Resolver {
         }
     }
 
-    /// The configuration for the note at `file`, in the open `folder`. A note
-    /// without a path takes the folder's configuration.
-    ///
-    /// Without a folder, or for a note outside it, the search goes up to
-    /// the nearest folder holding `.git`, or else to the top of the disk.
     pub fn resolve(&mut self, file: Option<&Path>, folder: Option<&Path>) -> Arc<Config> {
         let start = match file {
             Some(file) => file.parent(),
@@ -600,7 +525,6 @@ impl Resolver {
             dir = current.parent();
         }
         let global = self.global.clone().and_then(|path| {
-            // The global file's patterns are relative to the open folder.
             let base = folder.map(Path::to_path_buf).unwrap_or_default();
             self.load(&path, &base, &mut errors)
         });
@@ -612,10 +536,10 @@ impl Resolver {
             .map(|layer| Arc::as_ptr(layer) as usize)
             .collect();
         if errors.is_empty()
-            && let Some((built_from, config)) = self.built.get(&key)
-            && *built_from == identity
+            && let Some(built) = self.built.get(&key)
+            && built.layer_ids == identity
         {
-            return config.clone();
+            return built.config.clone();
         }
 
         let mut merged = Merged {
@@ -630,11 +554,16 @@ impl Resolver {
         if self.built.len() >= BUILT_LIMIT {
             self.built.clear();
         }
-        self.built.insert(key, (identity, config.clone()));
+        self.built.insert(
+            key,
+            BuiltConfig {
+                layer_ids: identity,
+                config: config.clone(),
+            },
+        );
         config
     }
 
-    /// The layer in the file at `path`, read again if it changed.
     fn load(&mut self, path: &Path, dir: &Path, errors: &mut Vec<String>) -> Option<Arc<Layer>> {
         let Ok(metadata) = std::fs::metadata(path) else {
             self.files.remove(path);
@@ -669,8 +598,6 @@ impl Resolver {
     }
 }
 
-/// `file` relative to `dir`, with `/` between segments, or `None` for a file
-/// outside it.
 fn relative_path(file: &Path, dir: &Path) -> Option<String> {
     let relative = file.strip_prefix(dir).ok()?;
     let parts: Vec<_> = relative
@@ -738,7 +665,6 @@ mod tests {
             "#,
         );
         assert_eq!(config.errors().len(), 4, "{:?}", config.errors());
-        // A rule with bad options still runs, with its defaults.
         let rule = config
             .rules
             .iter()
@@ -774,7 +700,6 @@ mod tests {
         assert!(found[1].fix.is_empty());
         let fixed = crate::fix(source, &config, crate::FixMode::All).unwrap();
         assert_eq!(fixed.text, "中文： `中文:` TODO\n");
-        // Custom fixes wait for an explicit fix, unless told otherwise.
         assert!(crate::fix(source, &config, crate::FixMode::OnSave).is_none());
     }
 
@@ -815,7 +740,6 @@ mod tests {
         assert!(resolve(&mut resolver, "Templates/t.md").is_ignored());
         assert!(resolve(&mut resolver, "x/Templates/t.md").is_ignored());
 
-        // Built once, then reused until a file changes.
         let again = resolve(&mut resolver, "Journal/b.md");
         assert!(Arc::ptr_eq(&journal, &again));
         write(
@@ -825,7 +749,6 @@ mod tests {
         );
         let changed = resolve(&mut resolver, "Journal/b.md");
         assert!(!Arc::ptr_eq(&journal, &changed));
-        // `root = true` stops at the journal: the top's rules no longer apply.
         assert!(!names(&changed).contains(&"cjk-spacing"));
     }
 
@@ -849,7 +772,6 @@ mod tests {
         assert!(!names(&config).contains(&"proper-ellipsis"));
         assert_eq!(config.show_issues(), Some(true));
         assert_eq!(config.fix_on_save(), None);
-        // An untitled note takes the folder's configuration.
         let untitled = resolver.resolve(None, Some(&notes));
         assert!(!names(&untitled).contains(&"proper-ellipsis"));
     }

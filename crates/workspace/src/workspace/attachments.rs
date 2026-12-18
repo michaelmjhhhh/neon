@@ -1,10 +1,3 @@
-//! Attachments in the sidebar: images, PDFs and other files beside the
-//! notes. An image opens in the image viewer, anything else in its default
-//! app, and either goes into a note as a Markdown link.
-//!
-//! An image pasted into a note, or a file pasted or dropped from Finder,
-//! is saved in the note's attachment folder and linked at the cursor.
-
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -29,8 +22,6 @@ use crate::folder::{
 use crate::image_viewer::{self, ImageViewer, NextImage, PreviousImage};
 
 impl Workspace {
-    /// Open a file picked in the sidebar the way its kind opens: a note in
-    /// a tab, an image in the viewer, anything else in its default app.
     pub(super) fn open_entry(
         &mut self,
         path: PathBuf,
@@ -45,9 +36,6 @@ impl Workspace {
         }
     }
 
-    /// Space in the sidebar, as Quick Look in Finder: show the selected
-    /// image, or open the selected attachment. A note opens as soon as it
-    /// is selected, so Space leaves it be.
     pub(super) fn view_selected_entry(
         &mut self,
         _: &ViewEntry,
@@ -72,8 +60,6 @@ impl Workspace {
         }
     }
 
-    /// Put a Markdown link to `target`, from the active note, on the
-    /// clipboard.
     pub(super) fn copy_link(&self, target: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let link = markdown_link(&self.link_base(self.tab().id), target);
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(link));
@@ -83,8 +69,6 @@ impl Workspace {
         );
     }
 
-    /// The folder links in the note with tab id `tab_id` start from: its
-    /// own, or for an untitled note the open folder, where new files go.
     fn link_base(&self, tab_id: u64) -> PathBuf {
         self.tabs
             .iter()
@@ -96,8 +80,6 @@ impl Workspace {
             .unwrap_or_default()
     }
 
-    /// Insert a Markdown link to `target` at the cursor of the note with
-    /// tab id `tab_id`, after any selection, and put focus there.
     pub(super) fn insert_link(
         &mut self,
         tab_id: u64,
@@ -105,7 +87,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Any other file can be linked from within a sentence.
         let block = file_kind(target) == Some(FileKind::Image);
         let targets = [target.to_path_buf()];
         self.insert_links(
@@ -118,9 +99,6 @@ impl Workspace {
         );
     }
 
-    /// Insert Markdown links to `targets` at the cursor of the note with
-    /// tab id `tab_id`, placed as `placement` says, and put focus there.
-    /// With `block`, or more than one, they go in as paragraphs of their own.
     fn insert_links(
         &mut self,
         tab_id: u64,
@@ -165,8 +143,6 @@ impl Workspace {
                 let behind = text
                     .slice(range.end..text.line_end_offset(end_row))
                     .to_string();
-                // A link that splits a sentence takes the spaces beside it,
-                // so neither half keeps a stray one at its edge.
                 let ahead = if ahead.trim().is_empty() {
                     ahead.as_str()
                 } else {
@@ -197,9 +173,8 @@ impl Workspace {
             let at = range.start;
             editor.set_selected_range(range, cx);
             editor.replace(format!("{before}{links}{after}"), window, cx);
-            // The cursor goes after the link, not the space below it.
-            let end = at + before.len() + links.len();
-            editor.set_selected_range(end..end, cx);
+            let after_links = at + before.len() + links.len();
+            editor.set_selected_range(after_links..after_links, cx);
         });
         if tab_id != self.tab().id {
             self.focus_other_pane(window, cx);
@@ -207,9 +182,6 @@ impl Workspace {
         self.focus_content(window, cx);
     }
 
-    /// Take a paste into the note with tab id `tab_id` when it holds files
-    /// copied in Finder or an image, as a screenshot does; return whether
-    /// it did. Text is left for the editor to insert.
     pub(super) fn paste_into_note(
         &mut self,
         tab_id: u64,
@@ -219,8 +191,6 @@ impl Workspace {
     ) -> bool {
         for entry in item.entries() {
             match entry {
-                // Copied folders have nothing to link; their names paste
-                // as text, as before.
                 ClipboardEntry::ExternalPaths(paths)
                     if paths.paths().iter().any(|path| path.is_file()) =>
                 {
@@ -238,9 +208,6 @@ impl Workspace {
         false
     }
 
-    /// The folder new attachments of the note with tab id `tab_id` go in,
-    /// or `None`, with the reason shown, for an untitled note with no
-    /// folder open, which has nowhere to keep them.
     fn attachment_folder(
         &self,
         tab_id: u64,
@@ -261,7 +228,6 @@ impl Workspace {
         ))
     }
 
-    /// The path of the note with tab id `tab_id`, if it is saved.
     fn note_path(&self, tab_id: u64) -> Option<PathBuf> {
         self.tabs
             .iter()
@@ -270,11 +236,6 @@ impl Workspace {
             .map(Path::to_path_buf)
     }
 
-    /// Link the files at `paths` from the note with tab id `tab_id`. A file
-    /// already in the note's home, the open folder if the note is in it or
-    /// else the note's own folder, is linked where it is; any other is
-    /// copied into the note's attachment folder first, off the main thread.
-    /// Folders are skipped.
     pub(super) fn attach_files(
         &mut self,
         tab_id: u64,
@@ -317,8 +278,6 @@ impl Workspace {
                 if copied {
                     this.reload_folder_tree(window, cx);
                 }
-                // The tab may show another file by now, which the links,
-                // relative to this one, would not fit.
                 if this.note_path(tab_id) != note {
                     return;
                 }
@@ -336,8 +295,6 @@ impl Workspace {
                         ),
                     }
                 }
-                // A pasted or dropped file is a paragraph of its own, so a
-                // link after a pasted image leaves that image on its line.
                 this.insert_links(tab_id, &targets, true, placement, window, cx);
             })
             .ok();
@@ -345,9 +302,6 @@ impl Workspace {
         .detach();
     }
 
-    /// Save an image pasted into the note with tab id `tab_id` in its
-    /// attachment folder, named for the time, `image-20261202-143015.png`,
-    /// and link it at the cursor.
     fn attach_image(
         &mut self,
         tab_id: u64,
@@ -393,15 +347,12 @@ impl Workspace {
         .detach();
     }
 
-    /// List the open folder again, so a new attachment shows in the sidebar.
     fn reload_folder_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(folder) = self.folder.clone() {
             self.load_folder(folder, false, None, window, cx);
         }
     }
 
-    /// Show the image at `path`, with the other images in its folder a
-    /// step away, as the sidebar lists them.
     fn view_image(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let directory = path.parent().map(Path::to_path_buf);
         let images: Vec<PathBuf> = {
@@ -446,14 +397,11 @@ impl Workspace {
                     .on_click(move |_, window, cx| {
                         viewer.update(cx, |viewer, cx| {
                             step(viewer, window, cx);
-                            // The press focused the button; Left and
-                            // Right work only on the image.
+                            // EXTERNAL(gpui-kit): clicking a Button moves focus to it; restore focus to the viewer so Left/Right keys keep working.
                             viewer.focus_handle.focus(window, cx);
                         })
                     })
             };
-            // A note still loading takes no link; the viewer stays open
-            // rather than closing on nothing.
             let can_insert = this
                 .upgrade()
                 .is_some_and(|this| !this.read(cx).is_loading());
@@ -464,8 +412,7 @@ impl Workspace {
                     if !can_insert {
                         return false;
                     }
-                    // Closed first, so focus goes back to where it was
-                    // before the link moves it into the note.
+                    // EXTERNAL(gpui-kit): close_dialog restores prior focus; close before insert_link focuses the editor.
                     window.close_dialog(cx);
                     this.update(cx, |this, cx| this.insert_link(tab_id, &path, window, cx))
                         .ok();
@@ -496,7 +443,6 @@ impl Workspace {
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                // One image needs no way to the next.
                                 .when(count > 1, |row| {
                                     row.child(step(
                                         "previous-image",
@@ -545,14 +491,10 @@ impl Workspace {
                 )
                 .on_ok(on_ok)
         });
-        // The dialog takes focus as it opens; hand it to the image, where
-        // Left and Right step through the folder.
+        // EXTERNAL(gpui-kit): open_dialog focuses the dialog on open; focus the image viewer afterward for Left/Right navigation.
         handle.focus(window, cx);
     }
 
-    /// Where an attachment dragged from the sidebar, or files dragged from
-    /// Finder, can land: anywhere on the pane showing the note with tab id
-    /// `tab_id`, which takes a link to them at its cursor.
     pub(super) fn link_drop_zone(&self, tab_id: u64, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let tint = theme.drop_target;
@@ -568,14 +510,12 @@ impl Workspace {
                 this.dragging_file.set(None);
                 this.insert_link(tab_id, &file.path.clone(), window, cx);
             }))
-            // Files from Finder are copied in first, unless already here.
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(tint))
             .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
                 this.dragging_paths.set(false);
                 let paths = paths.paths().to_vec();
                 this.attach_files(tab_id, paths, Placement::AfterSelection, window, cx);
             }))
-            // The link goes in at the cursor, not where the file drops.
             .child(
                 div()
                     .px_2()
@@ -591,19 +531,13 @@ impl Workspace {
     }
 }
 
-/// Where links go at a note's cursor.
 #[derive(Clone, Copy)]
 pub(super) enum Placement {
-    /// After any selection, which stays: a link dropped or picked in the
-    /// sidebar adds to the note.
     AfterSelection,
-    /// In place of the selection, as a paste replaces it.
     ReplaceSelection,
 }
 
-/// The bytes and extension to save a pasted image as. A format other apps
-/// and GitHub seldom show, such as the TIFF some Mac apps copy, becomes a
-/// PNG; one that fails to decode is kept as it came.
+// EXTERNAL(macos): macOS apps often put TIFF on the clipboard; convert uncommon formats to PNG for portability.
 fn image_file(format: ImageFormat, bytes: Vec<u8>) -> (Vec<u8>, &'static str) {
     let decode_as = match format {
         ImageFormat::Tiff => image::ImageFormat::Tiff,

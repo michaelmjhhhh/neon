@@ -1,10 +1,4 @@
-//! Text objects, after Zed's `vim::object`: the text `iw`, `a(` and the
-//! like pick for an operator or Visual mode, around the caret rather than
-//! from it to where a motion lands. Besides Vim's, `ih` and `ah` take a
-//! Markdown heading's section, `il` and `al` a list item, and `ic` and `ac`
-//! a fenced code block.
-
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use gpui_kit::component::input::{Rope, RopeExt as _};
 
@@ -25,19 +19,12 @@ pub(crate) enum Object {
     Quotes(char),
     Brackets(char, char),
     EntireFile,
-    /// A heading and the text under it, up to the next heading of the
-    /// same level or higher.
     Section,
-    /// A list item and the items nested under it.
     ListItem,
-    /// A fenced code block.
     CodeBlock,
 }
 
 impl Object {
-    /// The text this object covers around `caret`: inside it, or with
-    /// `around`, with its delimiters or the blanks after it. `times`
-    /// reaches further out, as `2i(` takes the enclosing parentheses.
     pub(crate) fn range(
         self,
         text: &Rope,
@@ -66,8 +53,6 @@ impl Object {
     }
 }
 
-/// A word's character class, where `iw` stops; blanks other than the line
-/// break are one class.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Class {
     Blank,
@@ -88,7 +73,6 @@ fn class(ch: char, ignore_punctuation: bool) -> Class {
     }
 }
 
-/// The run of characters of one class that starts at `start`, as its end.
 fn run_end(text: &Rope, start: usize, ignore_punctuation: bool) -> usize {
     let mut chars = text.char_indices_at(start);
     let Some((_, first)) = chars.next() else {
@@ -106,7 +90,6 @@ fn run_end(text: &Rope, start: usize, ignore_punctuation: bool) -> usize {
     text.len()
 }
 
-/// The start of the run of one class that `offset` is in.
 fn run_start(text: &Rope, offset: usize, ignore_punctuation: bool) -> usize {
     let at = class(text.char(offset), ignore_punctuation);
     let mut chars = text.char_indices_at(offset);
@@ -124,9 +107,6 @@ fn is_blank_at(text: &Rope, offset: usize) -> bool {
     offset < text.len() && class(text.char(offset), false) == Class::Blank
 }
 
-/// `iw` and `aw`. Inside, `times` runs of word or blank characters; around,
-/// `times` words with the blanks after them, or before the first when none
-/// follow.
 fn word(
     text: &Rope,
     caret: usize,
@@ -151,7 +131,6 @@ fn word(
     }
     let on_blank = is_blank_at(text, start);
     for _ in 0..times {
-        // A word, with the blanks before it when the caret was on them.
         if on_blank {
             end = run_end(text, end, ignore_punctuation);
         }
@@ -165,7 +144,6 @@ fn word(
         }
     }
     let mut start = start;
-    // No blanks after: take the ones before instead, as Vim does.
     let took_blanks_after = is_blank_at(text, prev_char(text, end));
     if !on_blank && !took_blanks_after && start > 0 && is_blank_at(text, prev_char(text, start)) {
         start = run_start(text, prev_char(text, start), ignore_punctuation);
@@ -173,8 +151,6 @@ fn word(
     Some(start..end)
 }
 
-/// `is` and `as`: the sentence the caret is in, and around, with the blanks
-/// after it, or before it at the end of a paragraph.
 fn sentence(text: &Rope, caret: usize, around: bool) -> Option<Range<usize>> {
     let (start, next) = sentence_around(text, caret);
     let trimmed = trim_end(text, start, next);
@@ -184,7 +160,6 @@ fn sentence(text: &Rope, caret: usize, around: bool) -> Option<Range<usize>> {
     if !around {
         return Some(start..trimmed);
     }
-    // The blanks after, up to the line break.
     let mut end = trimmed;
     while end < next && is_blank_at(text, end) {
         end = next_char(text, end);
@@ -199,7 +174,6 @@ fn sentence(text: &Rope, caret: usize, around: bool) -> Option<Range<usize>> {
     Some(start..trimmed)
 }
 
-/// `end` moved back over blanks and line breaks, not before `start`.
 fn trim_end(text: &Rope, start: usize, end: usize) -> usize {
     let mut end = end;
     while end > start && text.char(prev_char(text, end)).is_whitespace() {
@@ -208,8 +182,7 @@ fn trim_end(text: &Rope, start: usize, end: usize) -> usize {
     end
 }
 
-/// The rows of the run of blank or non-blank lines `row` is in.
-fn row_run(text: &Rope, row: usize) -> (usize, usize) {
+fn row_run(text: &Rope, row: usize) -> RangeInclusive<usize> {
     let blank = is_blank_row(text, row);
     let last = last_row(text);
     let mut first = row;
@@ -220,32 +193,28 @@ fn row_run(text: &Rope, row: usize) -> (usize, usize) {
     while end < last && is_blank_row(text, end + 1) == blank {
         end += 1;
     }
-    (first, end)
+    first..=end
 }
 
-/// `ip` and `ap`, by whole lines. Inside, the paragraph, or the blank lines
-/// between two; around, with the blank lines after it, or before it at the
-/// end of the text.
 fn paragraph(text: &Rope, caret: usize, around: bool, times: usize) -> Option<Target> {
     let caret_row = row(text, caret);
     let last = last_row(text);
-    let (first, mut end) = row_run(text, caret_row);
+    let initial = row_run(text, caret_row);
+    let mut first = *initial.start();
+    let mut end = *initial.end();
     let runs = if around { times * 2 } else { times };
     for _ in 1..runs {
         if end >= last {
             break;
         }
-        end = row_run(text, end + 1).1;
+        end = *row_run(text, end + 1).end();
     }
-    let mut first = first;
     if around && !is_blank_row(text, caret_row) && !is_blank_row(text, end) && first > 0 {
-        // A last paragraph has no blank lines after it to take.
-        first = row_run(text, first - 1).0;
+        first = *row_run(text, first - 1).start();
     }
     Some(Target::Lines(first..=end))
 }
 
-/// The quote characters on the line, by offset, skipping escaped ones.
 fn quote_offsets(text: &Rope, row: usize, quote: char) -> Vec<usize> {
     let start = text.line_start_offset(row);
     let end = text.line_end_offset(row);
@@ -263,13 +232,10 @@ fn quote_offsets(text: &Rope, row: usize, quote: char) -> Vec<usize> {
     offsets
 }
 
-/// `i"` and `a"`, on the caret's line: inside the quotes, or with them and
-/// the blanks after. A caret before the first pair takes that pair.
 fn quotes(text: &Rope, caret: usize, quote: char, around: bool) -> Option<Range<usize>> {
     let quotes = quote_offsets(text, row(text, caret), quote);
     let before = quotes.iter().filter(|&&q| q < caret).count();
     let pair = if quotes.get(before) == Some(&caret) {
-        // On a quote: an opening one when an even number come before.
         if before % 2 == 0 { before } else { before - 1 }
     } else if before % 2 == 1 {
         before - 1
@@ -295,15 +261,11 @@ fn quotes(text: &Rope, caret: usize, quote: char, around: bool) -> Option<Range<
     Some(start..end)
 }
 
-/// Whether the character at `offset` follows a backslash, as `\(` does,
-/// which Markdown shows as itself rather than as a bracket.
 fn escaped(text: &Rope, offset: usize) -> bool {
     offset > 0 && text.char(prev_char(text, offset)) == '\\'
 }
 
-/// The `open` bracket that encloses `offset`, the one at it included.
 fn enclosing_open(text: &Rope, offset: usize, open: char, close: char) -> Option<usize> {
-    // A bracket at the caret is its own pair's.
     if offset < text.len() && text.char(offset) == open && !escaped(text, offset) {
         return Some(offset);
     }
@@ -324,8 +286,6 @@ fn enclosing_open(text: &Rope, offset: usize, open: char, close: char) -> Option
     None
 }
 
-/// As Zed does outside any pair: the first `open` bracket after `offset`
-/// on its line, unless a `close` one comes first.
 fn next_open_on_line(text: &Rope, offset: usize, open: char, close: char) -> Option<usize> {
     let line_end = text.line_end_offset(row(text, offset));
     for (ix, ch) in text.char_indices_at(offset) {
@@ -339,7 +299,6 @@ fn next_open_on_line(text: &Rope, offset: usize, open: char, close: char) -> Opt
     None
 }
 
-/// The `close` bracket matching the `open` one at `open_at`.
 fn matching_close(text: &Rope, open_at: usize, open: char, close: char) -> Option<usize> {
     let mut depth = 0usize;
     for (ix, ch) in text.char_indices_at(open_at) {
@@ -358,11 +317,6 @@ fn matching_close(text: &Rope, open_at: usize, open: char, close: char) -> Optio
     None
 }
 
-/// `i(` and `a(`, across lines. Around takes the brackets too. Inside a
-/// pair on lines of their own, the lines between them, as Vim does: `di{`
-/// leaves the braces, and `ci{` and Visual mode keep the last line break,
-/// for an empty line between them to type on. Outside any pair, the next
-/// pair on the line, as in Zed.
 fn brackets(
     text: &Rope,
     caret: usize,
@@ -418,10 +372,6 @@ fn brackets(
     Some(start..end)
 }
 
-/// `ih` and `ah`: the section under the heading at or above the caret, up
-/// to the next heading of its level or higher. Around takes the heading
-/// and the blank lines before the next one; inside, the text between them.
-/// `2ah` takes the section the heading is in.
 fn section(text: &Rope, caret: usize, around: bool, times: usize) -> Option<Target> {
     let outline = Outline::of(text);
     let caret_row = row(text, caret);
@@ -471,8 +421,6 @@ fn line_text(text: &Rope, row: usize) -> String {
         .to_string()
 }
 
-/// The row of the list item the caret is in: its own line, or the nearest
-/// item above that the caret's line is indented under.
 fn item_row(text: &Rope, outline: &Outline, row: usize) -> Option<usize> {
     let indent = indent_width(text, row);
     for r in (0..=row).rev() {
@@ -495,8 +443,6 @@ fn item_row(text: &Rope, outline: &Outline, row: usize) -> Option<usize> {
     None
 }
 
-/// The last row of the item at `item`: the lines after it indented under
-/// it, blank lines between them included but not after them.
 fn item_end(text: &Rope, item: usize) -> usize {
     let indent = indent_width(text, item);
     let last = last_row(text);
@@ -513,9 +459,6 @@ fn item_end(text: &Rope, item: usize) -> usize {
     end
 }
 
-/// `il` and `al`. Around, the item's lines with the items nested under it;
-/// inside, the item's text after its marker and checkbox. `2al` takes the
-/// item the caret's item is nested in.
 fn list_item(text: &Rope, caret: usize, around: bool, times: usize) -> Option<Target> {
     let outline = Outline::of(text);
     let mut item = item_row(text, &outline, row(text, caret))?;
@@ -538,7 +481,6 @@ fn list_item(text: &Rope, caret: usize, around: bool, times: usize) -> Option<Ta
     Some(Target::Chars(start + prefix..start + line.len()))
 }
 
-/// `ic` and `ac`: the code block's lines between its fences, or with them.
 fn code_block(text: &Rope, caret: usize, around: bool) -> Option<Target> {
     let outline = Outline::of(text);
     let block = outline.code_block_at(row(text, caret))?;
@@ -555,8 +497,6 @@ mod tests {
     use super::*;
     use crate::vim::test::at;
 
-    /// The text an object covers, as the text with `[` and `]` around it,
-    /// or `{` and `}` around whole lines.
     fn picked(marked: &str, object: Object, around: bool, times: usize) -> String {
         picked_for(marked, object, around, times, None)
     }
@@ -668,10 +608,8 @@ mod tests {
         assert_eq!(picked("f|(x)", b, false, 1), "f([x])");
         assert_eq!(picked("f(x|)", b, false, 1), "f([x])");
         assert_eq!(picked("no |parens", b, false, 1), "none");
-        // Outside a pair, the next one on the line, as in Zed.
         assert_eq!(picked("|call(x) y", b, false, 1), "call([x]) y");
         assert_eq!(picked("|a) (b)", b, false, 1), "none");
-        // Markdown's escaped brackets are text.
         assert_eq!(picked(r"(a \( b| c)", b, false, 1), r"([a \( b c])");
         assert_eq!(picked(r"\(a|)", b, false, 1), "none");
         let curly = Object::Brackets('{', '}');

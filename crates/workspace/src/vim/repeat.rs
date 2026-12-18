@@ -1,11 +1,3 @@
-//! `.`, after Zed's `vim::normal::repeat`: the last change and what Insert
-//! mode typed after it, to make again at the caret.
-//!
-//! Zed records the actions and typed text and replays them. Here each
-//! command is recorded by what it was, and the typing as the difference it
-//! made to the text, so whatever made it, keys, an input method, Enter
-//! continuing a list or a paste, it comes back the same.
-
 use std::ops::Range;
 
 use gpui_kit::component::input::{Rope, RopeExt as _};
@@ -14,7 +6,6 @@ use super::Operator;
 use super::motion::{Motion, Target, last_row, next_char, prev_char, row};
 use super::object::Object;
 
-/// What an operator acted on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TargetKind {
     Motion(Motion),
@@ -22,7 +13,6 @@ pub(crate) enum TargetKind {
         object: Object,
         around: bool,
     },
-    /// A Visual selection, repeated as one of the same size at the caret.
     Visual(VisualExtent),
 }
 
@@ -36,10 +26,8 @@ pub(crate) enum InsertKind {
     LineAbove,
 }
 
-/// A change `.` can make again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
-    /// An operator and what it acted on: `dw`, `ci(`, `>>`, `J`.
     Operate {
         operator: Operator,
         target: TargetKind,
@@ -47,11 +35,8 @@ pub(crate) enum Command {
     Paste {
         before: bool,
     },
-    /// `r` and its character.
     Replace(char),
-    /// `~`.
     ToggleCase,
-    /// `i`, `a`, `o` and the rest, then the typing.
     Insert(InsertKind),
 }
 
@@ -59,12 +44,9 @@ pub(crate) enum Command {
 pub(crate) struct Change {
     pub(crate) command: Command,
     pub(crate) count: Option<usize>,
-    /// What Insert mode typed after the command, if it switched to it.
     pub(crate) inserted: Option<Inserted>,
 }
 
-/// The size of a Visual selection: whole lines, or characters, as many as
-/// it had on one line, or across lines, to the same column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VisualExtent {
     Lines { rows: usize },
@@ -92,7 +74,6 @@ impl VisualExtent {
         }
     }
 
-    /// A selection of this size from `caret`.
     pub(crate) fn target(self, text: &Rope, caret: usize) -> Target {
         let caret_row = row(text, caret);
         match self {
@@ -109,7 +90,6 @@ impl VisualExtent {
                 let line_end = text.line_end_offset(last);
                 let mut end = from;
                 for _ in 0..chars {
-                    // One line's selection may take its line break.
                     if end >= line_end && (rows > 0 || end >= text.len()) {
                         break;
                     }
@@ -121,8 +101,6 @@ impl VisualExtent {
     }
 }
 
-/// What Insert mode did to the text around where it started: characters
-/// deleted before and after that place, and the text now between.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Inserted {
     deleted_before: usize,
@@ -131,12 +109,8 @@ pub(crate) struct Inserted {
 }
 
 impl Inserted {
-    /// The change from `before`, where Insert mode started at `caret`, to
-    /// `after`. Compares the ropes' chunks in place: copying a long note
-    /// out twice on each Esc would cost more than the comparison.
     pub(crate) fn between(before: &Rope, after: &Rope, caret: usize) -> Self {
         let caret = before.floor_char_boundary(caret.min(before.len()));
-        // Not past the caret: typing `a` after `a|` typed the second one.
         let prefix = common_prefix(before, after).min(caret);
         let prefix = before.floor_char_boundary(prefix);
         let room = before.len().min(after.len()) - prefix;
@@ -154,8 +128,6 @@ impl Inserted {
         }
     }
 
-    /// The edit that makes this change again at `caret`, its text typed
-    /// `times` over: the range to replace and its text.
     pub(crate) fn at(&self, text: &Rope, caret: usize, times: usize) -> (Range<usize>, String) {
         let mut start = caret.min(text.len());
         for _ in 0..self.deleted_before {
@@ -169,7 +141,6 @@ impl Inserted {
     }
 }
 
-/// How many bytes `a` and `b` share from the start.
 fn common_prefix(a: &Rope, b: &Rope) -> usize {
     common_run(
         a.chunks().map(str::as_bytes),
@@ -178,19 +149,15 @@ fn common_prefix(a: &Rope, b: &Rope) -> usize {
     )
 }
 
-/// How many bytes `a` and `b` share at the end.
 fn common_suffix(a: &Rope, b: &Rope) -> usize {
     common_run(backward_chunks(a), backward_chunks(b), true)
 }
 
-/// The rope's chunks, last first.
 fn backward_chunks(rope: &Rope) -> impl Iterator<Item = &[u8]> {
     let mut chunks = rope.chunks_at(rope.len()).0;
     std::iter::from_fn(move || chunks.prev()).map(str::as_bytes)
 }
 
-/// The length of the run of equal bytes two chunk sequences start with, or
-/// with `reversed`, end with, the chunks then coming last first.
 fn common_run<'a>(
     mut a: impl Iterator<Item = &'a [u8]>,
     mut b: impl Iterator<Item = &'a [u8]>,
@@ -249,8 +216,6 @@ mod tests {
     use super::*;
     use crate::vim::test::{at, mark};
 
-    /// Insert mode started at the `|` of `before` and left `after`; the
-    /// same change made at the `|` of `again`.
     fn replayed(before: &str, after: &str, again: &str) -> String {
         let (before, caret) = at(before);
         let inserted = Inserted::between(&before, &Rope::from(after), caret);
@@ -264,22 +229,16 @@ mod tests {
     #[test]
     fn typing_comes_back_where_the_caret_is() {
         assert_eq!(replayed("a|b", "aXYb", "|cd"), "XY|cd");
-        // Backspace past where typing started deletes as much again.
         assert_eq!(replayed("abc|d", "aZd", "wxy|z"), "wZ|z");
-        // Delete forward.
         assert_eq!(replayed("a|bcd", "a!d", "|wxyz"), "!|yz");
-        // Repeated letters next to the caret are still typed ones.
         assert_eq!(replayed("aa|", "aaa", "|"), "a|");
         assert_eq!(replayed("中|文", "中ab文", "x|y"), "xab|y");
-        // Nothing typed.
         assert_eq!(replayed("a|b", "ab", "x|y"), "x|y");
-        // Enter continuing a list item.
         assert_eq!(replayed("- a|", "- a\n- b", "- c|"), "- c\n- b|");
     }
 
     #[test]
     fn chunks_compare_across_their_boundaries() {
-        // Long enough for the rope to split into several chunks.
         let long = "word ".repeat(4000);
         let before = Rope::from(format!("{long}|{long}").replacen('|', "", 1).as_str());
         let after = Rope::from(format!("{long}typed{long}").as_str());

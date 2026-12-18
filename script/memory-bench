@@ -81,7 +81,6 @@ def png_chunk(stream, kind, data):
 
 
 def generate_png(path, seed):
-    """Stream RGB gradient/noise rows; never allocate the 36 MB decoded image."""
     width, height = 4000, 3000
     compressor = zlib.compressobj(6)
     with path.open("wb") as stream:
@@ -187,7 +186,7 @@ def parse_vmmap(source):
             fields = line.split()
             require(len(fields) >= 7, "incomplete DefaultMallocZone row")
             require("live_heap_bytes" not in values, "multiple DefaultMallocZone rows")
-            # Zone, virtual, resident, dirty, swapped, regions, bytes allocated.
+            # EXTERNAL(macos): `vmmap` DefaultMallocZone columns: zone, virtual, resident, dirty, swapped, regions, bytes allocated.
             values["live_heap_bytes"] = memory_bytes(fields[6])
     require(set(values) == set(METRICS), "vmmap is missing footprint, peak, or DefaultMallocZone allocated bytes")
     return values

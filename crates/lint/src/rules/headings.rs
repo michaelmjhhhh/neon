@@ -1,5 +1,3 @@
-//! Headings: closing hashes, levels, punctuation.
-
 use super::{Options, Sink, reject_unknown};
 use crate::Edit;
 use crate::context::Context;
@@ -9,10 +7,8 @@ pub(super) fn trailing_hashes(cx: &Context<'_>, _: &Options, sink: &mut Sink<'_,
     for heading in &cx.headings {
         let start = heading.range.start;
         let line = cx.lines.of(start);
-        // Within the heading, whatever ends its line.
         let end = cx.lines.content(source, line).end.min(heading.range.end);
         let text = source[start..end].trim_end_matches(['\r', '\n']);
-        // Setext headings are underlined instead.
         if !text.starts_with('#') {
             continue;
         }
@@ -22,7 +18,6 @@ pub(super) fn trailing_hashes(cx: &Context<'_>, _: &Options, sink: &mut Sink<'_,
             continue;
         }
         let kept = before.trim_end_matches([' ', '\t']);
-        // `# #` is a heading of hashes alone.
         if kept.trim_start_matches('#').trim().is_empty() {
             continue;
         }
@@ -110,7 +105,6 @@ pub(super) fn punctuation(cx: &Context<'_>, options: &Options, sink: &mut Sink<'
     }
 }
 
-/// The line holding `offset`, for findings about a whole heading.
 fn first_line(cx: &Context<'_>, offset: usize) -> std::ops::Range<usize> {
     let line = cx.lines.of(offset);
     offset..cx.lines.content(cx.source, line).end
@@ -169,7 +163,6 @@ mod tests {
             fixed("heading-punctuation", "punctuation = \"?\"", "# Why?\n"),
             "# Why\n"
         );
-        // Text inside emphasis or code is not the heading's own.
         for kept in ["# *Note.*\n", "# `a;`\n", "# ...\n"] {
             assert_eq!(fixed("heading-punctuation", "", kept), kept);
         }

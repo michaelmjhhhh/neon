@@ -1,5 +1,3 @@
-# Publish the website in site/ to GitHub Pages whenever it changes on main.
-# The site is plain HTML with no build step, so the folder is uploaded as is.
 name: Pages
 
 on:

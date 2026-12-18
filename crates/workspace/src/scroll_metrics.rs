@@ -15,14 +15,21 @@ use crate::LayoutMode;
 const SCROLL_SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
 #[cfg(feature = "diagnostics")]
 const FPS_SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
+const PROGRESS_SLOT_MIN_WIDTH_REMS: f32 = 5.75;
 
-/// A separate view so sampling the counters does not invalidate the editor.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct PaneScrollOffsets {
+    editor: f32,
+    preview: f32,
+}
+
+// EXTERNAL(gpui): separate view entity so periodic notify() does not invalidate the editor view.
 pub(crate) struct ScrollMetrics {
     editor: Entity<EditorState>,
     preview: Entity<MarkdownPreview>,
     layout: LayoutMode,
     preview_active: bool,
-    offsets: [f32; 2],
+    offsets: PaneScrollOffsets,
     viewed_percent: u8,
     fps: Option<u64>,
     #[cfg(feature = "diagnostics")]
@@ -55,7 +62,7 @@ impl ScrollMetrics {
             preview,
             layout: LayoutMode::default(),
             preview_active: false,
-            offsets: [0.; 2],
+            offsets: PaneScrollOffsets::default(),
             viewed_percent: 100,
             fps: None,
             #[cfg(feature = "diagnostics")]
@@ -66,7 +73,6 @@ impl ScrollMetrics {
         }
     }
 
-    /// Measure another tab's editor and preview.
     pub(crate) fn set_panes(
         &mut self,
         editor: Entity<EditorState>,
@@ -75,7 +81,7 @@ impl ScrollMetrics {
     ) {
         self.editor = editor;
         self.preview = preview;
-        self.offsets = [0.; 2];
+        self.offsets = PaneScrollOffsets::default();
         self.preview_active = self.layout == LayoutMode::Preview;
         self.update_viewed_percent(cx);
         cx.notify();
@@ -89,18 +95,16 @@ impl ScrollMetrics {
     }
 
     fn sample(&mut self, _window: &Window, cx: &mut Context<Self>) {
-        let offsets = [
-            f32::from((-self.editor.read(cx).scroll_offset().y).max(px(0.))),
-            f32::from(self.preview.read(cx).scroll_offset()),
-        ];
+        let offsets = PaneScrollOffsets {
+            editor: f32::from((-self.editor.read(cx).scroll_offset().y).max(px(0.))),
+            preview: f32::from(self.preview.read(cx).scroll_offset()),
+        };
         let previous = (self.preview_active, self.viewed_percent, self.fps);
         self.preview_active = match self.layout {
             LayoutMode::Editor => false,
             LayoutMode::Preview => true,
-            // Editor cursor movement can scroll both panes; prefer the editor
-            // in that case. Independent preview scrolling selects the preview.
-            LayoutMode::Split if offsets[0] != self.offsets[0] => false,
-            LayoutMode::Split if offsets[1] != self.offsets[1] => true,
+            LayoutMode::Split if offsets.editor != self.offsets.editor => false,
+            LayoutMode::Split if offsets.preview != self.offsets.preview => true,
             LayoutMode::Split => self.preview_active,
         };
         self.offsets = offsets;
@@ -131,7 +135,6 @@ impl ScrollMetrics {
         } else {
             editor_viewed_fraction(self.editor.read(cx))
         };
-        // Do not round a partially visible final line up to 100%.
         self.viewed_percent = (fraction.clamp(0., 1.) * 100.).floor() as u8;
     }
 }
@@ -142,16 +145,13 @@ impl Render for ScrollMetrics {
         let fps = self
             .fps
             .map_or_else(|| "— FPS".to_string(), |fps| format!("{fps} FPS"));
-        // The label names what the percentage counts so it never reads as zoom,
-        // and keeps a fixed slot wide enough for "100% scrolled" so the word
-        // count beside it stays put while scrolling.
         let percent = self.viewed_percent;
         let progress = div()
             .id("viewed-percent")
             .tooltip(move |window, cx| {
                 Tooltip::new(format!("Scrolled through {percent}% of the note")).build(window, cx)
             })
-            .min_w(gpui_kit::rems(5.75))
+            .min_w(gpui_kit::rems(PROGRESS_SLOT_MIN_WIDTH_REMS))
             .flex()
             .justify_end()
             .child(format!("{percent}% scrolled"));
@@ -162,8 +162,6 @@ impl Render for ScrollMetrics {
     }
 }
 
-/// Use source ranges, checking their laid-out bounds to exclude the editor's
-/// overscan rows and account for a partially visible wrapped line.
 fn editor_viewed_fraction(editor: &EditorState) -> f32 {
     let text = editor.text();
     if text.len() == 0 {
@@ -172,7 +170,6 @@ fn editor_viewed_fraction(editor: &EditorState) -> f32 {
     let Some(visible) = editor.visible_row_range() else {
         return 0.;
     };
-    // Range bounds are in unscrolled content coordinates.
     let viewport_bottom = editor.input_bounds().bottom() - editor.scroll_offset().y;
     for row in visible.rev() {
         let range = text.line_start_offset(row)..text.line_end_offset(row);
@@ -189,8 +186,7 @@ fn editor_viewed_fraction(editor: &EditorState) -> f32 {
     0.
 }
 
-/// Count presentations, not render calls or requested animation callbacks.
-/// The profiler's per-window counters work without enabling trace collection.
+// EXTERNAL(gpui): Window::frame_duration_snapshot reports presented frames without enabling trace collection.
 #[cfg(feature = "diagnostics")]
 fn presented_frames(window: &Window) -> u64 {
     window

@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# Download the pinned Sparkle release once, check its hash, and print the
-# directory it was unpacked to. That directory holds Sparkle.framework, which
-# script/bundle-mac embeds in Moonlit.app, and bin/sign_update, which
-# script/appcast uses to sign updates.
-#
-# To upgrade Sparkle, change the version and set the hash of its
-# Sparkle-<version>.tar.xz, from `shasum -a 256`.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

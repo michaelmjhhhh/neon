@@ -1,8 +1,3 @@
-//! The Shortcuts section's list: each command the app binds a key to,
-//! grouped by menu, or by the area that must have focus for the keys to work.
-//! The keys come from the keymap itself, so a row shows what `crate::init`
-//! and the views actually bind; the commands are listed here by hand.
-
 use gpui_kit::component::input::{
     Copy, Cut, Indent, IndentInline, Outdent, OutdentInline, Paste, Redo, Replace, Search,
     SelectAll, Undo,
@@ -25,179 +20,187 @@ use crate::workspace::{
 
 pub(super) struct Group {
     pub(super) title: &'static str,
-    /// Where the keys work, for groups that need focus somewhere.
     pub(super) description: Option<&'static str>,
     pub(super) shortcuts: Vec<Shortcut>,
 }
 
 pub(super) struct Shortcut {
     pub(super) label: &'static str,
-    /// Every key bound to the command, in the order they were bound: the
-    /// menus show the first. Each is one keystroke, or several for a chord.
     pub(super) keys: Vec<Vec<Keystroke>>,
 }
 
-/// One command per row, named as the menus name it. A row may join several
-/// actions that do one thing, such as Tab and Cmd-] for Indent.
-type Row = (&'static str, Vec<Box<dyn Action>>);
+struct ShortcutRow {
+    label: &'static str,
+    actions: Vec<Box<dyn Action>>,
+}
 
-fn rows(cx: &App) -> [(&'static str, Option<&'static str>, Vec<Row>); 10] {
-    let a = |actions: &[&dyn Action]| actions.iter().map(|action| action.boxed_clone()).collect();
-    // GPUI Kit binds these but does not export their types.
-    let named = |name: &str| {
+struct ShortcutGroupSpec {
+    title: &'static str,
+    description: Option<&'static str>,
+    rows: Vec<ShortcutRow>,
+}
+
+fn rows(cx: &App) -> [ShortcutGroupSpec; 10] {
+    let row = |label: &'static str, actions: &[&dyn Action]| ShortcutRow {
+        label,
+        actions: actions.iter().map(|action| action.boxed_clone()).collect(),
+    };
+    // EXTERNAL(gpui-kit): binds these actions without exporting their Rust types.
+    let named_row = |label: &'static str, name: &str| {
         let action = cx.build_action(name, None);
         debug_assert!(action.is_ok(), "GPUI Kit no longer registers {name}");
-        action.into_iter().collect()
+        ShortcutRow {
+            label,
+            actions: action.into_iter().collect(),
+        }
     };
     [
-        (
-            "Moonlit",
-            None,
-            vec![
-                ("Settings", a(&[&OpenSettings])),
-                ("Close settings", a(&[&CloseSettings])),
-                ("Quit Moonlit", a(&[&Quit])),
+        ShortcutGroupSpec {
+            title: "Moonlit",
+            description: None,
+            rows: vec![
+                row("Settings", &[&OpenSettings]),
+                row("Close settings", &[&CloseSettings]),
+                row("Quit Moonlit", &[&Quit]),
             ],
-        ),
-        (
-            "File",
-            None,
-            vec![
-                ("New tab", a(&[&NewTab])),
-                ("New file", a(&[&NewFile])),
-                ("New folder", a(&[&NewFolder])),
-                ("Open file", a(&[&Open])),
-                ("Open folder", a(&[&OpenFolder])),
-                ("Switch folder", a(&[&SwitchFolder])),
-                ("Save", a(&[&Save])),
-                ("Save as", a(&[&SaveAs])),
-                ("Close tab", a(&[&CloseTab])),
-                ("Close window", a(&[&CloseWindow])),
+        },
+        ShortcutGroupSpec {
+            title: "File",
+            description: None,
+            rows: vec![
+                row("New tab", &[&NewTab]),
+                row("New file", &[&NewFile]),
+                row("New folder", &[&NewFolder]),
+                row("Open file", &[&Open]),
+                row("Open folder", &[&OpenFolder]),
+                row("Switch folder", &[&SwitchFolder]),
+                row("Save", &[&Save]),
+                row("Save as", &[&SaveAs]),
+                row("Close tab", &[&CloseTab]),
+                row("Close window", &[&CloseWindow]),
             ],
-        ),
-        (
-            "Edit",
-            None,
-            vec![
-                ("Undo", a(&[&Undo])),
-                ("Redo", a(&[&Redo])),
-                ("Cut", a(&[&Cut])),
-                ("Copy", a(&[&Copy])),
-                ("Paste", a(&[&Paste])),
-                ("Select all", a(&[&SelectAll])),
-                ("Bold", a(&[&ToggleBold])),
-                ("Italic", a(&[&ToggleItalic])),
-                ("Fix lint issues", a(&[&FixLintIssues])),
-                ("Find", a(&[&Search])),
-                ("Find and replace", a(&[&Replace])),
-                ("Indent", a(&[&IndentInline, &Indent])),
-                ("Outdent", a(&[&OutdentInline, &Outdent])),
-                ("Add cursor above", named("input::AddCursorAbove")),
-                ("Add cursor below", named("input::AddCursorBelow")),
+        },
+        ShortcutGroupSpec {
+            title: "Edit",
+            description: None,
+            rows: vec![
+                row("Undo", &[&Undo]),
+                row("Redo", &[&Redo]),
+                row("Cut", &[&Cut]),
+                row("Copy", &[&Copy]),
+                row("Paste", &[&Paste]),
+                row("Select all", &[&SelectAll]),
+                row("Bold", &[&ToggleBold]),
+                row("Italic", &[&ToggleItalic]),
+                row("Fix lint issues", &[&FixLintIssues]),
+                row("Find", &[&Search]),
+                row("Find and replace", &[&Replace]),
+                row("Indent", &[&IndentInline, &Indent]),
+                row("Outdent", &[&OutdentInline, &Outdent]),
+                named_row("Add cursor above", "input::AddCursorAbove"),
+                named_row("Add cursor below", "input::AddCursorBelow"),
             ],
-        ),
-        (
-            "View",
-            None,
-            vec![
-                ("Editor", a(&[&ShowEditor])),
-                ("Split", a(&[&ShowSplit])),
-                ("Preview", a(&[&ShowPreview])),
-                ("Toggle line numbers", a(&[&ToggleLineNumbers])),
-                (
+        },
+        ShortcutGroupSpec {
+            title: "View",
+            description: None,
+            rows: vec![
+                row("Editor", &[&ShowEditor]),
+                row("Split", &[&ShowSplit]),
+                row("Preview", &[&ShowPreview]),
+                row("Toggle line numbers", &[&ToggleLineNumbers]),
+                row(
                     "Toggle relative line numbers",
-                    a(&[&ToggleRelativeLineNumbers]),
+                    &[&ToggleRelativeLineNumbers],
                 ),
-                ("Toggle Vim mode", a(&[&ToggleVimMode])),
-                ("Zoom in", a(&[&ZoomIn])),
-                ("Zoom out", a(&[&ZoomOut])),
-                ("Actual size", a(&[&ResetZoom])),
+                row("Toggle Vim mode", &[&ToggleVimMode]),
+                row("Zoom in", &[&ZoomIn]),
+                row("Zoom out", &[&ZoomOut]),
+                row("Actual size", &[&ResetZoom]),
             ],
-        ),
-        (
-            "Tabs and panes",
-            None,
-            vec![
-                ("Show next tab", a(&[&NextTab])),
-                ("Show previous tab", a(&[&PreviousTab])),
-                ("New pane on right", a(&[&SplitRight])),
-                ("New pane on left", a(&[&SplitLeft])),
-                ("Focus left pane", a(&[&FocusLeftPane])),
-                ("Focus right pane", a(&[&FocusRightPane])),
+        },
+        ShortcutGroupSpec {
+            title: "Tabs and panes",
+            description: None,
+            rows: vec![
+                row("Show next tab", &[&NextTab]),
+                row("Show previous tab", &[&PreviousTab]),
+                row("New pane on right", &[&SplitRight]),
+                row("New pane on left", &[&SplitLeft]),
+                row("Focus left pane", &[&FocusLeftPane]),
+                row("Focus right pane", &[&FocusRightPane]),
             ],
-        ),
-        (
-            "Sidebar",
-            None,
-            vec![
-                ("Toggle sidebar", a(&[&ToggleSidebar])),
-                ("Files", a(&[&ShowFiles])),
-                ("Outline", a(&[&ShowOutline])),
-                ("Search", a(&[&ShowSearch])),
-                ("Changes", a(&[&ShowChanges])),
-                ("Push", a(&[&Push])),
+        },
+        ShortcutGroupSpec {
+            title: "Sidebar",
+            description: None,
+            rows: vec![
+                row("Toggle sidebar", &[&ToggleSidebar]),
+                row("Files", &[&ShowFiles]),
+                row("Outline", &[&ShowOutline]),
+                row("Search", &[&ShowSearch]),
+                row("Changes", &[&ShowChanges]),
+                row("Push", &[&Push]),
             ],
-        ),
-        (
-            "Search",
-            Some("While the search field has focus."),
-            vec![
-                ("Next match", a(&[&SelectNextMatch])),
-                ("Previous match", a(&[&SelectPreviousMatch])),
+        },
+        ShortcutGroupSpec {
+            title: "Search",
+            description: Some("While the search field has focus."),
+            rows: vec![
+                row("Next match", &[&SelectNextMatch]),
+                row("Previous match", &[&SelectPreviousMatch]),
             ],
-        ),
-        (
-            "Switch Folder",
-            Some("While Switch Folder is open."),
-            vec![
-                ("Open in new window", a(&[&OpenInNewWindow])),
-                ("Pin or unpin", a(&[&TogglePinned])),
-                ("Remove from list", a(&[&RemoveFromList])),
+        },
+        ShortcutGroupSpec {
+            title: "Switch Folder",
+            description: Some("While Switch Folder is open."),
+            rows: vec![
+                row("Open in new window", &[&OpenInNewWindow]),
+                row("Pin or unpin", &[&TogglePinned]),
+                row("Remove from list", &[&RemoveFromList]),
             ],
-        ),
-        (
-            "File list",
-            Some("While the file list has focus."),
-            vec![
-                ("Copy", a(&[&CopyEntry])),
-                ("Paste", a(&[&PasteEntry])),
-                ("Rename", a(&[&RenameEntry])),
-                ("Show image or open file", a(&[&ViewEntry])),
-                ("Copy path", a(&[&CopyEntryPath])),
-                ("Reveal in Finder", a(&[&RevealEntry])),
-                ("Move to Trash", a(&[&TrashEntry])),
+        },
+        ShortcutGroupSpec {
+            title: "File list",
+            description: Some("While the file list has focus."),
+            rows: vec![
+                row("Copy", &[&CopyEntry]),
+                row("Paste", &[&PasteEntry]),
+                row("Rename", &[&RenameEntry]),
+                row("Show image or open file", &[&ViewEntry]),
+                row("Copy path", &[&CopyEntryPath]),
+                row("Reveal in Finder", &[&RevealEntry]),
+                row("Move to Trash", &[&TrashEntry]),
             ],
-        ),
-        (
-            "Preview",
-            Some("While the preview has focus."),
-            vec![
-                ("Scroll up", a(&[&ScrollUp])),
-                ("Scroll down", a(&[&ScrollDown])),
-                ("Page up", a(&[&ScrollPageUp])),
-                ("Page down", a(&[&ScrollPageDown])),
-                ("Go to top", a(&[&ScrollToTop])),
-                ("Go to bottom", a(&[&ScrollToBottom])),
+        },
+        ShortcutGroupSpec {
+            title: "Preview",
+            description: Some("While the preview has focus."),
+            rows: vec![
+                row("Scroll up", &[&ScrollUp]),
+                row("Scroll down", &[&ScrollDown]),
+                row("Page up", &[&ScrollPageUp]),
+                row("Page down", &[&ScrollPageDown]),
+                row("Go to top", &[&ScrollToTop]),
+                row("Go to bottom", &[&ScrollToBottom]),
             ],
-        ),
+        },
     ]
 }
 
-/// Every group with its keys read from the keymap. A command without a key
-/// is left out. The keymap is complete once `crate::init` has run, so this
-/// is read once rather than on each frame.
 pub(super) fn all(cx: &App) -> Vec<Group> {
     let keymap = cx.key_bindings();
     let keymap = keymap.borrow();
     let bindings: Vec<&KeyBinding> = keymap.bindings().collect();
     rows(cx)
         .into_iter()
-        .filter_map(|(title, description, rows)| {
-            let shortcuts: Vec<_> = rows
+        .filter_map(|group| {
+            let shortcuts: Vec<_> = group
+                .rows
                 .into_iter()
-                .filter_map(|(label, actions)| {
+                .filter_map(|row| {
                     let mut keys: Vec<Vec<Keystroke>> = Vec::new();
-                    for action in &actions {
+                    for action in &row.actions {
                         for binding in keymap.bindings_for_action(action.as_ref()) {
                             if is_overridden(binding, &bindings) {
                                 continue;
@@ -212,21 +215,22 @@ pub(super) fn all(cx: &App) -> Vec<Group> {
                             }
                         }
                     }
-                    (!keys.is_empty()).then_some(Shortcut { label, keys })
+                    (!keys.is_empty()).then_some(Shortcut {
+                        label: row.label,
+                        keys,
+                    })
                 })
                 .collect();
             (!shortcuts.is_empty()).then_some(Group {
-                title,
-                description,
+                title: group.title,
+                description: group.description,
                 shortcuts,
             })
         })
         .collect()
 }
 
-/// Whether a binding made after `binding` gives its keys to another command
-/// in the same context, so they no longer reach this one: ⌘⇧F, which GPUI
-/// Kit binds to Replace and Moonlit to Search.
+// EXTERNAL(gpui): bindings_for_action includes bindings shadowed by later bindings in the same context.
 fn is_overridden(binding: &KeyBinding, bindings: &[&KeyBinding]) -> bool {
     let Some(ix) = bindings
         .iter()
@@ -241,8 +245,6 @@ fn is_overridden(binding: &KeyBinding, bindings: &[&KeyBinding]) -> bool {
     })
 }
 
-/// The groups whose title or command names contain `query`, ignoring case:
-/// a matching title keeps all its commands.
 pub(super) fn filter<'a>(groups: &'a [Group], query: &str) -> Vec<(&'a Group, Vec<&'a Shortcut>)> {
     let query = query.trim().to_lowercase();
     groups
@@ -272,7 +274,6 @@ mod tests {
         let bindings = [&replace, &elsewhere, &search, &moved];
 
         assert!(is_overridden(&replace, &bindings));
-        // Another context keeps its keys, and so does the last binding.
         assert!(!is_overridden(&elsewhere, &bindings));
         assert!(!is_overridden(&search, &bindings));
         assert!(!is_overridden(&moved, &bindings));

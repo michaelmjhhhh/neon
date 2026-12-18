@@ -1,11 +1,3 @@
-//! The parser's events with the Obsidian syntax the preview reads made
-//! explicit, for output written while walking events rather than from
-//! [`crate::Block`]s, such as the exports.
-//!
-//! Callouts, highlights, wikilinks and front matter are read with the same
-//! rules as [`crate::MarkdownDocument`], so an export shows what the preview
-//! shows.
-
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::Arc;
@@ -19,46 +11,34 @@ use crate::document::{
 use crate::inline::{highlight_markers, is_in, literal_prefix};
 use crate::outline::{Outline, TocEntry, is_toc_marker};
 
-/// One step through a document.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MarkdownEvent<'a> {
-    /// An event as the parser reports it, except that a wikilink points at
-    /// the file it names, `Note.md` for `[[Note]]`, and adjacent text is
-    /// joined into one event.
     Event(Event<'a>),
-    /// `==Highlighted==` text starts. A highlight holds only text and inline
-    /// code: it ends before any tag and starts again after it, so it always
-    /// nests inside the tags around it.
     StartHighlight,
     EndHighlight,
-    /// A callout of this kind starts, in place of the block quote it was
-    /// written as. Its title follows as inline content, up to
-    /// [`Self::EndCalloutTitle`]; a callout without one is titled by its
-    /// kind. Then its body follows as blocks, up to [`Self::EndCallout`].
     StartCallout(Arc<str>),
     EndCalloutTitle,
     EndCallout,
-    /// Front matter, read as properties, in place of its metadata block.
-    /// Front matter without keys stays a YAML code block.
     FrontMatter(Vec<Property>),
-    /// The document's headings, in place of a top-level paragraph of just
-    /// `[TOC]`. Each heading's start tag carries its entry's anchor as its
-    /// id, so an entry can link to it.
     TableOfContents(Arc<[TocEntry]>),
 }
 
-/// The events of `source`, read as [`crate::MarkdownDocument::parse`] reads
-/// it. Each heading's start tag carries the anchor
-/// [`crate::Outline`] gives it as its id.
+struct PendingHeadingSlot {
+    out_index: usize,
+    source_start: usize,
+}
+
+struct OpenHeading {
+    content_start: usize,
+    level: u8,
+    source_range: Range<usize>,
+}
+
 pub fn events(source: &str) -> Vec<MarkdownEvent<'_>> {
     events_with_outline(source).0
 }
 
-/// Like [`events`], and also returns the document's [`Outline`] built in the
-/// same single parse pass.
 pub fn events_with_outline(source: &str) -> (Vec<MarkdownEvent<'_>>, Outline) {
-    // Block quotes, lists and footnotes open around the current event: a
-    // `[TOC]` paragraph inside one stays text, as in the preview.
     let mut containers = 0usize;
     let mut raw = Lookahead::new(Parser::new_ext(source, PARSER_OPTIONS).into_offset_iter());
     let mut writer = Writer {
@@ -69,12 +49,9 @@ pub fn events_with_outline(source: &str) -> (Vec<MarkdownEvent<'_>>, Outline) {
         verbatim: false,
     };
     let mut headings: Vec<RawHeading> = Vec::new();
-    // `(out_index, range.start)` for headings whose `id` is filled once all
-    // headings are known.
-    let mut heading_slots: Vec<(usize, usize)> = Vec::new();
+    let mut heading_slots: Vec<PendingHeadingSlot> = Vec::new();
     let mut toc_slots: Vec<usize> = Vec::new();
-    // Active heading: `(content_start_in_out, level, range)`.
-    let mut open_heading: Option<(usize, u8, Range<usize>)> = None;
+    let mut open_heading: Option<OpenHeading> = None;
 
     while let Some((event, range)) = raw.next() {
         if writer.verbatim {
@@ -117,7 +94,10 @@ pub fn events_with_outline(source: &str) -> (Vec<MarkdownEvent<'_>>, Outline) {
                 writer.flush_text();
                 let out_ix = writer.out.len();
                 if id.is_none() {
-                    heading_slots.push((out_ix, range.start));
+                    heading_slots.push(PendingHeadingSlot {
+                        out_index: out_ix,
+                        source_start: range.start,
+                    });
                 }
                 writer.push(Event::Start(Tag::Heading {
                     level,
@@ -125,13 +105,21 @@ pub fn events_with_outline(source: &str) -> (Vec<MarkdownEvent<'_>>, Outline) {
                     classes,
                     attrs,
                 }));
-                open_heading = Some((out_ix + 1, heading_level(level), range));
+                open_heading = Some(OpenHeading {
+                    content_start: out_ix + 1,
+                    level: heading_level(level),
+                    source_range: range,
+                });
             }
             Event::End(TagEnd::Heading(level)) => {
                 writer.flush_text();
-                if let Some((content_start, lvl, heading_range)) = open_heading.take() {
-                    let text = heading_outline_text(&writer.out[content_start..]);
-                    headings.push((lvl, text, heading_range));
+                if let Some(open) = open_heading.take() {
+                    let text = heading_outline_text(&writer.out[open.content_start..]);
+                    headings.push(RawHeading {
+                        level: open.level,
+                        text,
+                        source_range: open.source_range,
+                    });
                 }
                 writer.push(Event::End(TagEnd::Heading(level)));
             }
@@ -196,15 +184,17 @@ pub fn events_with_outline(source: &str) -> (Vec<MarkdownEvent<'_>>, Outline) {
     let outline = Outline::from_headings(headings);
     let outline_headings = outline.headings();
     let mut h_ix = 0;
-    for (out_ix, start) in heading_slots {
-        while h_ix < outline_headings.len() && outline_headings[h_ix].source_range().start < start {
+    for slot in heading_slots {
+        while h_ix < outline_headings.len()
+            && outline_headings[h_ix].source_range().start < slot.source_start
+        {
             h_ix += 1;
         }
         if let Some(heading) = outline_headings
             .get(h_ix)
-            .filter(|h| h.source_range().start == start)
+            .filter(|h| h.source_range().start == slot.source_start)
             && let MarkdownEvent::Event(Event::Start(Tag::Heading { id, .. })) =
-                &mut writer.out[out_ix]
+                &mut writer.out[slot.out_index]
         {
             *id = Some(CowStr::from(heading.anchor().to_string()));
         }
@@ -218,9 +208,6 @@ pub fn events_with_outline(source: &str) -> (Vec<MarkdownEvent<'_>>, Outline) {
     (writer.out, outline)
 }
 
-/// The plain text of a heading's emitted events, matching `outline_text` in
-/// `document.rs` (excluding footnote references, with highlight markers already
-/// stripped).
 fn heading_outline_text(events: &[MarkdownEvent<'_>]) -> Arc<str> {
     let mut text = String::new();
     for event in events {
@@ -239,8 +226,6 @@ fn heading_outline_text(events: &[MarkdownEvent<'_>]) -> Arc<str> {
     text.into()
 }
 
-/// Streaming iterator over pulldown-cmark events with bounded lookahead for
-/// callout headers, avoiding buffering the entire document in memory.
 struct Lookahead<'a> {
     iter: OffsetIter<'a>,
     buf: VecDeque<(Event<'a>, Range<usize>)>,
@@ -279,8 +264,6 @@ impl<'a> Lookahead<'a> {
     }
 }
 
-/// Drop the events of a paragraph whose start was just taken from `raw`,
-/// through its end.
 fn skip_paragraph(raw: &mut Lookahead<'_>) {
     let mut depth = 0usize;
     while let Some((event, _)) = raw.next() {
@@ -293,7 +276,6 @@ fn skip_paragraph(raw: &mut Lookahead<'_>) {
     }
 }
 
-/// An inline event, and how many of its first bytes are literal.
 struct Piece<'a> {
     event: Event<'a>,
     literal: usize,
@@ -323,8 +305,6 @@ impl<'a> Piece<'a> {
     }
 }
 
-/// Text waiting to be written as one event: kept as the parser gave it
-/// until a second piece arrives, so a lone piece is not copied.
 enum PendingText<'a> {
     None,
     One(CowStr<'a>),
@@ -333,18 +313,13 @@ enum PendingText<'a> {
 
 struct Writer<'a> {
     out: Vec<MarkdownEvent<'a>>,
-    /// Text not yet written, so adjacent text becomes one event.
     text: PendingText<'a>,
-    /// The inline content since the last block event.
     inline: Vec<Piece<'a>>,
-    /// Whether each block quote open is a callout.
     quotes: Vec<bool>,
-    /// Inside a code or HTML block, whose text is as written.
     verbatim: bool,
 }
 
 impl<'a> Writer<'a> {
-    /// Add an event, joining text to the text before it.
     fn push(&mut self, event: Event<'a>) {
         let Event::Text(text) = event else {
             self.emit(MarkdownEvent::Event(event));
@@ -365,7 +340,6 @@ impl<'a> Writer<'a> {
         };
     }
 
-    /// Add an event after any text waiting before it.
     fn emit(&mut self, event: MarkdownEvent<'a>) {
         self.flush_text();
         self.out.push(event);
@@ -380,14 +354,10 @@ impl<'a> Writer<'a> {
         self.out.push(MarkdownEvent::Event(Event::Text(text)));
     }
 
-    /// Write the inline content gathered so far, with its highlight markers
-    /// read as the preview reads them: on the content's text as one string.
     fn flush_inline(&mut self) {
         if self.inline.is_empty() {
             return;
         }
-        // Fast path: without any `=` in a text event, no highlight marker can
-        // exist, so skip building the flattened text and span tables.
         let has_equals = self.inline.iter().any(|piece| {
             matches!(&piece.event, Event::Text(chunk) if memchr::memchr(b'=', chunk.as_bytes()).is_some())
         });
@@ -498,9 +468,6 @@ impl<'a> Writer<'a> {
     }
 }
 
-/// If the block quote whose events follow in `raw` opens with `[!kind]`,
-/// its kind and the title on that first line, taking both from `raw`. The
-/// rest of the quote's first paragraph stays in `raw` as a paragraph.
 fn take_callout_header<'a>(
     source: &str,
     raw: &mut Lookahead<'a>,
@@ -508,8 +475,7 @@ fn take_callout_header<'a>(
     if !matches!(raw.front(), Some((Event::Start(Tag::Paragraph), _))) {
         return None;
     }
-    // The parser splits `[!tip]` at its brackets; the kind is in the text
-    // that opens the paragraph.
+    // EXTERNAL(pulldown-cmark): Splits `[!tip]` at bracket boundaries across adjacent text events.
     let mut lead = String::new();
     let mut lead_events = 0;
     while let Some((Event::Text(text), _)) = raw.get(1 + lead_events) {
@@ -539,9 +505,6 @@ fn take_callout_header<'a>(
         });
         skip = 0;
     }
-    // The rest of the first line belongs to the title too. Styles still
-    // open at the line's end close with the title and open again in the
-    // body, so each part nests on its own: `**a\nb**` is bold in both.
     let mut open: Vec<Tag<'a>> = Vec::new();
     loop {
         match raw.front() {
@@ -582,7 +545,6 @@ fn take_callout_header<'a>(
     Some((kind, title))
 }
 
-/// Drop the whitespace around a title, and the title if nothing is left.
 fn trim_title(title: &mut Vec<Piece>) {
     if let Some(Piece {
         event: Event::Text(text),
@@ -619,7 +581,6 @@ fn is_inline(event: &Event) -> bool {
     }
 }
 
-/// `tip` as `Tip`: the title of a callout written without one.
 pub(crate) fn capitalized(word: &str) -> String {
     let mut chars = word.chars();
     match chars.next() {
@@ -632,8 +593,6 @@ pub(crate) fn capitalized(word: &str) -> String {
 mod tests {
     use super::*;
 
-    /// The events as a compact string: text as written, other events by
-    /// name.
     fn trace(source: &str) -> String {
         let mut out = String::new();
         for event in events(source) {
@@ -689,14 +648,12 @@ mod tests {
                 _ => None,
             })
             .collect();
-        // An empty heading has no anchor.
         assert_eq!(ids, [Some("notes".into()), None, Some("notes-1".into())]);
     }
 
     #[test]
     fn a_top_level_toc_paragraph_lists_the_headings() {
         assert!(trace("[toc]\n\n# A **b**\n\n### C\n").starts_with("<toc 1#a-b 3#c>"));
-        // Inside a list it stays text; GitLab's marker works too.
         assert_eq!(
             trace("- [TOC]\n\n[[_TOC_]]\n"),
             "Start(List(None))Start(Item)[TOC]End(Item)End(List(false))<toc>"

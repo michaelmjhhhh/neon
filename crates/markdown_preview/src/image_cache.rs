@@ -6,31 +6,20 @@ use gpui_kit::{
     RenderImage, Resource, Task, WeakEntity, Window,
 };
 
-/// Keep recently viewed images warm without retaining every image in a document.
-/// Images used by the current layout are pinned, even if they exceed the budget:
-/// evicting those would repeatedly decode the same visible image.
 const DECODED_BYTE_BUDGET: usize = 64 * 1024 * 1024;
 const ENTRY_BUDGET: usize = 128;
-
-/// Widest image kept after decoding, in device pixels. The reading column is
-/// at most 40 rem (640 px) wide, 1,280 device pixels on a 2x display, so wider
-/// pixels are never shown. A 4,000 x 3,000 photo decodes to 48 MB, and the GPU
-/// keeps another copy; at this width both shrink to 12.6 MB.
 const MAX_DECODED_WIDTH: u32 = 2048;
 
 type LoadResult = Result<Arc<RenderImage>, ImageCacheError>;
 
 enum State {
     Loading(ImageCacheItem),
-    /// The decoded image was too wide; a background task is shrinking it.
-    /// These views drew the image as loading and redraw when it is ready.
     Fitting(HashSet<EntityId>),
     Loaded(LoadResult),
 }
 
 struct Entry {
     state: State,
-    /// Owned outside the state, so publishing a result cannot cancel its own task.
     fit_task: Option<Task<()>>,
     last_used: u64,
 }
@@ -45,8 +34,6 @@ impl Entry {
     }
 }
 
-/// Decodes images for `img(...).image_cache(...)`, shrinking any wider than
-/// [`MAX_DECODED_WIDTH`], and frees them all when dropped.
 pub struct PreviewImageCache {
     this: WeakEntity<Self>,
     entries: HashMap<Resource, Entry>,
@@ -70,8 +57,7 @@ impl PreviewImageCache {
             .into_values()
             .filter_map(|entry| entry.image())
             .collect::<Vec<_>>();
-        // A clear or release can happen while the current window is borrowed.
-        // Defer until it is back in App so every window's GPU tiles are removed.
+        // EXTERNAL(gpui): `drop_image` may run while a window is borrowed; defer so every window frees GPU tiles.
         if !images.is_empty() {
             cx.defer(move |cx| {
                 for image in images {
@@ -85,8 +71,6 @@ impl PreviewImageCache {
         self.frame = self.frame.wrapping_add(1);
     }
 
-    /// Run after painting, once every image in the current layout has been used.
-    /// The budget includes all decoded frames, rather than compressed file size.
     pub(crate) fn finish_frame(&mut self, window: &mut Window, cx: &mut App) {
         let mut bytes = 0usize;
         let mut evictable = Vec::new();
@@ -114,8 +98,6 @@ impl PreviewImageCache {
         }
     }
 
-    /// Shrink an oversized image on a background thread, then show it in
-    /// every view that asked for it meanwhile.
     fn fit(&self, resource: Resource, image: Arc<RenderImage>, cx: &mut App) -> Task<()> {
         let this = self.this.clone();
         cx.spawn(async move |cx| {
@@ -170,8 +152,6 @@ impl ImageCache for PreviewImageCache {
                 }
             },
         };
-        // Dropping the loader leaves the fit task with the only full-size
-        // copy, which is freed once the smaller image replaces it.
         entry.state = State::Fitting(HashSet::from([window.current_view()]));
         let task = self.fit(resource.clone(), image, cx);
         if let Some(entry) = self.entries.get_mut(resource) {
@@ -181,12 +161,10 @@ impl ImageCache for PreviewImageCache {
     }
 }
 
-/// Animated images keep every frame as decoded; only still images shrink.
 fn needs_fit(image: &RenderImage) -> bool {
     image.frame_count() == 1 && u32::from(image.size(0).width) > MAX_DECODED_WIDTH
 }
 
-/// The image scaled down to [`MAX_DECODED_WIDTH`], keeping its aspect ratio.
 fn fit_width(image: &RenderImage) -> Option<Arc<RenderImage>> {
     let size = image.size(0);
     let (width, height) = (u32::from(size.width), u32::from(size.height));
@@ -194,9 +172,7 @@ fn fit_width(image: &RenderImage) -> Option<Arc<RenderImage>> {
         image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, image.as_bytes(0)?)?;
     let fitted_height = (u64::from(height) * u64::from(MAX_DECODED_WIDTH) / u64::from(width))
         .clamp(1, u64::from(u32::MAX)) as u32;
-    // Area averaging writes straight into the output; a filtered resize
-    // would first build a floating-point copy several times the image size.
-    // It treats the four channels alike, so BGRA stays BGRA.
+    // EXTERNAL(image): `imageops::thumbnail` averages all four channels identically without float buffers, preserving GPUI's BGRA bytes.
     let fitted = image::imageops::thumbnail(&pixels, MAX_DECODED_WIDTH, fitted_height);
     let frame = image::Frame::from_parts(fitted, 0, 0, image.delay(0));
     Some(Arc::new(RenderImage::new([frame])))

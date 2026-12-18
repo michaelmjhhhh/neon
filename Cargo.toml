@@ -14,12 +14,7 @@ publish = false
 gpui-kit = { version = "0.7.3", features = [
     "tree-sitter-markdown",
     "tree-sitter-markdown-inline",
-    # Grammars for fenced code blocks, in the editor and the preview. JSON
-    # is always built in. Each grammar adds to the binary, so C, C++
-    # (3.4 MB alone), CSS, Lua, Make, Kotlin, C#, Swift, Ruby and PHP are
-    # left out.
-    # SQL's grammar holds `cc` at ~1.2. Keep in step with
-    # `code_highlight::NAMES`; a test checks every name has a grammar.
+    # EXTERNAL(tree-sitter): C/C++ (+3.4 MB) and unused grammars are excluded to keep the binary small.
     "tree-sitter-bash",
     "tree-sitter-diff",
     "tree-sitter-go",
@@ -35,7 +30,7 @@ gpui-kit = { version = "0.7.3", features = [
     "tree-sitter-yaml",
 ] }
 markdown = { path = "crates/markdown" }
-# The version GPUI Kit's highlighter links, so edit types match.
+# EXTERNAL(gpui-kit): Match the tree-sitter version gpui-kit links so edit types unify.
 tree-sitter = "0.26"
 workspace = { path = "crates/workspace" }
 markdown_preview = { path = "crates/markdown_preview" }
@@ -43,37 +38,25 @@ export = { path = "crates/export" }
 lint = { path = "crates/lint" }
 pulldown-cmark = { version = "0.13", default-features = false }
 anyhow = "1"
-# Content fingerprints: as strong as SipHash on the full 64 bits, several
-# times faster. Already linked through hashbrown.
 foldhash = "0.2"
-# Footnote labels match as pulldown-cmark matches them. Already linked
-# through pulldown-cmark.
 unicase = "2.10"
-# SIMD byte and substring search. Already linked through regex.
 memchr = "2"
 
 [profile.dev]
-# GPUI is slow unoptimized; optimize dependencies even in dev builds so
-# typing and scrolling feel representative while iterating.
+# EXTERNAL(gpui): GPUI is slow unoptimized; optimize dependencies even in dev builds.
 debug = "limited"
 
 [profile.dev.package."*"]
 opt-level = 3
 
 [profile.release]
-# Optimize for binary size (`z`) with fat LTO, aborting on panic and stripped
-# symbols; hot parsing, linting and layout crates stay at opt-level 3 below.
-# Aborting changes no behavior: GPUI runs every callback and task through
-# extern "C" functions, so a panic already ends the process.
+# EXTERNAL(gpui): GPUI invokes callbacks across extern "C" boundaries, so aborting on panic changes no behavior.
 opt-level = "z"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
 
-# Keep latency-critical Markdown parsing, linting, layout and tree-sitter
-# runtime at full speed while cold UI, export, decoder and grammar crates
-# optimize for size.
 [profile.release.package.markdown]
 opt-level = 3
 
@@ -92,29 +75,10 @@ opt-level = 3
 [profile.release.package.tree-sitter]
 opt-level = 3
 
-# block 0.1.6, the last release, declares a static of an empty enum, which a
-# future Rust will reject (rust#74840). GPUI pulls it in through cocoa and
-# metal. patches/block is that release with only the type changed.
-#
-# taffy 0.13.0's `TaffyTree::clear` keeps every node's context. GPUI clears
-# the tree each frame and stores text measure closures as contexts, so the
-# shaped text of the largest frame so far stayed alive: 60 MB after showing
-# a 5,000-line code block, until the window closed. patches/taffy is that
-# release with `clear` also dropping the contexts, its examples left out
-# and its upstream LICENSE added. taffy 0.14.0 has the same bug, so a
-# GPUI Kit that moves to another taffy version needs this patch moved too.
-#
-# gpui-base 0.7.3 draws the editor's line numbers and has no relative mode;
-# 0.12.0 has none either. patches/gpui-base is that release with
-# `set_relative_line_number` and `set_caret_hidden` (for the Vim block
-# caret) added, its tests and benches left out. A
-# GPUI Kit upgrade needs this patch moved to the new gpui-base version.
-# gpui-kit turns on `runtime_shaders`, which compiles 65 KB of Metal source at
-# launch instead of loading a precompiled metallib, and
-# AppleTextSystem::all_font_names materializes every font descriptor (~75 ms
-# during theme init). patches/gpui-pre-macos keeps `runtime_shaders` a no-op so
-# Metal shaders compile at build time and queries family names via CTFontManagerCopyAvailableFontFamilyNames
-# (~13 ms). A GPUI Kit upgrade needs this patch moved to the new gpui-pre-macos.
+# EXTERNAL(block): 0.1.6 declares a static of an empty enum (rust#74840); patches/block fixes the type.
+# EXTERNAL(taffy): 0.13.0 and 0.14.0 TaffyTree::clear leaks node contexts; patches/taffy drops them on clear.
+# EXTERNAL(gpui-base): 0.7.3 lacks relative line numbers and caret hiding; patches/gpui-base adds both.
+# EXTERNAL(gpui-pre-macos): gpui-kit enables runtime_shaders and slow font enumeration; patches/gpui-pre-macos precompiles Metal shaders and queries family names via CoreText.
 [patch.crates-io]
 block = { path = "patches/block" }
 gpui-base = { path = "patches/gpui-base" }

@@ -4,28 +4,14 @@ use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// Where the open document lives and whether it has unsaved edits.
-///
-/// Edits and saves are counted rather than flagged, so a save that finishes
-/// after further typing still leaves the document marked as edited.
 #[derive(Debug, Default)]
 pub struct DocumentFile {
     path: Option<PathBuf>,
     edit_revision: u64,
     saved_revision: u64,
-    /// The file as of the last read or save, to tell whether another app
-    /// wrote it since. `None` for a document never saved, or a file whose
-    /// details could not be read.
     disk: Option<DiskStamp>,
 }
 
-/// A file's modification time and length, and a hash of its contents, as of
-/// the last read or save.
-///
-/// A file with the same time and length is taken as unchanged without
-/// reading it. One with a different time or length is read and hashed: tools
-/// such as `git stash pop` or another editor's save rewrite files without
-/// changing them, and that is no conflict.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DiskStamp {
     modified: SystemTime,
@@ -53,28 +39,19 @@ fn hash(contents: &[u8]) -> u64 {
     hasher.finish()
 }
 
-/// How the file at a path compares with a [`DiskStamp`]; see
-/// [`check_disk`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiskCheck {
-    /// The file has the stamp's contents, under this stamp now.
     Unchanged(DiskStamp),
-    /// Another app wrote different contents.
     Changed(ChangedFile),
-    /// There is no file at the path.
     Missing,
 }
 
-/// What another app left in a file: its contents, read to compare them, and
-/// their stamp.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChangedFile {
     pub stamp: Option<DiskStamp>,
     pub contents: Vec<u8>,
 }
 
-/// Compare the file at `path` with `expected`, reading it only if its time
-/// or length differ.
 pub fn check_disk(path: &Path, expected: DiskStamp) -> io::Result<DiskCheck> {
     let mut file = match File::open(path) {
         Ok(file) => file,
@@ -93,10 +70,8 @@ pub fn check_disk(path: &Path, expected: DiskStamp) -> io::Result<DiskCheck> {
     })
 }
 
-/// Why [`write_unless_changed`] did not write.
 #[derive(Debug)]
 pub enum WriteError {
-    /// Another app wrote the file after the document last read or saved it.
     ChangedOnDisk,
     Io(io::Error),
 }
@@ -107,8 +82,6 @@ impl From<io::Error> for WriteError {
     }
 }
 
-/// Read the file at `path` and its stamp. Both come from one open file, so
-/// the stamp describes the text read.
 pub fn read_with_stamp(path: &Path) -> io::Result<(String, Option<DiskStamp>)> {
     let mut file = File::open(path)?;
     let metadata = file.metadata()?;
@@ -118,8 +91,6 @@ pub fn read_with_stamp(path: &Path) -> io::Result<(String, Option<DiskStamp>)> {
     Ok((text, stamp))
 }
 
-/// Create an empty file at `path`, failing if one exists, and return its
-/// stamp.
 pub fn create_new(path: &Path) -> io::Result<Option<DiskStamp>> {
     let file = std::fs::OpenOptions::new()
         .write(true)
@@ -128,13 +99,6 @@ pub fn create_new(path: &Path) -> io::Result<Option<DiskStamp>> {
     Ok(DiskStamp::new(&file.metadata()?, b""))
 }
 
-/// Write `text` to `path` and return the file's new stamp.
-///
-/// With `expected`, the write happens only if the file still has the
-/// stamp's contents or no longer exists, so edits another app saved
-/// meanwhile are not silently replaced. Without it, the file is written
-/// regardless, as for a new document or after the user agreed to replace
-/// the file.
 pub fn write_unless_changed(
     path: &Path,
     text: &str,
@@ -145,8 +109,7 @@ pub fn write_unless_changed(
     {
         return Err(WriteError::ChangedOnDisk);
     }
-    // Write in place, as Zed does, so the file keeps its permissions,
-    // extended attributes and hard links.
+    // EXTERNAL(posix): truncating in place preserves inode permissions, extended attributes, and hard links.
     let mut file = File::create(path)?;
     file.write_all(text.as_bytes())?;
     file.flush()?;
@@ -154,8 +117,6 @@ pub fn write_unless_changed(
 }
 
 impl DocumentFile {
-    /// A document freshly read from, or written to, `path`, whose file had
-    /// `disk` as its stamp.
     pub fn saved(path: PathBuf, disk: Option<DiskStamp>) -> Self {
         Self {
             path: Some(path),
@@ -164,13 +125,10 @@ impl DocumentFile {
         }
     }
 
-    /// The file's stamp as of the last read or save.
     pub fn disk_stamp(&self) -> Option<DiskStamp> {
         self.disk
     }
 
-    /// Record that the file now has stamp `disk`, as after another app
-    /// rewrote it unchanged, or after the document took in its new text.
     pub fn set_disk_stamp(&mut self, disk: Option<DiskStamp>) {
         self.disk = disk;
     }
@@ -179,7 +137,6 @@ impl DocumentFile {
         self.path.as_deref()
     }
 
-    /// The file name, or `Untitled` for a document never saved.
     pub fn display_name(&self) -> String {
         self.path
             .as_deref()
@@ -192,31 +149,23 @@ impl DocumentFile {
         self.edit_revision != self.saved_revision
     }
 
-    /// Record an edit and return the revision it produced.
     pub fn record_edit(&mut self) -> u64 {
         self.edit_revision += 1;
         self.edit_revision
     }
 
-    /// The revision a save started now would write.
     pub fn edit_revision(&self) -> u64 {
         self.edit_revision
     }
 
-    /// Follow the file to `path` after it was renamed on disk. Edits not yet
-    /// saved stay, and the next save writes them there.
     pub fn moved_to(&mut self, path: PathBuf) {
         self.path = Some(path);
     }
 
-    /// Record that the text as of `revision` matches the file, as after the
-    /// document took in what another app wrote to it.
     pub fn record_saved_revision(&mut self, revision: u64) {
         self.saved_revision = revision;
     }
 
-    /// Record that the text as of `revision` was written to `path`, leaving
-    /// the file with stamp `disk`.
     pub fn record_save(&mut self, path: PathBuf, revision: u64, disk: Option<DiskStamp>) {
         self.path = Some(path);
         self.saved_revision = revision;
@@ -251,8 +200,6 @@ mod tests {
         assert!(document.is_dirty());
     }
 
-    /// Give `path` a modification time of its own, so tests do not depend
-    /// on two writes landing at different instants.
     fn touch(path: &Path, seconds: u64) {
         let time = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
         File::options()
@@ -263,7 +210,6 @@ mod tests {
             .unwrap();
     }
 
-    /// Write `text` to a fresh file and read it back as a document would.
     fn opened(dir: &Path, text: &str) -> (PathBuf, DiskStamp) {
         let path = dir.join("notes.md");
         std::fs::write(&path, text).unwrap();
@@ -291,7 +237,6 @@ mod tests {
             DiskCheck::Unchanged(written)
         );
 
-        // The stamp of a save lets the next save through.
         write_unless_changed(&path, "# Notes\n", Some(written)).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Notes\n");
     }
@@ -301,7 +246,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (path, stamp) = opened(dir.path(), "# Notes\n");
 
-        // Another app saves a longer version.
         std::fs::write(&path, "# Notes\n\nFrom my phone.\n").unwrap();
         let DiskCheck::Changed(changed) = check_disk(&path, stamp).unwrap() else {
             panic!("another app's text is a change");
@@ -333,7 +277,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (path, stamp) = opened(dir.path(), "short");
 
-        // A tool that restores the time after writing, as some sync tools do.
         std::fs::write(&path, "much longer").unwrap();
         touch(&path, 1_000);
         let result = write_unless_changed(&path, "mine", Some(stamp));
@@ -345,7 +288,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (path, stamp) = opened(dir.path(), "# Notes\n");
 
-        // Another editor saves the file without changing it.
         std::fs::write(&path, "# Notes\n").unwrap();
         touch(&path, 2_000);
         let DiskCheck::Unchanged(current) = check_disk(&path, stamp).unwrap() else {
@@ -363,8 +305,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (path, stamp) = opened(dir.path(), "# Notes\n");
 
-        // Same time and length: taken as unchanged, without hashing, so a
-        // stamp whose hash no longer matches still passes.
         let stale = DiskStamp { hash: 0, ..stamp };
         assert_eq!(
             check_disk(&path, stale).unwrap(),
@@ -409,7 +349,6 @@ mod tests {
     #[test]
     fn a_failed_write_reports_the_error() {
         let dir = tempfile::tempdir().unwrap();
-        // A folder where the file should be cannot be written as a file.
         let path = dir.path().join("notes.md");
         std::fs::create_dir(&path).unwrap();
         assert!(matches!(

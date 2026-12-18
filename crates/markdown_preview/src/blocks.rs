@@ -1,9 +1,3 @@
-//! Turns parsed Markdown blocks into GPUI elements.
-//!
-//! Rendering runs only for blocks in or near the viewport, on every frame they
-//! are visible, so it must stay allocation-light: text is shared from the
-//! parsed document and GPUI caches its shaped lines across frames.
-
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -34,40 +28,20 @@ use crate::MarkdownPreview;
 use crate::code_highlight::CodeHighlights;
 use crate::image_cache::PreviewImageCache;
 
-/// Width of the reading column, about 70 characters of body text. Long lines
-/// are harder to read than short ones.
 const MAX_READING_WIDTH_REMS: f32 = 38.;
-
-/// Leading for running text. A little more than the UI's, so paragraphs set
-/// in a serif stay open and easy to track from line to line.
 const BODY_LINE_HEIGHT: f32 = 1.62;
-/// Notes are set smaller than the text, and closer: body leading at
-/// their size leaves each wrapped line floating apart from the next.
 const NOTE_LINE_HEIGHT: f32 = 1.5;
-
-/// The narrowest a table column gets before the table scrolls sideways.
 const TABLE_CELL_MIN_REMS: f32 = 6.;
-
-/// How far each level of a contents block steps in, in rems: about the
-/// width of a list marker's lane, so nested entries line up like a list.
 const TOC_INDENT_REMS: f32 = 1.25;
 
-/// How blocks are set: their typeface and scale, and the column they sit in.
 pub(crate) struct BlockLayout {
     pub(crate) font_family: SharedString,
-    /// The monospace family for code inside text; see
-    /// [`inline_code_family`].
     pub(crate) inline_code_family: SharedString,
-    /// The family note references are set in; see
-    /// [`note_reference_family`].
     pub(crate) note_reference_family: SharedString,
     pub(crate) font_scale: f32,
-    /// Whether blocks keep to the reading column's width or fill the pane.
     pub(crate) readable_line_length: bool,
     pub(crate) side_padding: Pixels,
-    /// Syntax colors for code blocks.
     pub(crate) code_highlights: Arc<CodeHighlights>,
-    /// The preview the blocks are in, which a link to a heading scrolls.
     pub(crate) preview: WeakEntity<MarkdownPreview>,
 }
 
@@ -102,17 +76,12 @@ pub(crate) fn render_block(
         }
         (kind, _) => (renderer.render_kind(kind), false),
     };
-    // A heading sits closer to the text it introduces than to the text
-    // before it, so each section reads as one group.
     let heading_level = match block.kind() {
         BlockKind::Heading(heading) => Some(heading.level()),
         _ => None,
     };
-    // Notes sit closer to one another than paragraphs do, as one group.
     let is_note = matches!(block.kind(), BlockKind::Footnote(_));
 
-    // Each immutable row owns its child identity namespace. Chunked lists use
-    // content-derived row ids, so an unchanged chunk keeps its element state.
     div()
         .id(("block", row_id))
         .font_family(font_family.clone())
@@ -129,7 +98,6 @@ pub(crate) fn render_block(
                 })
                 .map(|this| {
                     if continues_list {
-                        // This is the same gap as between items in one list.
                         this.pb_1()
                     } else if heading_level == Some(1) {
                         this.pb_3()
@@ -144,7 +112,6 @@ pub(crate) fn render_block(
         .into_any_element()
 }
 
-/// The theme values one block needs, read once per block.
 struct Palette {
     foreground: Hsla,
     muted: Hsla,
@@ -152,13 +119,8 @@ struct Palette {
     border: Hsla,
     link: Hsla,
     primary: Hsla,
-    /// Behind `==highlighted==` text: a wash of the accent, or inside a
-    /// callout, a deeper wash of the callout's own color.
     highlight: Hsla,
-    /// How strong a highlight's wash is; stronger on a dark background.
     highlight_opacity: f32,
-    /// Behind inline code: a film of the text color, so the chip shows on
-    /// the page and on a tinted callout alike.
     code_chip: Hsla,
     info: Hsla,
     success: Hsla,
@@ -182,11 +144,8 @@ struct BlockRenderer<'a> {
     code_highlights: &'a CodeHighlights,
     preview: &'a WeakEntity<MarkdownPreview>,
     palette: Palette,
-    /// Counter for element ids inside the block. The block's content is
-    /// immutable, so the same content always yields the same ids.
     next_id: usize,
     font_scale: f32,
-    /// The leading of running text, tighter inside a note.
     line_height: f32,
 }
 
@@ -270,7 +229,6 @@ impl<'a> BlockRenderer<'a> {
         }
     }
 
-    /// Children of a container block, separated like top-level blocks.
     fn render_children(&mut self, children: &[BlockKind]) -> AnyElement {
         let children: Vec<_> = children.iter().map(|kind| self.render_kind(kind)).collect();
         div()
@@ -282,8 +240,6 @@ impl<'a> BlockRenderer<'a> {
             .into_any_element()
     }
 
-    /// A list item's content. A nested list sits as close to its parent's
-    /// text as items sit to each other, so the list reads as one outline.
     fn render_item_children(&mut self, children: &[BlockKind]) -> AnyElement {
         let mut column = div().flex().flex_col().min_w_0();
         for (ix, kind) in children.iter().enumerate() {
@@ -309,14 +265,10 @@ impl<'a> BlockRenderer<'a> {
         let level = heading.level();
         let scale = self.font_scale;
         div()
-            // Semibold where the face has it: headings lead by size and
-            // space, not by weight alone.
             .font_weight(match level {
                 1..=4 => FontWeight::SEMIBOLD,
                 _ => FontWeight::MEDIUM,
             })
-            // A gentle scale over the body size, so a title stands out
-            // without dwarfing the paragraph under it.
             .map(|this| match level {
                 1 => this
                     .pt(rems(0.5 * scale))
@@ -393,9 +345,7 @@ impl<'a> BlockRenderer<'a> {
         if backgrounds.is_empty() {
             return element;
         }
-        // Code and highlights get rounded backgrounds, painted before the
-        // text from its layout; the text's own run backgrounds are square
-        // and fill the whole line height.
+        // EXTERNAL(gpui): StyledText run backgrounds are square and fill the line height; paint rounded chips on a canvas behind the text.
         let source = text.text().clone();
         div()
             .relative()
@@ -414,8 +364,6 @@ impl<'a> BlockRenderer<'a> {
     }
 
     fn render_image(&mut self, image: &Image) -> AnyElement {
-        // An image that cannot be shown says which file it looked for, so a
-        // wrong path is easy to spot and fix.
         let alt = SharedString::from(image.alt().clone());
         let url = SharedString::from(image.url().clone());
         let palette = &self.palette;
@@ -476,8 +424,6 @@ impl<'a> BlockRenderer<'a> {
         let scroll_id = self.next_id("code");
         let copy_id = self.next_id("copy-code");
         let palette = &self.palette;
-        // Keep the copy target outside the horizontal scroller. The button
-        // stays visible for keyboard navigation, even without a pointer.
         let copy = gpui_kit::component::clipboard::Clipboard::new(copy_id)
             .value(SharedString::from(code.code().clone()))
             .accessibility_label("Copy code")
@@ -514,7 +460,6 @@ impl<'a> BlockRenderer<'a> {
                     )
                     .child(copy.xsmall()),
             )
-            // The code owns the full width and scrolls independently of the controls.
             .child(
                 div()
                     .id(scroll_id)
@@ -533,7 +478,6 @@ impl<'a> BlockRenderer<'a> {
             .into_any_element()
     }
 
-    /// The code in its syntax colors, or plain when it has none.
     fn render_code_text(&self, code: &CodeBlock) -> AnyElement {
         let text = SharedString::from(code.code().clone());
         match self.code_highlights.get(code) {
@@ -544,12 +488,8 @@ impl<'a> BlockRenderer<'a> {
         }
     }
 
-    /// A callout: a tinted panel with its kind's icon and title, in the
-    /// color of what it means.
     fn render_callout(&mut self, callout: &Callout) -> AnyElement {
         let (color, icon) = callout_look(callout.tone(), &self.palette);
-        // The accent wash would muddy against the panel's tint; a deeper
-        // shade of the panel's color marks highlights instead.
         let highlight = std::mem::replace(
             &mut self.palette.highlight,
             color.opacity(self.palette.highlight_opacity + 0.1),
@@ -587,8 +527,6 @@ impl<'a> BlockRenderer<'a> {
             .into_any_element()
     }
 
-    /// Front matter as quiet properties above the document: each key in a
-    /// muted lane, its value beside it.
     fn render_properties(&mut self, properties: &[Property]) -> AnyElement {
         let palette = &self.palette;
         let rows = properties.iter().map(|property| {
@@ -598,8 +536,6 @@ impl<'a> BlockRenderer<'a> {
                 .w_full()
                 .gap_4()
                 .child(
-                    // A narrow pane gives the key less room, so short
-                    // values still fit on one line beside it.
                     div()
                         .flex_none()
                         .w(relative(0.3))
@@ -646,7 +582,6 @@ impl<'a> BlockRenderer<'a> {
 
     fn render_list_items(&mut self, list: &MarkdownList, range: Range<usize>) -> AnyElement {
         let first_item = range.start;
-        // Size every chunk from the whole list, so 9 and 10 share a text edge.
         let lane = match list.start() {
             Some(start) => {
                 let last = start.saturating_add(list.items().len().saturating_sub(1) as u64);
@@ -662,7 +597,6 @@ impl<'a> BlockRenderer<'a> {
             .map(|(ix, item)| {
                 let marker = match (item.task(), list.start()) {
                     (Some(checked), _) => div()
-                        // Centered on the first line of the item's text.
                         .mt(rems((self.line_height * self.font_scale - 1.) / 2.))
                         .child(self.render_task_marker(checked))
                         .into_any_element(),
@@ -687,7 +621,6 @@ impl<'a> BlockRenderer<'a> {
                     .gap_2()
                     .line_height(relative(self.line_height))
                     .when(done, |this| this.text_color(self.palette.muted_foreground))
-                    // A fixed lane keeps item text aligned whatever the marker.
                     .child(
                         div()
                             .flex_none()
@@ -708,8 +641,6 @@ impl<'a> BlockRenderer<'a> {
             .into_any_element()
     }
 
-    /// A readonly task state. The preview does not edit the source, so this is
-    /// a quiet circular status indicator, not a checkbox control.
     fn render_task_marker(&self, checked: bool) -> AnyElement {
         let palette = &self.palette;
         div()
@@ -740,10 +671,6 @@ impl<'a> BlockRenderer<'a> {
             .iter()
             .map(|row| self.render_table_row(row, &alignments, false))
             .collect();
-        // Rows laid out at the box's width would never overflow it, and
-        // columns past its edge were cut off. At least as wide as its
-        // cells' minimum widths, the table scrolls sideways instead; cells
-        // still wrap their text within those widths.
         let min_width = rems(TABLE_CELL_MIN_REMS * alignments.len() as f32);
         div()
             .id(self.next_id("table"))
@@ -794,9 +721,6 @@ impl<'a> BlockRenderer<'a> {
             .into_any_element()
     }
 
-    /// A note, set smaller than the text, its number in a lane of its own
-    /// so the notes' text aligns. The first of a run of notes opens with a
-    /// short rule that sets the notes off from the text, as in a book.
     fn render_footnote(&mut self, note: &Footnote) -> AnyElement {
         let body_line_height = std::mem::replace(&mut self.line_height, NOTE_LINE_HEIGHT);
         let children = self.render_children(note.children());
@@ -806,7 +730,6 @@ impl<'a> BlockRenderer<'a> {
             .flex()
             .flex_none()
             .justify_end()
-            // Wide enough for "99." in the notes' size.
             .min_w(rems(1.5 * self.font_scale))
             .line_height(relative(NOTE_LINE_HEIGHT))
             .text_color(palette.muted_foreground)
@@ -835,8 +758,6 @@ impl<'a> BlockRenderer<'a> {
             .into_any_element()
     }
 
-    /// The document's headings in place of `[TOC]`, each a link to its
-    /// heading, stepped in under the heading it belongs to.
     fn render_contents(&mut self, entries: &[TocEntry]) -> AnyElement {
         let palette = &self.palette;
         let label = div()
@@ -858,8 +779,6 @@ impl<'a> BlockRenderer<'a> {
                 .into_any_element();
         }
         let depths = markdown::indent_levels(entries.iter().map(TocEntry::level));
-        // Entries read as text, like a book's contents; each lights up as
-        // a link under the pointer. A block of link color would shout.
         let (link, foreground) = (palette.link, palette.foreground);
         let rows: Vec<_> = entries
             .iter()
@@ -912,13 +831,11 @@ fn highlight_style(style: InlineStyle, palette: &Palette) -> HighlightStyle {
     }
     if style.contains(InlineStyle::STRIKETHROUGH) {
         highlight.strikethrough = Some(StrikethroughStyle {
-            // A one-device-pixel stroke, like a hairline border.
             thickness: px(1.),
             color: Some(palette.foreground),
         });
     }
     if style.contains(InlineStyle::LINK) {
-        // The text keeps the reading color; the accent underline marks it.
         highlight.underline = Some(UnderlineStyle {
             thickness: px(1.),
             color: Some(palette.primary),
@@ -928,7 +845,6 @@ fn highlight_style(style: InlineStyle, palette: &Palette) -> HighlightStyle {
     highlight
 }
 
-/// The color and icon for a callout's tone.
 fn callout_look(tone: CalloutTone, palette: &Palette) -> (Hsla, Icon) {
     match tone {
         CalloutTone::Tip => (palette.success, Icon::new(AssetIcon::Lightbulb)),
@@ -949,28 +865,21 @@ fn capitalized(word: &str) -> String {
     }
 }
 
-/// The families inline runs are set in when they differ from the text's.
 #[derive(Clone)]
 pub(crate) struct InlineFamilies {
     pub(crate) code: SharedString,
     pub(crate) note: SharedString,
 }
 
-/// Families with every superscript digit, for text families that lack some.
-/// Georgia comes with macOS and sits well beside a book face.
+// EXTERNAL(macos): System serif fonts such as Charter lack superscripts ⁴–⁹; Georgia includes all ten.
 const NOTE_REFERENCE_ALTERNATES: [&str; 1] = ["Georgia"];
 
-/// The family note references, such as `¹²`, are set in: the text's own
-/// when it has every superscript digit, so references read as part of the
-/// text. Charter has ¹²³ but not ⁴ to ⁹; setting each digit in whatever
-/// face has it would mix faces between notes 3 and 4, so a family with all
-/// ten sets them all.
 pub(crate) fn note_reference_family(text_family: &SharedString, cx: &App) -> SharedString {
     const DIGITS: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
     let text_system = cx.text_system();
     let has_digits = |family: &SharedString, installed: bool| {
         let font_id = text_system.resolve_font(&gpui_kit::font(family.clone()));
-        // An unknown family resolves to a fallback rather than failing.
+        // EXTERNAL(gpui): `resolve_font` returns a fallback font instead of failing for uninstalled families.
         if installed
             && text_system
                 .get_font_for_id(font_id)
@@ -992,17 +901,9 @@ pub(crate) fn note_reference_family(text_family: &SharedString, cx: &App) -> Sha
         .unwrap_or_else(|| text_family.clone())
 }
 
-/// Monospace families code inside text may use in place of the theme's.
-/// GPUI sets a whole line in one size, so code cannot be set smaller than
-/// the text around it; a family with shorter lowercase letters is the way
-/// to keep it from looking larger. PT Mono comes with macOS.
+// EXTERNAL(gpui): StyledText shapes a line at one font size; match body x-height via an installed monospace alternate.
 const INLINE_CODE_ALTERNATES: [&str; 1] = ["PT Mono"];
 
-/// The monospace family whose lowercase letters stand closest in height to
-/// those of `text_family`, so code sits evenly in a line of text: Menlo's
-/// x-height is an eighth taller than Charter's, PT Mono's about the same.
-/// The theme's `mono_family` wins a tie, and an alternate counts only if it
-/// is installed.
 pub(crate) fn inline_code_family(
     text_family: &SharedString,
     mono_family: &SharedString,
@@ -1012,7 +913,7 @@ pub(crate) fn inline_code_family(
     let size = px(100.);
     let x_height = |family: &SharedString, installed: bool| {
         let font_id = text_system.resolve_font(&gpui_kit::font(family.clone()));
-        // An unknown family resolves to a fallback rather than failing.
+        // EXTERNAL(gpui): `resolve_font` returns a fallback font instead of failing for uninstalled families.
         if installed && text_system.get_font_for_id(font_id)?.family != *family {
             return None;
         }
@@ -1022,24 +923,20 @@ pub(crate) fn inline_code_family(
         return mono_family.clone();
     };
     let distance = |height: f32| (height / text).ln().abs();
-    let mut best = (
-        mono_family.clone(),
-        x_height(mono_family, false).map_or(f32::MAX, distance),
-    );
+    let mut best_family = mono_family.clone();
+    let mut best_distance = x_height(mono_family, false).map_or(f32::MAX, distance);
     for family in INLINE_CODE_ALTERNATES {
         let family = SharedString::from(family);
         if let Some(height) = x_height(&family, true)
-            && distance(height) < best.1
+            && distance(height) < best_distance
         {
-            best = (family, distance(height));
+            best_family = family;
+            best_distance = distance(height);
         }
     }
-    best.0
+    best_family
 }
 
-/// The ranges of `text` that sit on a tinted background, and their tints:
-/// code on a film of the text color, highlights on the accent wash. Neighboring
-/// runs of one tint merge, so `**bold** code` reads as one chip.
 fn run_backgrounds(text: &InlineText, palette: &Palette) -> Vec<(Range<usize>, Hsla)> {
     let mut backgrounds: Vec<(Range<usize>, Hsla)> = Vec::new();
     for run in text.runs() {
@@ -1060,14 +957,12 @@ fn run_backgrounds(text: &InlineText, palette: &Palette) -> Vec<(Range<usize>, H
     backgrounds
 }
 
-/// Paint each background as a rounded chip per visual line it covers, a
-/// little shorter than the line and a little wider than its text.
-///
-/// Positions come from the shaped lines, placed as the text paints them:
-/// each visual line is shifted by the text's alignment, which
-/// `TextLayout::position_for_index` leaves out, so chips in a centered or
-/// right-aligned table cell would sit at the cell's left. Finding the line
-/// a range starts on and the x of an index are binary searches.
+struct LineStart {
+    byte_offset: usize,
+    visual_row: usize,
+}
+
+// EXTERNAL(gpui): `TextLayout::position_for_index` omits alignment offsets; compute aligned spans from `WrappedLineLayout`.
 fn paint_run_backgrounds(
     layout: &TextLayout,
     text: &str,
@@ -1082,31 +977,34 @@ fn paint_run_backgrounds(
     let inset = (line_height - height) / 2.;
     let pad = px(3.);
 
-    // Each hard line, with where it starts in the text and the visual row
-    // it starts on.
     let lines = layout.line_layouts();
     let mut starts = Vec::with_capacity(lines.len());
     let (mut offset, mut row) = (0, 0);
     for line in &lines {
-        starts.push((offset, row));
+        starts.push(LineStart {
+            byte_offset: offset,
+            visual_row: row,
+        });
         offset += line.len() + 1;
         row += line.wrap_boundaries.len() + 1;
     }
 
     for (range, color) in backgrounds {
         let first = starts
-            .partition_point(|&(start, _)| start <= range.start)
+            .partition_point(|start| start.byte_offset <= range.start)
             .saturating_sub(1);
-        for (line, &(start, first_row)) in lines.iter().zip(&starts).skip(first) {
-            if start >= range.end {
+        for (line, start) in lines.iter().zip(&starts).skip(first) {
+            if start.byte_offset >= range.end {
                 break;
             }
-            let local = range.start.saturating_sub(start)..(range.end - start).min(line.len());
-            let Some(line_text) = text.get(start..start + line.len()) else {
+            let local = range.start.saturating_sub(start.byte_offset)
+                ..(range.end - start.byte_offset).min(line.len());
+            let Some(line_text) = text.get(start.byte_offset..start.byte_offset + line.len())
+            else {
                 break;
             };
             let mut chip = |row: usize, x_range: Range<Pixels>| {
-                let y = bounds.top() + line_height * (first_row + row) as f32 + inset;
+                let y = bounds.top() + line_height * (start.visual_row + row) as f32 + inset;
                 let quad = Bounds::new(
                     point(bounds.left() + x_range.start - pad, y),
                     size(x_range.end - x_range.start + pad * 2., height),
@@ -1118,10 +1016,6 @@ fn paint_run_backgrounds(
     }
 }
 
-/// Call `span` with the part of each visual row of `line`, whose text is
-/// `text`, that `range` covers: the row's index within the line, and the
-/// covered span's left and right edges from the text's left edge, with the
-/// row aligned within `width` as gpui aligns it when painting.
 fn line_spans(
     line: &WrappedLineLayout,
     text: &str,
@@ -1131,7 +1025,6 @@ fn line_spans(
     span: &mut impl FnMut(usize, Range<Pixels>),
 ) {
     let shaped = &line.unwrapped_layout;
-    // A row after the first starts at the glyph its wrap boundary names.
     let glyph = |boundary: &WrapBoundary| &shaped.runs[boundary.run_ix].glyphs[boundary.glyph_ix];
     let boundary = |ix: usize| glyph(&line.wrap_boundaries[ix]);
     let rows = line.wrap_boundaries.len() + 1;
@@ -1158,7 +1051,7 @@ fn line_spans(
         }
         let from = range.start.max(start_ix);
         let mut to = range.end.min(end_ix);
-        // The space a row wraps at stays on the row but is not seen.
+        // EXTERNAL(gpui): Wrapped rows retain the trailing wrap whitespace in their glyph index range.
         if row + 1 < rows && to == end_ix && from < to {
             to = from + text[from..to].trim_end().len();
         }
@@ -1178,8 +1071,6 @@ fn line_spans(
     }
 }
 
-/// The x of the glyph at or after `index` in a shaped line, or its width
-/// past the last glyph, found by binary search. Glyphs run in text order.
 fn x_for_index(line: &LineLayout, index: usize) -> Pixels {
     let run = line
         .runs
@@ -1193,8 +1084,6 @@ fn x_for_index(line: &LineLayout, index: usize) -> Pixels {
         .map_or(line.width, |glyph| glyph.position.x)
 }
 
-/// Whether `url` names a scheme, as `https:` does. A URL has no spaces, so
-/// a note title like `Re: meeting` is a path, not a scheme.
 fn has_scheme(url: &str) -> bool {
     !url.contains(char::is_whitespace)
         && url.split_once(':').is_some_and(|(scheme, _)| {
@@ -1205,8 +1094,6 @@ fn has_scheme(url: &str) -> bool {
         })
 }
 
-/// The file a link or image names, without its `#anchor` or `?query`, and
-/// with `%20`-style escapes decoded: `My%20Note.md` is `My Note.md`.
 fn link_path(url: &str) -> Option<PathBuf> {
     let path = url
         .split(['#', '?'])
@@ -1215,7 +1102,6 @@ fn link_path(url: &str) -> Option<PathBuf> {
     Some(PathBuf::from(markdown::percent_decoded(path).into_owned()))
 }
 
-/// Resolve a document-relative path; absolute paths are kept.
 fn resolve_path(url: &str, base_dir: Option<&Path>) -> Option<PathBuf> {
     let path = link_path(url)?;
     if path.is_absolute() {
@@ -1235,9 +1121,6 @@ fn resolve_image(url: &str, base_dir: Option<&Path>) -> Option<gpui_kit::ImageSo
     resolve_path(url, base_dir).map(Into::into)
 }
 
-/// Open a link the way a browser would: web and mail targets go to the
-/// system, another note opens in Moonlit, other files open in their own app, and
-/// an in-page anchor scrolls the preview to its heading.
 fn open_link(
     url: &str,
     base_dir: Option<&Path>,
@@ -1268,8 +1151,6 @@ fn open_link(
         return;
     };
     if is_markdown_path(&link) {
-        // An unsaved document has no folder of its own; the window looks
-        // for the note in the folder it shows.
         let path = resolve_path(url, base_dir).unwrap_or_else(|| link.clone());
         let heading = url
             .split_once('#')

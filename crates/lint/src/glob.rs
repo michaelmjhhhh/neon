@@ -1,13 +1,3 @@
-//! File patterns in configuration files, read as `.gitignore` reads them:
-//!
-//! - `*` matches within one path segment, `**` across segments, `?` one
-//!   character, `{a,b}` either alternative, `[abc]` and `[!abc]` a class.
-//! - A pattern without a `/` matches a file or folder name at any depth:
-//!   `Templates` covers `Templates/Daily.md` and `notes/Templates/a.md`.
-//! - A pattern with a `/` is relative to the folder of its configuration
-//!   file; a leading `/` only makes that explicit.
-//! - A pattern matching a folder covers everything in it.
-
 use regex::Regex;
 
 #[derive(Clone, Debug)]
@@ -34,8 +24,6 @@ impl Glob {
         Ok(Self { regex })
     }
 
-    /// Whether `path`, relative to the configuration's folder and with `/`
-    /// between segments, matches.
     pub fn matches(&self, path: &str) -> bool {
         self.regex.is_match(path)
     }
@@ -51,7 +39,6 @@ fn translate(pattern: &str, out: &mut String) -> Result<(), String> {
             '*' if chars.get(ix + 1) == Some(&'*') => {
                 let at_segment_start = ix == 0 || chars[ix - 1] == '/';
                 if at_segment_start && chars.get(ix + 2) == Some(&'/') {
-                    // `**/` matches no folder or any number of them.
                     out.push_str("(?:.*/)?");
                     ix += 3;
                     continue;

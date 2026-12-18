@@ -1,8 +1,3 @@
-//! Document tabs: each tab keeps its own file, editor and preview, so
-//! switching tabs keeps every document's edits, undo history and scroll
-//! position. The window shows one tab at a time; a split tab shows two
-//! documents side by side; see [`super::panes`].
-
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
@@ -25,29 +20,18 @@ use crate::editor_pane::{EditorPane, PasteHandler, VimChanged};
 use crate::slash_commands::SlashMenu;
 use crate::typography::Typography;
 
-/// One open document and the views that show it.
 pub(super) struct DocumentTab {
-    /// Stable across reordering and closing, for element ids.
     pub(super) id: u64,
     pub(super) document: DocumentFile,
     pub(super) editor: Entity<EditorState>,
     pub(super) editor_pane: Entity<EditorPane>,
     pub(super) preview: Entity<MarkdownPreview>,
-    /// Cursor offset last revealed in the preview, to react to moves only.
     pub(super) revealed_cursor: Option<usize>,
-    /// Counts changes to the text, so a lint finished after another edit
-    /// is dropped; see [`super::lint`].
     pub(super) text_version: u64,
-    /// The text version last linted, or being linted.
     pub(super) linted_version: Option<u64>,
     pub(super) lint_task: Option<Task<()>>,
-    /// The stamp of a change another app made to the file while the tab had
-    /// edits of its own, once the user was told of it; see [`super::disk`].
     pub(super) noticed_change: Option<crate::document_file::DiskStamp>,
-    /// Bringing the text to what another app saved; see [`super::disk`].
     pub(super) take_in: Option<Task<()>>,
-    /// The text length a change from another app leaves, until its change
-    /// event arrives, so the event is not taken for typing.
     pub(super) external_edit: Option<usize>,
     _subscriptions: [Subscription; 7],
 }
@@ -66,11 +50,8 @@ impl DocumentTab {
             let mut editor = EditorState::new(window, cx)
                 .language("markdown")
                 .line_number(line_numbers)
-                // The editor pane draws guides for nested list items instead.
                 .indent_guides(false)
-                // The find bar over the editor replaces the built-in panel.
                 .searchable(false)
-                // Short enough to fit an editor beside another pane.
                 .placeholder("Start writing…");
             editor.set_highlighter_factory(crate::highlighter::factory(), cx);
             editor
@@ -82,7 +63,6 @@ impl DocumentTab {
             preview.set_typography(font, scale, cx);
             preview.set_readable_line_length(readable_line_length, cx);
         });
-        // An image or files from Finder pasted here go in as attachments.
         let on_paste: PasteHandler = {
             let workspace = cx.weak_entity();
             Rc::new(move |item, window, cx| {
@@ -104,7 +84,6 @@ impl DocumentTab {
         });
         let vim = crate::settings_file::vim_mode(cx);
         editor_pane.update(cx, |pane, cx| pane.set_vim(vim, window, cx));
-        // A click in the other pane's editor or preview focuses that pane.
         let editor_focus = editor.read(cx).focus_handle(cx);
         let preview_focus = preview.read(cx).focus_handle(cx);
         let subscriptions = [
@@ -119,16 +98,12 @@ impl DocumentTab {
             cx.on_blur(&editor_focus, window, |this, _, cx| {
                 this.close_slash_menu(cx)
             }),
-            // The status bar shows the Vim mode, and Insert mode may show
-            // absolute line numbers.
             cx.subscribe(&editor_pane, move |this, _, _: &VimChanged, cx| {
                 if let Some(tab) = this.tabs.iter().find(|tab| tab.id == id) {
                     this.sync_tab_relative_line_numbers(tab, cx);
                 }
                 cx.notify();
             }),
-            // Feed the active tab's already-parsed outline straight to the
-            // Outline sidebar, avoiding a duplicate parse.
             cx.subscribe(
                 &preview,
                 move |this, preview, _: &MarkdownPreviewEvent, cx| {
@@ -159,7 +134,6 @@ impl DocumentTab {
 }
 
 impl Workspace {
-    /// The tab the window shows.
     pub(super) fn tab(&self) -> &DocumentTab {
         &self.tabs[self.active_tab]
     }
@@ -178,12 +152,10 @@ impl Workspace {
             .position(|tab| tab.document.path() == Some(path))
     }
 
-    /// Whether any tab in this window shows the file at `path`.
     pub fn has_open_file(&self, path: &Path) -> bool {
         self.tab_index_of_path(path).is_some()
     }
 
-    /// Open an empty, untitled tab after the last one and show it.
     pub fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_busy() {
             return;
@@ -196,8 +168,6 @@ impl Workspace {
         self.set_settings_open(false, window, cx);
     }
 
-    /// Add an empty, untitled tab after the last one without showing it,
-    /// and return its index.
     pub(super) fn push_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
         self.next_tab_id += 1;
         let tab = DocumentTab::new(
@@ -214,8 +184,6 @@ impl Workspace {
         self.tabs.len() - 1
     }
 
-    /// Show the document at `ix`, keeping the one it replaces as it was.
-    /// One in a split tab shows beside its partner, focused.
     pub fn activate_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix >= self.tabs.len() || ix == self.active_tab || self.is_busy() {
             return;
@@ -224,8 +192,6 @@ impl Workspace {
         self.show_active_tab(window, cx);
     }
 
-    /// The strip's tabs in order, each as the indices of its documents: two
-    /// for a split tab, whose documents sit side by side in `tabs`.
     pub(super) fn tab_entries(&self) -> Vec<Vec<usize>> {
         let mut entries: Vec<Vec<usize>> = Vec::new();
         for (ix, tab) in self.tabs.iter().enumerate() {
@@ -242,8 +208,6 @@ impl Workspace {
         entries
     }
 
-    /// Show the strip tab holding the document with `id`. A split tab
-    /// returns to the pane that had focus last.
     fn activate_entry(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         if self.showing_diff() {
             self.close_diff(window, cx);
@@ -257,7 +221,6 @@ impl Workspace {
         }
     }
 
-    /// Show the strip tab `step` places on from the shown one, wrapping.
     fn step_entry(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         let entries = self.tab_entries();
         let count = entries.len() as isize;
@@ -269,9 +232,6 @@ impl Workspace {
         self.activate_entry(self.tabs[next[0]].id, window, cx);
     }
 
-    /// Show the tab with `id` again, for a command that finishes after a
-    /// file panel or an alert, behind which the user may have switched tabs.
-    /// False if that tab has closed, or the window is too busy to switch.
     pub(super) fn return_to_tab(
         &mut self,
         id: u64,
@@ -285,7 +245,6 @@ impl Workspace {
         self.active_tab == ix
     }
 
-    /// Point the window's shared views at the active tab.
     pub(super) fn show_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_slash_menu(cx);
         let tab = self.tab();
@@ -336,15 +295,10 @@ impl Workspace {
         self.step_entry(-1, window, cx);
     }
 
-    /// Close the active document, or the window with its last one. In a
-    /// split tab this closes the focused pane, and the other document fills
-    /// the tab.
     pub(super) fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
         self.close_tab_at(self.active_tab, window, cx);
     }
 
-    /// Close the tab at `ix`. A tab with unsaved edits comes to the front
-    /// and asks first; a clean tab in the background closes where it is.
     pub fn close_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix >= self.tabs.len() || self.is_busy() {
             return;
@@ -358,14 +312,11 @@ impl Workspace {
             return;
         }
         self.activate_tab(ix, window, cx);
-        // The confirmation shows this tab again before it runs.
         self.confirm_discard(window, cx, |this, window, cx| {
             this.remove_tab(this.active_tab, window, cx);
         });
     }
 
-    /// Close the strip tab holding the document at `ix`. A split tab closes
-    /// both its documents, after one question for any unsaved edits.
     pub(super) fn close_entry_at(
         &mut self,
         ix: usize,
@@ -413,9 +364,6 @@ impl Workspace {
         }
     }
 
-    /// Drop the tab at `ix`. Closing the shown tab shows its right
-    /// neighbor, or its left one at the end; in a split tab, the other
-    /// document then fills the tab.
     pub(super) fn remove_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.len() < 2 || ix >= self.tabs.len() {
             return;
@@ -440,17 +388,14 @@ impl Workspace {
         if was_active {
             self.show_active_tab(window, cx);
         } else {
-            // A closed tab may have held the window's only edits.
             self.update_window_title(window);
             cx.notify();
         }
     }
 
-    /// The title bar always shows the strip, including for a single document.
     pub(super) fn render_tab_strip(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let rem = window.rem_size();
-        // Two files with one shown label say which folder each is in.
         let mut name_counts: HashMap<String, usize> = HashMap::new();
         for tab in &self.tabs {
             if tab.document.path().is_some() {
@@ -484,7 +429,6 @@ impl Workspace {
                 .iter()
                 .map(|ix| self.tabs[*ix].document.display_name())
                 .collect();
-            // A split tab has one dot. Identify which document needs saving.
             let locations: Vec<String> = entry
                 .iter()
                 .zip(&names)
@@ -516,9 +460,6 @@ impl Workspace {
                 label
             };
 
-            // The trailing slot holds the unsaved dot or the close button, so
-            // marking a tab edited never moves its name. Hovering a tab trades
-            // its dot for the close button.
             let close = Button::new(("close-tab", id))
                 .xsmall()
                 .ghost()
@@ -536,7 +477,6 @@ impl Workspace {
                         this.close_entry_at(ix, window, cx);
                     }
                 }));
-            // The strip marks the whole tab. Split headers identify each edited file.
             let close_always_shown = is_active && !is_dirty;
             let trailing = div()
                 .relative()
@@ -565,8 +505,6 @@ impl Workspace {
                     )
                 });
 
-            // A split tab names both documents, divided by a hairline, and
-            // the focused pane's name leads while the tab is shown.
             let documents = entry.iter().enumerate().map(|(n, ix)| {
                 let tab = &self.tabs[*ix];
                 let name = tab.document.display_name();
@@ -614,8 +552,6 @@ impl Workspace {
                                 )
                             })
                             .when_some(parent, |this, parent| {
-                                // In a narrow tab the folder gives way before
-                                // the name does.
                                 this.child(
                                     div()
                                         .min_w_0()
@@ -696,17 +632,11 @@ impl Workspace {
                 .child(trailing)
         });
 
-        // The title bar never shrinks below its content, so the strip takes
-        // the leftover width from a zero basis instead of asking for its
-        // tabs' full width. Tabs then narrow to their minimum and scroll.
-        // `flex_1` would not do: its 0% basis falls back to the content
-        // width while the title bar measures itself.
+        // EXTERNAL(taffy): flex_1 uses a 0% basis that falls back to content width during intrinsic sizing; flex_grow(1) + w_0 forces the strip to shrink and scroll.
         div()
             .flex()
             .flex_grow(1.)
             .w_0()
-            // Clips the scrolled tabs; the padding keeps the new tab
-            // button's focus ring inside.
             .overflow_hidden()
             .py_1()
             .pr_1()

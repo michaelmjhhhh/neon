@@ -29,6 +29,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Changed
+
+- Remove unnecessary code comments across the repository, replace explanatory comments with clearer types and constants, and enforce comment rules with `script/lint-comments` in CI.
+
 ### Fixed
 
 - Prevent descenders on document tab titles from being clipped at the bottom.

@@ -1,19 +1,3 @@
-//! Syntax highlighting that keeps parsing off the keystroke path.
-//!
-//! gpui-component's default highlighter tries a synchronous tree-sitter parse
-//! (and synchronous injection layer reparses across every code fence) on every
-//! edit; in a long document each keystroke stalls the main thread. This
-//! follows Zed's `Buffer::reparse` instead, with double-buffered highlighters:
-//!
-//! - Small documents (up to [`SYNC_MAX_BYTES`]) with no parse pending try a
-//!   synchronous incremental parse within [`SYNC_BUDGET`].
-//! - Larger documents, or any edit while a parse is pending, only shift the
-//!   existing tree and injection layers by the edit (microseconds, keeping
-//!   highlights aligned) and run an incremental reparse on a background thread.
-//! - Two [`SyntaxHighlighter`] instances alternate between foreground and
-//!   background so the background parser reuses compiled queries, syntax trees,
-//!   and unchanged injection layers instead of parsing from scratch.
-
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -26,19 +10,11 @@ use gpui_kit::base::input::{
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::{AppContext as _, Context, HighlightStyle, SharedString, Task, Window};
 
-/// Zed's synchronous parse budget for small documents.
 const SYNC_BUDGET: Duration = Duration::from_millis(1);
-
-/// Documents larger than this always parse off the UI thread so injection
-/// reparses across inline markdown and code fences never stall keystrokes.
 const SYNC_MAX_BYTES: usize = 8 * 1024;
-
-/// Cap queued background edits when synchronous parses keep succeeding so
-/// `bg_edits` cannot grow without bound.
 const MAX_BG_EDITS: usize = 1024;
+const MIN_FOLD_LINE_SPAN: usize = 2;
 
-/// A zero-width edit that lets `SyntaxHighlighter::edit_tree` replace its
-/// stored text marker without discarding its tree or injection layers.
 const NOOP_EDIT: tree_sitter::InputEdit = tree_sitter::InputEdit {
     start_byte: 0,
     old_end_byte: 0,
@@ -48,10 +24,8 @@ const NOOP_EDIT: tree_sitter::InputEdit = tree_sitter::InputEdit {
     new_end_position: tree_sitter::Point { row: 0, column: 0 },
 };
 
-/// The editor only ever holds Markdown.
 const LANGUAGE: &str = "markdown";
 
-/// A highlighter for Markdown; other languages are left plain.
 pub(crate) fn factory() -> InputHighlighterFactory {
     Rc::new(|language| {
         (language == LANGUAGE)
@@ -59,29 +33,19 @@ pub(crate) fn factory() -> InputHighlighterFactory {
     })
 }
 
+// EXTERNAL(gpui-kit): Default highlighter parses synchronously on every edit and stalls keystrokes on long documents; double-buffer parses off the UI thread.
 struct DeferredHighlighter {
     language: SharedString,
     state: Rc<RefCell<State>>,
 }
 
 struct State {
-    /// Lazily initialized on the background thread on first non-empty parse so
-    /// opening a window does not compile tree-sitter queries on the UI thread.
     highlighter: Option<SyntaxHighlighter>,
-    /// Latest rope while `highlighter` has not completed its first build yet.
     pending_text: Rope,
-    /// Second highlighter swapped with `highlighter` after each background
-    /// parse so queries, trees, and unchanged injection layers are reused.
     bg_highlighter: Option<SyntaxHighlighter>,
-    /// Edits not yet applied to `bg_highlighter`'s tree (`None` means a full
-    /// replacement happened and `bg_highlighter` must reparse from scratch).
     bg_edits: Option<Vec<tree_sitter::InputEdit>>,
-    /// The background parse in flight.
     reparse: Option<Task<()>>,
-    /// Ordered edits since the background parse took its text. Tree edits only
-    /// need their coordinates; the foreground highlighter owns the latest text.
     edits_since_reparse: Vec<tree_sitter::InputEdit>,
-    /// Whether an edit without coordinates arrived during a background parse.
     full_reset_since_reparse: bool,
 }
 
@@ -161,9 +125,7 @@ impl DeferredHighlighter {
                     for edit in &edits {
                         highlighter.edit_tree(Some(*edit), &text);
                     }
-                    // `SyntaxHighlighter::update` skips parsing when its stored
-                    // text equals `text`; detach the text pointer via a no-op
-                    // edit while preserving the edited tree and injection layers.
+                    // EXTERNAL(gpui-kit): SyntaxHighlighter::update skips parsing when its stored text equals `text`; detach it with a zero-width edit to preserve the edited tree and injection layers.
                     if highlighter.text().eq(&text) {
                         highlighter.edit_tree(Some(NOOP_EDIT), &Rope::new());
                     }
@@ -183,8 +145,6 @@ impl DeferredHighlighter {
             };
             (highlighter, folds)
         });
-        // State owns this task, so the completion must not keep State alive.
-        // Dropping the highlighter then cancels its task and releases its text.
         let state = Rc::downgrade(&self.state);
         let language = self.language.clone();
         let mut state_ref = self.state.borrow_mut();
@@ -199,17 +159,13 @@ impl DeferredHighlighter {
                 let edits = std::mem::take(&mut state.edits_since_reparse);
                 let reset = std::mem::take(&mut state.full_reset_since_reparse);
                 if !reset {
-                    // edit_tree shifts tree coordinates without reading the text,
-                    // so intermediate Rope snapshots need not be retained.
+                    // EXTERNAL(gpui-kit): SyntaxHighlighter::edit_tree shifts tree coordinates without reading intermediate text, so replaying queued edits against the latest Rope is safe.
                     for edit in &edits {
                         parsed.edit_tree(Some(*edit), &text);
                     }
                 } else {
                     parsed.edit_tree(None, &text);
                 }
-                // The old foreground highlighter already received every edit via
-                // `edit_tree`, so its tree is aligned with `text` for the next
-                // background parse.
                 if let Some(previous) = state.highlighter.replace(parsed) {
                     state.bg_highlighter = Some(previous);
                 }
@@ -226,8 +182,6 @@ impl DeferredHighlighter {
                         this.start_reparse(&text, folding, window, cx);
                         cx.notify();
                     } else {
-                        // These folds describe the background snapshot, before
-                        // replayed edits. Publish them only after catching up.
                         editor.apply_highlighter_fold_candidates(folds, cx);
                     }
                 })
@@ -263,7 +217,6 @@ impl InputHighlighter for DeferredHighlighter {
                         state.edits_since_reparse.push(edit);
                         false
                     }
-                    // An unknown change can't be replayed: parse it afresh.
                     None => {
                         state.full_reset_since_reparse = true;
                         true
@@ -306,7 +259,6 @@ impl InputHighlighter for DeferredHighlighter {
         self.fold_ranges_for_edit(0..usize::MAX, &Rope::new())
     }
 
-    /// Only the nodes around an edit, so typing does not walk the whole tree.
     fn fold_ranges_for_edit(&self, range: Range<usize>, _: &Rope) -> Vec<FoldRange> {
         self.state
             .borrow()
@@ -331,8 +283,6 @@ fn to_tree_sitter_edit(edit: InputEdit) -> tree_sitter::InputEdit {
     }
 }
 
-/// Nodes overlapping `bytes` that span three or more lines, as gpui-component
-/// folds them.
 fn fold_ranges_in(tree: &tree_sitter::Tree, bytes: Range<usize>) -> Vec<FoldRange> {
     fn collect(node: tree_sitter::Node, bytes: &Range<usize>, ranges: &mut Vec<FoldRange>) {
         if node.end_byte() <= bytes.start || node.start_byte() >= bytes.end {
@@ -340,7 +290,7 @@ fn fold_ranges_in(tree: &tree_sitter::Tree, bytes: Range<usize>) -> Vec<FoldRang
         }
         let start = node.start_position().row;
         let end = node.end_position().row;
-        if end.saturating_sub(start) < 2 {
+        if end.saturating_sub(start) < MIN_FOLD_LINE_SPAN {
             return;
         }
         ranges.push(FoldRange::new(start, end));
@@ -367,7 +317,6 @@ mod tests {
 
     use super::*;
 
-    /// Styles every capture, so a styled run means the parse found syntax.
     struct AnyCapture;
 
     impl HighlightStyleResolver for AnyCapture {
@@ -396,8 +345,7 @@ mod tests {
         let editor = window.root(cx).unwrap();
         let cx = &mut VisualTestContext::from_window(*window, cx);
 
-        // Small enough that the inline Markdown injection parse, which
-        // gpui-component abandons after 20 ms, finishes on a slow CI runner.
+        // EXTERNAL(gpui-kit): Inline Markdown injection parsing aborts after a 20 ms budget, so keep test input small enough to finish on slow CI.
         let mut text = "## Heading\n\nSome **bold** text and `code`.\n\n".repeat(30);
         let mut highlighter = DeferredHighlighter::new(LANGUAGE);
         let rope = Rope::from(text.as_str());
@@ -408,8 +356,6 @@ mod tests {
         assert!(styled(&highlighter, &text, "## Heading"));
         assert!(styled(&highlighter, &text, "**bold**"));
 
-        // Edit while a background parse is pending: the edits only shift the
-        // tree, so highlights stay on the text that moved.
         editor.update_in(cx, |_, window, cx| {
             highlighter.start_reparse(&rope, false, window, cx);
         });
@@ -435,7 +381,6 @@ mod tests {
             assert!(styled(&highlighter, &text, "## Heading"));
         }
 
-        // The parse replays the edits and parses again until it is current.
         cx.run_until_parked();
         let state = highlighter.state.borrow();
         assert!(state.reparse.is_none());
@@ -445,7 +390,6 @@ mod tests {
         assert!(styled(&highlighter, &text, "**bold**"));
     }
 
-    /// Styles only keywords, which Markdown has none of.
     struct Keywords;
 
     impl HighlightStyleResolver for Keywords {

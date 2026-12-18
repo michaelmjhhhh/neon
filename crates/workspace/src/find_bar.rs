@@ -13,22 +13,22 @@ use gpui_kit::{
 
 const KEY_CONTEXT: &str = "FindBar";
 
-/// A search typed after Vim's `/` or `?`, sent when Enter closes the bar.
 pub(crate) struct VimSearchSubmitted {
     pub(crate) query: String,
     pub(crate) backward: bool,
 }
 
 impl EventEmitter<VimSearchSubmitted> for FindBar {}
-/// The key context the input binds Find and Replace in; tooltips read the
-/// shortcut from there.
+
+// EXTERNAL(gpui-kit): gpui-kit binds Search, Replace, and Escape in the "Input" key context, which tooltips query for shortcut labels.
 const INPUT_KEY_CONTEXT: &str = "Input";
 
-/// Find, and optionally replace, in one editor. It floats over the editor's
-/// top trailing corner, so opening it does not move the text.
-///
-/// The editor's own search panel is turned off; this drives the same search
-/// engine, so matches are highlighted as before.
+#[derive(Clone, Copy)]
+enum VimSearchDirection {
+    Forward,
+    Backward,
+}
+
 pub(crate) struct FindBar {
     editor: Entity<EditorState>,
     query: Entity<InputState>,
@@ -36,14 +36,9 @@ pub(crate) struct FindBar {
     open: bool,
     replacing: bool,
     match_case: bool,
-    /// The editor is read-only for now, so replacing is off.
     readonly: bool,
-    /// The count names a current match the editor has not scrolled to yet:
-    /// the query changed since the last move. The next move goes to it.
     unrevealed: bool,
-    /// Opened by Vim's `/`, or with `true`, `?`: Enter sends the query to
-    /// the editor pane and closes the bar.
-    vim_search: Option<bool>,
+    vim_search: Option<VimSearchDirection>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -77,7 +72,6 @@ impl FindBar {
                         }
                     },
                 ),
-                // The count follows edits to the document.
                 cx.observe(&editor, |this, _, cx| {
                     if this.open {
                         cx.notify();
@@ -107,8 +101,6 @@ impl FindBar {
         !self.readonly && self.editor.read(cx).is_replaceable()
     }
 
-    /// Show the bar with the editor's selection as the query, or the last
-    /// query, selected so typing replaces it.
     pub(crate) fn show(&mut self, replacing: bool, window: &mut Window, cx: &mut Context<Self>) {
         let selection = self.editor.read(cx).selected_text().to_string();
         if !selection.is_empty() && !selection.contains('\n') {
@@ -118,7 +110,6 @@ impl FindBar {
         self.open_bar(replacing, window, cx);
     }
 
-    /// Show the bar with the last query, selected so typing replaces it.
     fn open_bar(&mut self, replacing: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.open = true;
         self.vim_search = None;
@@ -130,32 +121,34 @@ impl FindBar {
         self.search(cx);
     }
 
-    /// Show the bar for Vim's `/`, or `?` with `backward`: Enter then goes
-    /// to the match from where the caret was and closes the bar.
     pub(crate) fn show_for_vim(
         &mut self,
         backward: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Not with a Visual selection as the query: `/` extends it.
         self.open_bar(false, window, cx);
-        self.vim_search = Some(backward);
+        self.vim_search = Some(if backward {
+            VimSearchDirection::Backward
+        } else {
+            VimSearchDirection::Forward
+        });
     }
 
     fn submit_vim_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(backward) = self.vim_search.take() else {
+        let Some(direction) = self.vim_search.take() else {
             return;
         };
         let query = self.query.read(cx).value().to_string();
         self.hide(window, cx);
         if !query.is_empty() {
-            cx.emit(VimSearchSubmitted { query, backward });
+            cx.emit(VimSearchSubmitted {
+                query,
+                backward: matches!(direction, VimSearchDirection::Backward),
+            });
         }
     }
 
-    /// Hide the bar if it shows. Returns whether it did, so Escape can pass
-    /// on when there was nothing to close.
     pub(crate) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.open {
             return false;
@@ -187,7 +180,7 @@ impl FindBar {
     fn next(&mut self, cx: &mut Context<Self>) {
         let reveal = std::mem::take(&mut self.unrevealed);
         self.editor.update(cx, |editor, cx| {
-            // Step back first so the move lands on the match the count names.
+            // EXTERNAL(gpui-kit): EditorState::set_search_query selects the first match without scrolling and exposes no reveal-current API; step back before next_search_match to scroll to it.
             if reveal {
                 editor.previous_search_match(cx);
             }
@@ -236,7 +229,6 @@ impl FindBar {
         cx.notify();
     }
 
-    /// Tab moves between the two fields and stays in the bar.
     fn switch_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.replacing {
             return;
@@ -250,7 +242,6 @@ impl FindBar {
         field.update(cx, |field, cx| field.focus(window, cx));
     }
 
-    /// `3 of 12`, or why there is no count.
     fn count(&self, cx: &gpui_kit::App) -> Option<SharedString> {
         if self.query.read(cx).value().is_empty() {
             return None;
@@ -273,8 +264,6 @@ impl Render for FindBar {
         let has_matches = !self.editor.read(cx).search_session().matcher.is_empty();
         let count = self.count(cx);
         let theme = cx.theme();
-        // The controls beside each field share one column, so the replace
-        // buttons line up under the count and the arrows.
         let controls = || {
             div()
                 .flex()
@@ -283,8 +272,6 @@ impl Render for FindBar {
                 .gap_0p5()
                 .w(rems(9.5))
         };
-        // The disclosure's column; the replace row leaves it empty so both
-        // fields start at the same edge.
         let lead = || div().flex().flex_none().justify_center().w_5();
         let replace_label = if replacing {
             "Hide replace"
@@ -418,8 +405,6 @@ impl Render for FindBar {
                 )
         });
 
-        // A row at the top of the editor that only lays the bar out; the bar
-        // alone takes the pointer.
         div()
             .absolute()
             .top_0()
@@ -428,7 +413,6 @@ impl Render for FindBar {
             .flex()
             .justify_end()
             .pt_2()
-            // Clear of the editor's scrollbar.
             .px_4()
             .child(
                 div()

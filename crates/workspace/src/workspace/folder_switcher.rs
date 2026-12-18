@@ -1,13 +1,3 @@
-//! Switch Folder: a searchable list of the folders Moonlit has opened, to open
-//! one again without Finder, as Obsidian's vault switcher and Zed's Open
-//! Recent do.
-//!
-//! Pinned folders lead, then the others, most recently opened first. The
-//! folder this window shows is left out, so Return right away goes back to
-//! the folder before it. Return switches this window; Command-Return opens a
-//! new one. Either way, a folder another window shows brings that window
-//! forward instead; see `OpenRecentFolder`.
-
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -31,8 +21,6 @@ use gpui_kit::{
 use super::{OpenFolder, OpenRecentFolder, SwitchFolder, Workspace, home_dir};
 use crate::recent_folders::{self, Label, RecentFolder};
 
-/// Approximate column budget for a row's inline path before leading segments
-/// collapse behind `…/`.
 const MAX_LOCATION_COLS: usize = 42;
 
 gpui_kit::actions!(
@@ -40,46 +28,47 @@ gpui_kit::actions!(
     [OpenInNewWindow, TogglePinned, RemoveFromList]
 );
 
-/// The switcher, around its search field and list.
 pub(crate) const KEY_CONTEXT: &str = "FolderSwitcher";
-/// The switcher's search field. Its bindings win over the field's own, as
-/// Command-Delete, which would otherwise delete to the start of the line.
 pub(crate) const FIELD_KEY_CONTEXT: &str = "FolderSwitcher > Input";
 
-/// What the open switcher needs to find a row's folder and act on it.
+struct FolderSection {
+    heading: &'static str,
+    folders: Vec<RecentFolder>,
+}
+
 #[derive(Clone)]
 struct Switcher {
     state: Entity<CommandState>,
     workspace: WeakEntity<Workspace>,
-    /// The folder this window shows, left off the list.
     current: Option<PathBuf>,
-    /// Folders that were not there when the switcher opened. Checked once,
-    /// off the main thread: a folder on a network drive that is no longer
-    /// connected can take seconds to answer. Empty until the check ends.
     missing: Rc<RefCell<HashSet<PathBuf>>>,
-    /// The folder just pinned or unpinned, until the highlight has moved
-    /// with it to its new group: until then the highlighted position holds
-    /// another folder.
     pinning: Rc<RefCell<Option<PathBuf>>>,
 }
 
 impl Switcher {
-    /// The list's groups, each with its heading. Empty groups are left out,
-    /// so a group's position is the section of its rows' `IndexPath`s.
-    fn sections(&self, cx: &App) -> Vec<(&'static str, Vec<RecentFolder>)> {
+    fn sections(&self, cx: &App) -> Vec<FolderSection> {
         let (pinned, recent): (Vec<_>, Vec<_>) = recent_folders::recent(cx)
             .into_iter()
             .filter(|folder| Some(folder.path()) != self.current.as_deref())
             .partition(RecentFolder::is_pinned);
-        [("Pinned", pinned), ("Recent", recent)]
-            .into_iter()
-            .filter(|(_, folders)| !folders.is_empty())
-            .collect()
+        [
+            FolderSection {
+                heading: "Pinned",
+                folders: pinned,
+            },
+            FolderSection {
+                heading: "Recent",
+                folders: recent,
+            },
+        ]
+        .into_iter()
+        .filter(|section| !section.folders.is_empty())
+        .collect()
     }
 
     fn folder_at(&self, index: IndexPath, cx: &App) -> Option<RecentFolder> {
         let sections = self.sections(cx);
-        sections.get(index.section)?.1.get(index.row).cloned()
+        sections.get(index.section)?.folders.get(index.row).cloned()
     }
 
     fn selected(&self, cx: &App) -> Option<RecentFolder> {
@@ -89,8 +78,6 @@ impl Switcher {
 
     fn open(&self, folder: &RecentFolder, new_window: bool, window: &mut Window, cx: &mut App) {
         let path = folder.path().to_path_buf();
-        // Checked again: the folder may be gone, or back, since the list
-        // was checked.
         if !path.is_dir() {
             window.push_notification(
                 Notification::warning(format!(
@@ -101,16 +88,13 @@ impl Switcher {
             );
             return;
         }
-        // Closed first, so focus is back in the workspace and the action
-        // reaches the app from there.
+        // EXTERNAL(gpui-kit): close_dialog restores workspace focus so the dispatched action routes through it.
         window.close_dialog(cx);
         window.dispatch_action(Box::new(OpenRecentFolder { path, new_window }), cx);
     }
 
     fn toggle_pinned(&self, folder: &RecentFolder, window: &mut Window, cx: &mut App) {
         recent_folders::set_pinned(folder.path(), !folder.is_pinned(), cx);
-        // The row moves to the other group. Once the list is drawn with it
-        // there, keep it highlighted.
         let (switcher, path) = (self.clone(), folder.path().to_path_buf());
         *self.pinning.borrow_mut() = Some(path.clone());
         window.on_next_frame(move |window, cx| {
@@ -119,9 +103,12 @@ impl Switcher {
                     .sections(cx)
                     .iter()
                     .enumerate()
-                    .find_map(|(section, (_, folders))| {
-                        let row = folders.iter().position(|folder| folder.path() == path)?;
-                        Some(IndexPath::new(row).section(section))
+                    .find_map(|(section_ix, section)| {
+                        let row = section
+                            .folders
+                            .iter()
+                            .position(|folder| folder.path() == path)?;
+                        Some(IndexPath::new(row).section(section_ix))
                     });
             switcher.state.update(cx, |state, cx| {
                 state.set_selected_index(index, window, cx);
@@ -136,11 +123,6 @@ impl Switcher {
         window.refresh();
     }
 
-    /// One row: the folder's name, its location quietly inline beside it, and
-    /// hover-revealed Pin and Remove shortcuts in a dedicated trailing lane so
-    /// pointing at a row never hides where the folder lives. Two folders named
-    /// `notes` read apart by their parents: `~/work` and `~/personal`; see
-    /// `recent_folders::compact_location`.
     fn row(&self, folder: &RecentFolder, label: Label, cx: &App) -> CommandItem {
         let path = folder.path().to_path_buf();
         let missing = self.missing.borrow().contains(&path);
@@ -161,8 +143,6 @@ impl Switcher {
         let folder = folder.clone();
         let muted = cx.theme().muted_foreground;
         CommandItem::new()
-            // Searched by name and by path, so `work/notes` finds one of two
-            // folders named `notes`.
             .label(label.to_string())
             .keywords([shown_path])
             .child(move |window, _| {
@@ -262,17 +242,12 @@ impl Switcher {
                                     .tooltip_with_action(
                                         pin_label,
                                         &TogglePinned,
-                                        // From the focused search
-                                        // field: a tooltip resolves
-                                        // a binding in one context,
-                                        // and these bind in two.
+                                        // EXTERNAL(gpui-kit): tooltip_with_action accepts one context string; pass None to resolve from the focused context chain.
                                         None,
                                     )
                                     .on_click({
                                         let (switcher, folder) = (switcher.clone(), folder.clone());
                                         move |_, window, cx| {
-                                            // Not the row's click,
-                                            // which opens it.
                                             cx.stop_propagation();
                                             switcher.toggle_pinned(&folder, window, cx);
                                         }
@@ -308,17 +283,17 @@ impl Switcher {
         };
         let sections = self.sections(cx);
         let has_folders = !sections.is_empty();
-        // The dialog draws the border; the list paints the fill, so it takes
-        // the border's inner radius or its square corners show past the curve.
+        let inner_radius = cx.theme().radius_lg - px(1.);
         let mut command = Command::new(&self.state)
             .bordered(false)
-            .rounded(cx.theme().radius_lg - px(1.))
+            .rounded(inner_radius)
             .max_h(window.rem_size() * 24.)
             .placeholder("Search folders");
-        for (heading, folders) in sections {
+        for section in sections {
             command = command.group(
-                CommandGroup::new().label(heading).items(
-                    folders
+                CommandGroup::new().label(section.heading).items(
+                    section
+                        .folders
                         .iter()
                         .map(|folder| self.row(folder, label_of(folder.path()), cx)),
                 ),
@@ -404,8 +379,6 @@ impl Switcher {
                     .when(has_folders, |command| {
                         let switcher = self.clone();
                         command.footer(move |state, _, cx| {
-                            // Names what Command-P does to the highlighted
-                            // row, as its own button does.
                             let pinning = switcher.pinning.borrow().clone();
                             let folder = match pinning {
                                 Some(path) => recent_folders::recent(cx)
@@ -450,8 +423,6 @@ impl Switcher {
                                             .child(label),
                                     )
                             };
-                            // Opening on the leading side, changing the list
-                            // on the trailing side.
                             div()
                                 .flex()
                                 .flex_wrap()
@@ -480,13 +451,9 @@ impl Switcher {
     }
 }
 
-/// How many recent folders the sidebar offers while no folder is open. The
-/// rest are a step away in Switch Folder.
 const SIDEBAR_RECENT_COUNT: usize = 5;
 
 impl Workspace {
-    /// The first few folders on the list, under the sidebar's Open Folder
-    /// button while no folder is open; nothing when the list is empty.
     pub(super) fn render_recent_folders(
         &self,
         window: &Window,
@@ -554,7 +521,6 @@ impl Workspace {
                                 Icon::new(IconName::Folder),
                                 label,
                             )
-                            // Pinned folders lead the list; the pin says why.
                             .suffix(move |_, _| {
                                 div().when(pinned, |this| {
                                     this.child(Icon::new(AssetIcon::Pin).xsmall().text_color(muted))
@@ -575,8 +541,6 @@ impl Workspace {
                         list.child(
                             row(
                                 "more-recent-folders".into(),
-                                // In the icons' slot, so its label lines up
-                                // with theirs.
                                 Icon::new(IconName::Ellipsis),
                                 Label {
                                     name: "More…".into(),
@@ -615,6 +579,7 @@ impl Workspace {
             .iter()
             .map(|folder| folder.path().to_path_buf())
             .collect();
+        // EXTERNAL(posix): stat on a disconnected network mount can block for seconds; check off the main thread.
         let check = cx.background_spawn(async move {
             paths
                 .into_iter()
@@ -639,7 +604,7 @@ impl Workspace {
                 .border_color(theme.input)
                 .content(move |content, window, cx| content.child(switcher.render(window, cx)))
         });
-        // The dialog takes focus as it opens; hand it to the search field.
+        // EXTERNAL(gpui-kit): open_dialog focuses the dialog on open; focus the search field afterward.
         state.update(cx, |state, cx| state.focus(window, cx));
     }
 }

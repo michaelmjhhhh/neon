@@ -14,16 +14,12 @@ pub(crate) type SizeSelect = SelectState<Vec<SharedString>>;
 const SYSTEM_DEFAULT: &str = "System default";
 const EDITOR_DEFAULT_SIZE: &str = "14";
 const PREVIEW_DEFAULT_SIZE: &str = "17";
-/// The preview reads in Charter, a book face that ships with macOS and stays
-/// clear at screen sizes; "System default" in Settings brings back SF Pro.
 const PREVIEW_DEFAULT_FONT: &str = "Charter";
-/// How far one zoom step moves each pane's text size, in pixels.
-const ZOOM_STEP: f32 = 2.;
-/// The text sizes zooming and the size pickers stay within, in pixels.
-const MIN_SIZE: f32 = 10.;
-const MAX_SIZE: f32 = 32.;
+const ZOOM_STEP_PX: f32 = 2.;
+const MIN_SIZE_PX: f32 = 10.;
+const MAX_SIZE_PX: f32 = 32.;
+const FALLBACK_SIZE_PX: f32 = 16.;
 
-/// One installed font, listed in its own typeface.
 #[derive(Clone)]
 pub(crate) struct FontItem {
     name: SharedString,
@@ -60,18 +56,15 @@ impl FontItem {
     }
 }
 
-/// Independent document typography; application chrome keeps the system font.
 pub(super) struct Typography {
     editor_font: SharedString,
     preview_font: SharedString,
     editor_size: SharedString,
     preview_size: SharedString,
-    /// The theme's monospace family when the window opened.
     editor_default_font: SharedString,
     pickers: Option<TypographyPickers>,
 }
 
-/// Retained only while the typography settings are visible.
 struct TypographyPickers {
     editor_font: Entity<FontSelect>,
     preview_font: Entity<FontSelect>,
@@ -80,14 +73,12 @@ struct TypographyPickers {
     _subscriptions: Vec<Subscription>,
 }
 
-/// Enumerate once on first use; the picker lists share these font-name strings.
 struct InstalledFonts(Vec<SharedString>);
 
 impl Global for InstalledFonts {}
 
 pub(super) struct TypographyChanged;
 
-/// A pane whose text the typography sets.
 #[derive(Clone, Copy)]
 pub(crate) enum Pane {
     Editor,
@@ -138,7 +129,7 @@ impl Typography {
                 .text_system()
                 .all_font_names()
                 .into_iter()
-                .filter(|name| !name.starts_with('.'))
+                .filter(|name| is_public_font_family(name))
                 .map(Into::into)
                 .collect();
             names.sort();
@@ -217,12 +208,10 @@ impl Typography {
         });
     }
 
-    /// Every size a zoom step reaches from the defaults, plus any other size
-    /// in use, so the size pickers can show it.
     fn size_items(&self, cx: &App) -> Vec<SharedString> {
         let mut sizes: Vec<f32> = (0..)
-            .map(|step| MIN_SIZE + step as f32 * ZOOM_STEP)
-            .take_while(|&size| size <= MAX_SIZE)
+            .map(|step| MIN_SIZE_PX + step as f32 * ZOOM_STEP_PX)
+            .take_while(|&size| size <= MAX_SIZE_PX)
             .collect();
         sizes.extend(Pane::ALL.map(|pane| self.size(pane, cx)));
         sizes.sort_by(f32::total_cmp);
@@ -247,7 +236,6 @@ impl Typography {
         self.size(Pane::Preview, cx)
     }
 
-    /// The family the pane draws its text in.
     pub(crate) fn font(&self, pane: Pane, cx: &App) -> SharedString {
         let value = self.font_value(pane);
         if value.as_ref() == SYSTEM_DEFAULT {
@@ -256,18 +244,14 @@ impl Typography {
             value.clone()
         }
     }
-    /// The pane's text size in pixels at the default rem size.
+
     pub(crate) fn size(&self, pane: Pane, _: &App) -> f32 {
-        self.size_value(pane).parse().unwrap_or(16.)
+        self.size_value(pane).parse().unwrap_or(FALLBACK_SIZE_PX)
     }
 
-    /// The preview's typography, so an export reads like the preview: its
-    /// font and size for text, the theme's monospace font for code.
     pub(crate) fn export_style(&self, cx: &App) -> export::ExportStyle {
-        // Families named with a leading dot are the system's own, which
-        // other apps can only reach by a generic name.
         let named = |family: &SharedString| {
-            (!family.is_empty() && !family.starts_with('.')).then(|| family.to_string())
+            is_public_font_family(family).then(|| family.to_string())
         };
         export::ExportStyle {
             text_font: (self.preview_font.as_ref() != SYSTEM_DEFAULT)
@@ -332,7 +316,6 @@ impl Typography {
         }
     }
 
-    /// Save both panes' choices for windows opened later, also after a restart.
     fn save(&self, cx: &mut App) {
         let pane = |pane: Pane| PaneTypography {
             font: (self.font_value(pane) != &self.default_font(pane))
@@ -346,50 +329,61 @@ impl Typography {
         });
     }
 
-    /// The pane's size as the settings file keeps it: `None` for the default.
+    fn save_sizes(&self, cx: &mut App) {
+        let (editor, preview) = (
+            self.saved_size(Pane::Editor),
+            self.saved_size(Pane::Preview),
+        );
+        settings_file::update(cx, |settings| {
+            settings.editor.size = editor;
+            settings.preview.size = preview;
+        });
+    }
+
     fn saved_size(&self, pane: Pane) -> Option<u32> {
         (self.size_value(pane) != &Self::default_size(pane))
             .then(|| self.size_value(pane).parse().ok())
             .flatten()
     }
 
-    /// Whether the pane uses its default font and size.
     pub(crate) fn is_default(&self, pane: Pane, _: &App) -> bool {
         self.font_value(pane) == &self.default_font(pane)
             && self.size_value(pane) == &Self::default_size(pane)
     }
 
-    /// Move both panes' text sizes by `steps` zoom steps, keeping each within
-    /// the size range. Both move together, so the editor keeps its size
-    /// relative to the preview.
     pub(crate) fn zoom(&mut self, steps: i32, window: &mut Window, cx: &mut Context<Self>) {
         let sizes = Pane::ALL.map(|pane| {
             let size = self.size(pane, cx);
-            size_label(
-                (size + steps as f32 * ZOOM_STEP).clamp(MIN_SIZE.min(size), MAX_SIZE.max(size)),
-            )
+            let next = (size + steps as f32 * ZOOM_STEP_PX)
+                .clamp(MIN_SIZE_PX.min(size), MAX_SIZE_PX.max(size));
+            (pane, size_label(next))
         });
         self.set_sizes(sizes, window, cx);
     }
 
-    /// Return both panes to their default text sizes, keeping their fonts.
     pub(crate) fn reset_sizes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_sizes(Pane::ALL.map(Self::default_size), window, cx);
+        self.set_sizes(
+            Pane::ALL.map(|pane| (pane, Self::default_size(pane))),
+            window,
+            cx,
+        );
     }
 
-    /// Set each pane's text size, in the order of [`Pane::ALL`].
-    fn set_sizes(&mut self, sizes: [SharedString; 2], window: &mut Window, cx: &mut Context<Self>) {
-        if Pane::ALL
+    fn set_sizes(
+        &mut self,
+        sizes: [(Pane, SharedString); 2],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if sizes
             .iter()
-            .zip(&sizes)
-            .all(|(&pane, size)| self.size_value(pane) == size)
+            .all(|(pane, size)| self.size_value(*pane) == size)
         {
             return;
         }
-        for (pane, size) in Pane::ALL.into_iter().zip(sizes) {
+        for (pane, size) in sizes {
             *self.size_value_mut(pane) = size;
         }
-        // A size set by hand in the settings file can step outside the list.
         let items = self.size_items(cx);
         for pane in Pane::ALL {
             let size = self.size_value(pane).clone();
@@ -400,21 +394,11 @@ impl Typography {
                 });
             }
         }
-        // Only the sizes: another window may have saved a font since this one
-        // opened, and a zoom step should not put this window's back.
-        let (editor, preview) = (
-            self.saved_size(Pane::Editor),
-            self.saved_size(Pane::Preview),
-        );
-        settings_file::update(cx, |settings| {
-            settings.editor.size = editor;
-            settings.preview.size = preview;
-        });
+        self.save_sizes(cx);
         cx.emit(TypographyChanged);
         cx.notify();
     }
 
-    /// Return the pane to its default font and size.
     pub(crate) fn reset(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
         let font = self.default_font(pane);
         let size = Self::default_size(pane);
@@ -432,7 +416,11 @@ impl Typography {
     }
 }
 
-/// A size as the pickers and the settings file write it: `14`, not `14.0`.
+// EXTERNAL(coretext): internal system font families start with '.' and are not addressable by name in other apps.
+fn is_public_font_family(family: &str) -> bool {
+    !family.is_empty() && !family.starts_with('.')
+}
+
 fn size_label(size: f32) -> SharedString {
     size.to_string().into()
 }

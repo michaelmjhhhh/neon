@@ -16,8 +16,6 @@ struct Row {
     id: u64,
 }
 
-/// The preview's scroll rows. Ordinary documents use the block array directly;
-/// only documents with oversized lists allocate the additional row index.
 #[derive(Default)]
 pub(crate) struct PreviewRows {
     expanded: Option<Vec<Row>>,
@@ -49,8 +47,6 @@ impl PreviewRows {
                     } else {
                         list.items()[end].source_range_in(block_start).start
                     };
-                    // Identity follows rendered content and ordered numbering,
-                    // not the row's current position in the document.
                     let mut hasher = FixedState::default().build_hasher();
                     "list-chunk".hash(&mut hasher);
                     list.start()
@@ -150,8 +146,6 @@ impl PreviewRows {
         )
     }
 
-    /// The changed contiguous region, preserving measurements outside it even
-    /// when a document gains or loses its first chunked list.
     pub(crate) fn changed_range(
         &self,
         document: &MarkdownDocument,

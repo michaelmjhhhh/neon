@@ -1,31 +1,4 @@
 #!/usr/bin/env bash
-# Build Moonlit.app and package it as a .dmg and a .zip in dist/.
-#
-#   script/bundle-mac            universal binary (Apple Silicon + Intel)
-#   script/bundle-mac --native   this machine's architecture only, faster
-#   script/bundle-mac --prebuilt package already-built target binaries without
-#                                invoking cargo
-#
-# By default the app is ad-hoc signed, which lets it run but is not a Developer
-# ID signature: on another Mac, Gatekeeper asks the user to approve it once.
-#
-# To release, sign with Developer ID and notarize:
-#
-#   NEON_SIGNING_IDENTITY   a "Developer ID Application: …" identity in the
-#                           keychain. Signs the app and the DMG.
-#   NEON_NOTARY_PROFILE     a notarytool keychain profile, made with
-#                           `xcrun notarytool store-credentials`, or instead
-#   NEON_NOTARY_KEY, NEON_NOTARY_KEY_ID, NEON_NOTARY_ISSUER
-#                           an App Store Connect API key (.p8 path), its key
-#                           ID and issuer ID.
-#
-# With credentials set, the DMG is notarized and the ticket is stapled to both
-# the DMG and the app, so they open offline without a Gatekeeper prompt.
-#
-# The app embeds Sparkle, which checks the appcast.xml of the latest GitHub
-# release for updates; script/appcast writes that file. Updates must carry an
-# EdDSA signature from the key whose public half is sparkle_public_key below.
-# NEON_SPARKLE_PUBLIC_KEY overrides it, to try updates with a throwaway key.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -41,20 +14,16 @@ for arg in "$@"; do
 done
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-# Keep the original identity for Launch Services, signing and Sparkle updates.
+# EXTERNAL(macos): Preserve original bundle ID for Launch Services, signing, and Sparkle updates.
 bundle_id="io.github.michaelmjhhhh.neon"
 feed_url="https://github.com/michaelmjhhhh/moonlit/releases/latest/download/appcast.xml"
-# The public half of the update signing key, as `generate_keys -p` prints it.
 sparkle_public_key="${NEON_SPARKLE_PUBLIC_KEY:-CG5N19keBF6c86aAmY9Oec8qlv6GMwwhmfBhEeNhkxQ=}"
 identity="${NEON_SIGNING_IDENTITY:--}"
 dist="dist"
 app="$dist/Moonlit.app"
 
-# Rewrite source paths baked into the binary (panic messages, line tables) so
-# they do not reveal the build machine's home directory or checkout location.
 export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=."
 
-# A release without the updater would strand its users on that version.
 if [ "$identity" != "-" ] && [ -z "$sparkle_public_key" ]; then
     echo "a Developer ID build needs sparkle_public_key for updates" >&2
     exit 1
@@ -94,15 +63,11 @@ chmod +x "$app/Contents/MacOS/moonlit"
 
 cp assets/icon/Moonlit.icns "$app/Contents/Resources/Moonlit.icns"
 
-# Without a public key Sparkle refuses every update, so a build without one
-# leaves the updater out and the app hides Check for Updates.
 updater_keys=""
 if [ -n "$sparkle_public_key" ]; then
     sparkle_dir=$(script/fetch-sparkle)
     mkdir -p "$app/Contents/Frameworks"
     ditto "$sparkle_dir/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
-    # The XPC services exist for sandboxed apps (Moonlit is not sandboxed), and
-    # Headers/PrivateHeaders/Modules are only needed when compiling against Sparkle.
     rm -rf "$app/Contents/Frameworks/Sparkle.framework/XPCServices" \
         "$app/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices" \
         "$app/Contents/Frameworks/Sparkle.framework/Headers" \
@@ -111,9 +76,6 @@ if [ -n "$sparkle_public_key" ]; then
         "$app/Contents/Frameworks/Sparkle.framework/Versions/B/PrivateHeaders" \
         "$app/Contents/Frameworks/Sparkle.framework/Modules" \
         "$app/Contents/Frameworks/Sparkle.framework/Versions/B/Modules"
-    # Sparkle checks the feed's signature as well as the update's, so a
-    # tampered feed can't change the release notes or point at an old
-    # version, and checks the update before unpacking it.
     updater_keys="
     <key>SUFeedURL</key>
     <string>$feed_url</string>
@@ -219,8 +181,7 @@ sign() {
         codesign --force --options runtime --timestamp --sign "$identity" "$1"
     fi
 }
-# Sign nested code first, each part on its own: `codesign --deep` would give
-# Sparkle's helpers the app's signing options.
+# EXTERNAL(macos): Sign nested Sparkle helpers individually; `codesign --deep` applies the app's options to them.
 sparkle="$app/Contents/Frameworks/Sparkle.framework"
 if [ -d "$sparkle" ]; then
     sign "$sparkle/Versions/B/Autoupdate"
@@ -249,12 +210,10 @@ staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
 cp -R "$app" "$staging/"
 ln -s /Applications "$staging/Applications"
-# hdiutil fails now and then with "Resource busy" on CI runners, often while
-# the helper from the previous run's image still holds the old DMG.
+# EXTERNAL(macos): `hdiutil create` intermittently fails with "Resource busy" on CI runners; retry.
 for attempt in 1 2 3 4 5; do
     rm -f "$dist/$dmg_name"
-    # LZMA (ULMO) makes the DMG about a third smaller than zlib (UDZO); it
-    # opens on macOS 10.15 and later, and Moonlit needs macOS 11.
+    # EXTERNAL(macos): ULMO (LZMA) DMG format requires macOS 10.15+; Moonlit targets macOS 11+.
     hdiutil create -volname "Moonlit" -srcfolder "$staging" -format ULMO "$dist/$dmg_name" && break
     if [ "$attempt" -eq 5 ]; then
         exit 1
@@ -267,11 +226,9 @@ if [ "$identity" != "-" ]; then
     codesign --force --timestamp --sign "$identity" "$dist/$dmg_name"
 fi
 
-# Notarizing the DMG also registers the app inside it, so one submission
-# covers both. Stapling attaches the ticket so Gatekeeper needs no network.
 if [ ${#notary_args[@]} -gt 0 ]; then
     echo "Notarizing"
-    # A team's first submissions can take hours while Apple analyzes them.
+    # EXTERNAL(macos): Apple notarization can take over an hour on new signing teams.
     result=$(xcrun notarytool submit "$dist/$dmg_name" "${notary_args[@]}" --wait --timeout 2h \
         --output-format json 2>&1) || true
     echo "$result"
@@ -284,8 +241,7 @@ if [ ${#notary_args[@]} -gt 0 ]; then
         fi
         exit 1
     fi
-    # Apple's ticket servers can lag a few minutes behind "Accepted", and
-    # stapler fails until the ticket is published there.
+    # EXTERNAL(macos): Apple's ticket servers lag behind notarytool "Accepted"; retry stapler.
     staple() {
         for attempt in 1 2 3 4 5 6; do
             xcrun stapler staple "$1" && return 0

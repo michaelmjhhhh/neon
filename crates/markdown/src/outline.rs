@@ -1,18 +1,8 @@
-//! A document's headings: for an outline beside the document, a `[TOC]`
-//! block inside it, and links that point at a heading by its `#anchor`.
-//!
-//! Headings come from the parser, so a `#` line inside a code block or an
-//! HTML block is not one, and a setext heading (text underlined with `===`
-//! or `---`) is. Each heading gets the anchor GitHub gives it, so a link
-//! written for GitHub, such as `[Setup](#getting-started)`, finds the same
-//! heading here and in an exported page.
-
 use std::ops::Range;
 use std::sync::Arc;
 
 use foldhash::HashMap;
 
-/// One heading of a document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutlineHeading {
     level: u8,
@@ -22,76 +12,60 @@ pub struct OutlineHeading {
 }
 
 impl OutlineHeading {
-    /// 1 through 6.
     pub fn level(&self) -> u8 {
         self.level
     }
 
-    /// The heading as the preview shows it, on one line: `## **Set** up`
-    /// reads `Set up`.
     pub fn text(&self) -> &Arc<str> {
         &self.text
     }
 
-    /// The fragment that links to the heading, without its `#`: unique in
-    /// the document, and the one GitHub uses.
     pub fn anchor(&self) -> &Arc<str> {
         &self.anchor
     }
 
-    /// The bytes of the source the heading was parsed from, through the end
-    /// of its last line.
     pub fn source_range(&self) -> Range<usize> {
         self.source_range.clone()
     }
 }
 
-/// A document's headings, in the order they appear. Headings with no text,
-/// such as a lone `#`, are left out: there is nothing to show or link to.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Outline {
     headings: Vec<OutlineHeading>,
 }
 
 impl Outline {
-    /// The headings of `source`, read as [`crate::MarkdownDocument::parse`]
-    /// reads it. Cheaper than a full parse: only headings are built.
     pub fn parse(source: &str) -> Self {
         Self::parse_with_cancellation(source, || false)
             .expect("an uncancelled outline parse always returns an outline")
     }
 
-    /// Parse while checking whether the caller still needs the result,
-    /// between headings.
     pub fn parse_with_cancellation(source: &str, cancelled: impl Fn() -> bool) -> Option<Self> {
         let headings = crate::document::scan_headings(source, cancelled)?;
         Some(Self::from_headings(headings))
     }
 
-    /// Name each heading with its anchor, and drop those with no text.
     pub(crate) fn from_headings(headings: Vec<crate::document::RawHeading>) -> Self {
         let mut slugger = Slugger::with_capacity(headings.len());
         let headings = headings
             .into_iter()
-            .filter_map(|(level, text, source_range)| {
-                let text = one_line(text);
+            .filter_map(|raw| {
+                let text = one_line(raw.text);
                 if text.is_empty() {
                     return None;
                 }
                 let anchor = slugger.slug(&text);
                 Some(OutlineHeading {
-                    level,
+                    level: raw.level,
                     text,
                     anchor,
-                    source_range,
+                    source_range: raw.source_range,
                 })
             })
             .collect();
         Self { headings }
     }
 
-    /// Shift the source range of every heading starting at or after `from`
-    /// by `delta` bytes.
     pub(crate) fn shifted(&self, from: usize, delta: isize) -> Self {
         if delta == 0 {
             return self.clone();
@@ -125,17 +99,6 @@ impl Outline {
         self.headings.is_empty()
     }
 
-    /// The heading a link's fragment points at, written with or without its
-    /// `#` and `%20`-style escapes. Tried in order, so an exact anchor always
-    /// wins:
-    ///
-    /// 1. the anchor itself, as GitHub writes it: `#getting-started`;
-    /// 2. the heading's text, ignoring case, as Obsidian writes a link to a
-    ///    heading: `[[#Getting Started]]`;
-    /// 3. the fragment made into an anchor, for a link typed by hand:
-    ///    `#Getting Started` finds the first `Getting Started` heading.
-    ///
-    /// Obsidian's `#Chapter#Section` path names its last heading.
     pub fn find(&self, fragment: &str) -> Option<usize> {
         let fragment = fragment.strip_prefix('#').unwrap_or(fragment);
         let decoded = percent_decoded(fragment);
@@ -171,8 +134,6 @@ impl Outline {
             .or_else(|| (last != fragment).then(|| by_text(last).or_else(|| by_slug(last)))?)
     }
 
-    /// The heading whose section holds the source byte `offset`: the last
-    /// one that starts at or before it. `None` above the first heading.
     pub fn section_at(&self, offset: usize) -> Option<usize> {
         self.headings
             .partition_point(|heading| heading.source_range.start <= offset)
@@ -180,9 +141,6 @@ impl Outline {
     }
 }
 
-/// One entry of a `[TOC]` block: a heading's level, text and anchor. Where
-/// the heading is in the source is left out, so typing elsewhere does not
-/// change the block.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TocEntry {
     level: u8,
@@ -211,36 +169,31 @@ impl TocEntry {
         &self.text
     }
 
-    /// The anchor of the heading, without its `#`.
     pub fn anchor(&self) -> &Arc<str> {
         &self.anchor
     }
 }
 
-/// How far to indent each entry of a contents list, in steps: one step
-/// inside the nearest entry above it with a lower level, so `#` then `###`
-/// reads as parent and child rather than leaving an empty step between
-/// them. An entry with no such parent sits at 0.
+struct ParentHeading {
+    level: u8,
+    depth: usize,
+}
+
 pub fn indent_levels(levels: impl IntoIterator<Item = u8>) -> Vec<usize> {
-    // The entries the next one may nest under, outermost first, each with
-    // its level and depth.
-    let mut parents: Vec<(u8, usize)> = Vec::new();
+    let mut parents: Vec<ParentHeading> = Vec::new();
     levels
         .into_iter()
         .map(|level| {
-            while parents.last().is_some_and(|&(open, _)| open >= level) {
+            while parents.last().is_some_and(|open| open.level >= level) {
                 parents.pop();
             }
-            let depth = parents.last().map_or(0, |&(_, depth)| depth + 1);
-            parents.push((level, depth));
+            let depth = parents.last().map_or(0, |open| open.depth + 1);
+            parents.push(ParentHeading { level, depth });
             depth
         })
         .collect()
 }
 
-/// Whether a paragraph written as `text` asks for a table of contents in its
-/// place: `[TOC]` as Typora writes it, `[[_TOC_]]` as GitLab does, or
-/// `[[TOC]]`, in any case, alone in its paragraph.
 pub fn is_toc_marker(text: &str) -> bool {
     let text = text.trim();
     ["[toc]", "[[toc]]", "[[_toc_]]"]
@@ -248,10 +201,6 @@ pub fn is_toc_marker(text: &str) -> bool {
         .any(|marker| text.eq_ignore_ascii_case(marker))
 }
 
-/// The anchor GitHub makes from a heading's text, before telling repeated
-/// headings apart: lowercased, with punctuation and symbols dropped and each
-/// space made a hyphen. Letters and digits of every script stay, so `## 安装
-/// 指南` is `#安装-指南`.
 pub fn slugify(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut slug = String::with_capacity(bytes.len());
@@ -278,11 +227,8 @@ pub fn slugify(text: &str) -> String {
     slug
 }
 
-/// Gives repeated headings distinct anchors as GitHub does: the second
-/// `Notes` is `notes-1`, the third `notes-2`, skipping any taken already.
 #[derive(Default)]
 struct Slugger {
-    /// Each anchor handed out, with how many times its base was repeated.
     taken: HashMap<Arc<str>, usize>,
 }
 
@@ -310,8 +256,6 @@ impl Slugger {
     }
 }
 
-/// Marks that combine with the letter before them, such as a combining
-/// acute accent. Most are alphabetic already; these blocks hold the rest.
 fn is_combining_mark(c: char) -> bool {
     matches!(
         c,
@@ -323,8 +267,6 @@ fn is_combining_mark(c: char) -> bool {
     )
 }
 
-/// Heading text on one line: a setext heading may run over several, and
-/// the parser keeps a line break as a newline.
 fn one_line(text: Arc<str>) -> Arc<str> {
     if memchr::memchr(b'\n', text.as_bytes()).is_none() {
         let trimmed = text.trim();
@@ -341,8 +283,6 @@ fn one_line(text: Arc<str>) -> Arc<str> {
         .into()
 }
 
-/// `text` with each `%XX` escape decoded, as in a link's target:
-/// `My%20Note` is `My Note`. As written if the result is not UTF-8.
 pub fn percent_decoded(text: &str) -> std::borrow::Cow<'_, str> {
     if !text.contains('%') {
         return text.into();
@@ -401,7 +341,6 @@ mod tests {
             .into_iter()
             .map(|(_, _, anchor)| anchor)
             .collect();
-        // The third heading takes `a-1` first, so the fourth skips it.
         assert_eq!(anchors, ["a", "a-1", "a-1-1", "a-2"]);
     }
 
@@ -504,7 +443,6 @@ over two lines
 
     #[test]
     fn an_exact_anchor_wins_over_text() {
-        // The second heading's anchor is `a-1`; the third's text is `a-1`.
         let outline = Outline::parse("# A\n# A\n# a-1\n");
         assert_eq!(outline.find("#a-1"), Some(1));
     }
@@ -548,7 +486,6 @@ over two lines
         };
         let texts: Vec<_> = entries.iter().map(|e| (e.level(), &**e.anchor())).collect();
         assert_eq!(texts, [(1, "one"), (2, "two")]);
-        // Inside a quote, the marker stays text.
         assert!(matches!(kinds[3], BlockKind::Quote(_)));
         assert!(matches!(kinds[4], BlockKind::TableOfContents(_)));
     }
