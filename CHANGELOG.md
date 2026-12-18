@@ -31,6 +31,7 @@ Groups, in this order:
 
 ### Changed
 
+- Try three editable notes on the moonlit homepage, with live mobile previews and light or dark colors that follow your system.
 - Polish Switch Folder with inline muted paths that collapse deep folders on segment boundaries, clearer primary and secondary shortcut keycaps in the footer, an Open folder action in empty states, and crisper dialog framing over the editor backdrop.
 
 ## [0.27.3] - 2026-12-17

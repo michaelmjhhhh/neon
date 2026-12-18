@@ -6,7 +6,7 @@
 <title>Neon Markdown Editor</title>
 <meta name="description" content="A fast, native Markdown editor for macOS. Write on the left, read on the right, or go full screen with nothing but the text.">
 <link rel="canonical" href="https://michaelmjhhhh.github.io/neon/">
-<meta name="theme-color" content="#16171B">
+<meta name="theme-color" content="#06142B">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <link rel="icon" href="assets/favicon-64.png" sizes="64x64" type="image/png">
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
@@ -32,7 +32,6 @@
   "description": "A fast, native Markdown editor for macOS.",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "macOS 11 or later",
-  "softwareVersion": "0.21.0",
   "license": "https://www.apache.org/licenses/LICENSE-2.0",
   "downloadUrl": "https://github.com/michaelmjhhhh/neon/releases/latest",
   "codeRepository": "https://github.com/michaelmjhhhh/neon",
@@ -45,39 +44,31 @@
 @font-face { font-family: "Bricolage Grotesque"; src: url(assets/fonts/bricolage-grotesque.woff2) format("woff2"); font-weight: 400 600; font-display: swap; }
 @font-face { font-family: "Charis SIL"; src: url(assets/fonts/charis-sil-400.woff2) format("woff2"); font-weight: 400; font-display: swap; }
 @font-face { font-family: "Charis SIL"; src: url(assets/fonts/charis-sil-700.woff2) format("woff2"); font-weight: 700; font-display: swap; }
-/* Layout: a dark hero band with a centered headline and a full Neon window that hangs over
-   the band's edge; below it, light sections: a feature list that drives a second window,
-   a latency chart, a grid of smaller features, and install steps. */
 :root {
   --bg: #FFFFFF;
-  --bg-tint: #FFF5EF;
   --ink: #18191D;
   --ink-soft: #5B5E68;
   --ink-faint: #6B6E78;
   --line: #E6E7EA;
   --line-strong: #C9CBD1;
-  --band: #16171B;
-  --band-ink: #F4F3F1;
-  --band-soft: #A3A5AD;
 
   --win: #FFFFFF;
   --win-side: #F4F4F6;
   --win-bar: #ECECEF;
   --win-line: #E1E2E6;
   --win-current: #F6F6F8;
-  --win-shadow: 0 0 0 1px rgba(0, 0, 0, .08), 0 30px 80px -24px rgba(0, 0, 0, .55);
+  --win-shadow: 0 0 0 1px rgba(0, 0, 0, .08), 0 18px 48px -16px #1a273b36;
 
-  --accent: #FE581E;
-  --accent-2: #D14419;
-  --accent-3: #AA3415;
-  --accent-ink: #B33A12;
-  --accent-wash: rgba(254, 88, 30, .14);
+  --accent: #446da3;
+  --accent-3: #364963;
+  --accent-ink: #325985;
+  --accent-wash: rgba(96, 144, 210, .14);
 
-  --syn-mark: #E2541C;
+  --syn-mark: #416c9f;
   --syn-head: #18191D;
   --syn-code: #0E7490;
   --syn-link: #2563EB;
-  --syn-hl: #B33A12;
+  --syn-hl: #325985;
   --syn-dim: #6E717B;
   --code-bg: #F2F2F4;
   --kbd-bg: #FFFFFF;
@@ -92,28 +83,28 @@
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+  :root {
     --bg: #111215;
-    --bg-tint: #16171B;
     --ink: #ECECEE;
     --ink-soft: #A0A3AC;
     --ink-faint: #8A8D97;
     --line: #25272D;
     --line-strong: #3A3D45;
-    --band: #111215;
     --win: #1C1D21;
     --win-side: #17181B;
     --win-bar: #222327;
     --win-line: #2C2E33;
     --win-current: #23252A;
     --win-shadow: 0 0 0 1px rgba(255, 255, 255, .08), 0 30px 80px -24px rgba(0, 0, 0, .9);
-    --accent-ink: #FF7E4F;
-    --accent-wash: rgba(254, 88, 30, .15);
-    --syn-mark: #FF7A45;
+    --accent: #9cbce6;
+    --accent-3: #d1dded;
+    --accent-ink: #a5c7ef;
+    --accent-wash: rgba(96, 144, 210, .15);
+    --syn-mark: #91b4de;
     --syn-head: #F2F2F3;
     --syn-code: #7DD3C0;
     --syn-link: #8AB4F8;
-    --syn-hl: #FFB08F;
+    --syn-hl: #c0d7f7;
     --syn-dim: #858892;
     --code-bg: #26282D;
     --kbd-bg: #1C1D21;
@@ -121,35 +112,6 @@
     color-scheme: dark;
   }
 }
-:root[data-theme="dark"] {
-  --bg: #111215;
-  --bg-tint: #16171B;
-  --ink: #ECECEE;
-  --ink-soft: #A0A3AC;
-  --ink-faint: #8A8D97;
-  --line: #25272D;
-  --line-strong: #3A3D45;
-  --band: #111215;
-  --win: #1C1D21;
-  --win-side: #17181B;
-  --win-bar: #222327;
-  --win-line: #2C2E33;
-  --win-current: #23252A;
-  --win-shadow: 0 0 0 1px rgba(255, 255, 255, .08), 0 30px 80px -24px rgba(0, 0, 0, .9);
-  --accent-ink: #FF7E4F;
-  --accent-wash: rgba(254, 88, 30, .15);
-  --syn-mark: #FF7A45;
-  --syn-head: #F2F2F3;
-  --syn-code: #7DD3C0;
-  --syn-link: #8AB4F8;
-  --syn-hl: #FFB08F;
-  --syn-dim: #858892;
-  --code-bg: #26282D;
-  --kbd-bg: #1C1D21;
-  --term: #1C1D21;
-  color-scheme: dark;
-}
-
 *, *::before, *::after { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
 body {
@@ -206,22 +168,22 @@ kbd {
 }
 .tbtn svg { width: 1.05em; height: 1.05em; flex: none; }
 .tbtn:active { transform: translateY(1px); }
-.tbtn-accent { background-image: linear-gradient(#FFC2A6, #C2410C); }
+.tbtn-accent { background-image: linear-gradient(#fff, #a4b4ca); }
 .tbtn-accent > span {
-  color: #16171B;
-  background-image: linear-gradient(#FF8A5B, #FE581E);
+  color: #0b1b34;
+  background-image: linear-gradient(#fff, #e3ecf8);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .3);
 }
 .tbtn-accent:hover > span { filter: brightness(1.06); }
-.tbtn-accent:active > span { background-image: linear-gradient(#F0612A, #F0612A); filter: none; }
+.tbtn-accent:active > span { background-image: linear-gradient(#bdd6fa, #e0efff); filter: none; }
 .tbtn-dark { border-color: #000; background-image: linear-gradient(rgba(255, 255, 255, .24), rgba(255, 255, 255, .05)); }
 .tbtn-dark > span {
   font-weight: 500;
-  color: var(--band-ink);
-  background-image: linear-gradient(#2F3137, #1D1E22);
+  color: #f4f7fc;
+  background-image: linear-gradient(#233956, #13243d);
 }
-.tbtn-dark:hover > span { background-image: linear-gradient(#383A41, #24252A); }
-.tbtn-dark:active > span { background-image: linear-gradient(#1D1E22, #1D1E22); }
+.tbtn-dark:hover > span { background-image: linear-gradient(#314c71, #1d3454); }
+.tbtn-dark:active > span { background-image: linear-gradient(#101e33, #192d48); }
 .tbtn-sm { border-radius: 7px; }
 .tbtn-sm > span { padding: .45em .8em; border-radius: 5px; font-size: .8125rem; }
 
@@ -234,8 +196,8 @@ kbd {
   max-width: 100%;
   padding: 3px;
   border-radius: 999px;
-  background: #3A3B41;
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, .5), inset 0 -1px 0 rgba(255, 255, 255, .05);
+  background: var(--win-bar);
+  box-shadow: none;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -248,15 +210,15 @@ kbd {
   border: 0;
   border-radius: 999px;
   background: none;
-  color: rgba(229, 229, 229, .75);
+  color: var(--ink-soft);
   font: 500 .9375rem/1 var(--sans);
   white-space: nowrap;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
   transition: color .2s ease;
 }
-.dtabs button:hover { color: rgba(255, 255, 255, .92); }
-.dtabs button[aria-selected="true"] { color: #fff; }
+.dtabs button:hover { color: var(--ink); }
+.dtabs button[aria-selected="true"] { color: var(--ink); }
 .dtabs button:focus-visible { outline-offset: -2px; border-radius: 999px; }
 .dtabs .bubble {
   position: absolute;
@@ -266,7 +228,7 @@ kbd {
   width: 0;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, .1);
-  background: #55575F;
+  background: var(--win);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), 0 1px 3px rgba(0, 0, 0, .35);
   pointer-events: none;
 }
@@ -275,33 +237,44 @@ kbd {
 .dtabs-sm button { padding: .38rem .8rem; font: 500 .75rem/1 var(--mono); }
 .dtabs-sm .bubble { top: 2px; bottom: 2px; background: rgba(255, 255, 255, .13); }
 
-/* Hero band */
+/* Extend the painting behind the top of the editor. */
 .hero {
-  position: relative;
-  color: var(--band-ink);
-  background: var(--band);
-  padding-bottom: 1px;
+  --sky-ink: #fffaf5;
+  --sky-soft: #eef4ff;
+  --landscape: url(assets/moonrise.webp);
+  --overlap: clamp(7rem, 12vw, 11rem);
+  --light: radial-gradient(ellipse 32% 59% at 50% 58%, #05163599 10%, transparent 100%);
+  --sky: #06142b;
+  --position: center bottom;
+  color: var(--sky-ink);
 }
-.hero::after {
+.sky { position: relative; background: var(--sky); }
+.sky::before {
   content: "";
   position: absolute;
-  inset: auto 0 0;
-  height: 14rem;
-  background: var(--bg);
+  inset: 0 0 calc(-1 * var(--overlap));
+  background: var(--light), var(--landscape) var(--position) / 100% auto no-repeat;
+  mask-image: linear-gradient(transparent max(0px, 100% - 42.5vw), black max(1px, 100% - 36vw));
+  pointer-events: none;
 }
+.hero .window {
+  --win-h: 29rem;
+  box-shadow: var(--win-shadow);
+}
+.hero .window:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }
 .top { padding-block: 1.25rem; position: relative; z-index: 2; }
 .top .wrap { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
-.brand { display: flex; align-items: center; gap: .6rem; color: var(--band-ink); text-decoration: none; font: 600 1.25rem/1 var(--sans); }
-.brand img { width: 1.7rem; height: auto; }
+.brand { display: flex; align-items: center; gap: .6rem; color: var(--sky-ink); text-decoration: none; font: 600 1.25rem/1 var(--sans); }
+.brand img { width: 2rem; height: auto; }
 .top nav { display: flex; align-items: center; gap: 1.75rem; font-size: .9375rem; }
-.top nav a { color: var(--band-soft); text-decoration: none; }
-.top nav a:hover { color: var(--band-ink); }
+.top nav a { color: var(--sky-soft); text-decoration: none; }
+.top nav a:hover { color: var(--sky-ink); }
 
-.intro { text-align: center; padding-block: 4.5rem 3.5rem; position: relative; z-index: 2; }
-.intro h1 { font-size: clamp(2.6rem, 1.4rem + 4.6vw, 5rem); line-height: 1.02; max-width: 15ch; margin-inline: auto; }
-.intro .sub { margin: 1.4rem auto 0; max-width: 36rem; font-size: clamp(1.0625rem, 1rem + .35vw, 1.25rem); line-height: 1.5; color: var(--band-soft); }
-.intro .actions { margin-top: 2.25rem; display: flex; flex-wrap: wrap; justify-content: center; gap: .75rem; }
-.intro .meta { margin-top: 1rem; font-size: .875rem; color: var(--band-soft); }
+.intro { text-align: center; padding-block: clamp(2rem, 4vw, 4rem) 2.5rem; position: relative; z-index: 2; }
+.intro h1 { font-size: clamp(2.6rem, 1.4rem + 4vw, 4.5rem); line-height: 1.04; max-width: 18ch; margin-inline: auto; }
+.intro .sub { margin: 1rem auto 0; max-width: 34rem; text-wrap: balance; font-size: clamp(1.0625rem, 1rem + .35vw, 1.25rem); line-height: 1.5; color: var(--sky-soft); }
+.intro .actions { margin-top: 1.5rem; display: flex; flex-wrap: wrap; justify-content: center; gap: .75rem; }
+.intro .meta { margin-top: 1rem; font-size: .875rem; color: var(--sky-soft); }
 
 /* App window */
 .window {
@@ -331,7 +304,10 @@ kbd {
 .tabs { display: flex; gap: 2px; align-self: stretch; align-items: flex-end; min-width: 0; margin-left: .75rem; }
 .tab { display: flex; align-items: center; gap: .5rem; padding: 0 .9rem; height: calc(100% - 6px); border-radius: 7px 7px 0 0; color: var(--ink-soft); white-space: nowrap; }
 .tab.on { background: var(--win); color: var(--ink); box-shadow: 0 0 0 1px var(--win-line); clip-path: inset(-1px -1px 0 -1px); }
-.tab .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-faint); }
+button.tab { font: inherit; border: 0; background: transparent; cursor: pointer; }
+button.tab:hover, .tree button:hover { color: var(--ink); background: var(--win-current); }
+button.tab:focus-visible { outline-offset: -3px; }
+.note-picker { display: none; }
 .layouts { margin-left: auto; display: inline-flex; padding: 2px; border-radius: 7px; background: var(--win-side); border: 1px solid var(--win-line); flex: none; }
 .layouts button {
   display: grid;
@@ -352,7 +328,7 @@ kbd {
 .side { background: var(--win-side); border-right: 1px solid var(--win-line); padding: .9rem .6rem; overflow: auto; display: flex; flex-direction: column; gap: 1.1rem; }
 .side h4 { margin: 0 0 .35rem; padding: 0 .5rem; font: 600 .6875rem/1.2 var(--sans); color: var(--ink-faint); letter-spacing: .02em; }
 .tree, .outline { list-style: none; margin: 0; padding: 0; }
-.tree li, .outline button {
+.tree button, .outline button {
   display: flex;
   align-items: center;
   gap: .45rem;
@@ -363,11 +339,16 @@ kbd {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.tree li svg { width: 14px; height: 14px; flex: none; color: var(--ink-faint); }
-.tree li.in { padding-left: 1.6rem; }
-.tree li.on { background: var(--accent-wash); color: var(--ink); }
-.tree li.on svg { color: var(--accent-ink); }
-.outline button { width: 100%; font: inherit; background: none; border: 0; cursor: pointer; text-align: left; }
+.tree button::before {
+  content: "";
+  width: 9px;
+  height: 12px;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+}
+.tree button.on { background: var(--accent-wash); color: var(--ink); }
+.tree button.on::before { color: var(--accent-ink); }
+.tree button, .outline button { width: 100%; font: inherit; background: none; border: 0; cursor: pointer; text-align: left; }
 .outline button:hover { color: var(--ink); }
 .outline button.l2 { padding-left: 1.25rem; }
 .outline button.l3 { padding-left: 2rem; }
@@ -438,7 +419,7 @@ kbd {
 .md .tasks li { display: grid; grid-template-columns: 1.6em minmax(0, 1fr); align-items: baseline; }
 .md .box { width: .95em; height: .95em; border: 1.5px solid var(--line-strong); border-radius: 4px; position: relative; top: .12em; }
 .md .done .box { background: var(--accent); border-color: var(--accent); }
-.md .done .box::after { content: ""; position: absolute; left: .27em; top: .07em; width: .25em; height: .5em; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.md .done .box::after { content: ""; position: absolute; left: .27em; top: .07em; width: .25em; height: .5em; border: solid var(--bg); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 .md .done > span:last-child { color: var(--ink-soft); }
 .md blockquote { margin-left: 0; padding-left: 1em; border-left: 3px solid var(--line); color: var(--ink-soft); }
 .md .callout { border-left: 3px solid var(--accent); background: var(--accent-wash); padding: .7em 1em; border-radius: 0 6px 6px 0; }
@@ -459,7 +440,11 @@ kbd {
 .head p { margin-top: 1rem; font-size: 1.1875rem; line-height: 1.55; color: var(--ink-soft); }
 
 /* Feature tour */
-.tour { background: var(--bg-tint); padding-block: 6rem; margin-top: 5rem; }
+.tour {
+  padding-top: 7rem;
+}
+.tour .head p { text-wrap: balance; }
+.tour-nav .dtabs { outline: 1px solid var(--win-line); }
 .tour .head { margin-inline: auto; text-align: center; }
 .tour-stage { max-width: 60rem; margin: 3rem auto 0; }
 .tour-nav { display: flex; justify-content: center; }
@@ -469,7 +454,7 @@ kbd {
 .tour-captions p { grid-area: 1 / 1; visibility: hidden; }
 .tour-captions p.on, .tour-captions p.leaving { visibility: visible; }
 .tour-captions code { font-size: .85em; }
-.tour .window { --win-h: 25rem; box-shadow: 0 0 0 1px var(--line), 0 20px 50px -24px rgba(60, 30, 10, .35); }
+.tour .window { --win-h: 25rem; box-shadow: var(--win-shadow); }
 .tour .body { position: relative; overflow: hidden; }
 .tour .ghost { position: absolute; inset: 0; pointer-events: none; background: var(--win); }
 
@@ -488,7 +473,7 @@ kbd {
   background: linear-gradient(90deg, transparent calc(var(--frame) - 1px), var(--line-strong) calc(var(--frame) - 1px) var(--frame), transparent var(--frame)) no-repeat;
 }
 .track .bar, .track .whisker { position: absolute; top: 50%; left: 0; }
-.track .bar { height: 16px; margin-top: -8px; width: calc(var(--mean) / 20 * 100%); background: var(--accent); border-radius: 0 4px 4px 0; }
+.track .bar { padding: 0; border: 0; height: 16px; margin-top: -8px; width: calc(var(--mean) / 20 * 100%); background: var(--accent); border-radius: 0 4px 4px 0; }
 .track .whisker {
   left: calc(var(--mean) / 20 * 100%);
   width: calc((var(--p99) - var(--mean)) / 20 * 100%);
@@ -511,11 +496,11 @@ kbd {
 .facts p { margin: 0; font-size: .9375rem; color: var(--ink-soft); line-height: 1.5; }
 
 /* Feature grid */
-.grid { margin-top: 3.5rem; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.grid { margin-top: 2.5rem; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
 .grid > div { padding: 1.75rem 1.5rem 2rem; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .grid > div:nth-child(4n) { border-right: 0; }
 .grid > div:nth-last-child(-n + 4) { border-bottom: 0; }
-.grid svg { display: block; width: 30px; height: 30px; color: var(--accent); margin-bottom: 1.25rem; }
+.grid svg { display: block; width: 30px; height: 30px; color: var(--ink-soft); margin-bottom: 1.25rem; }
 .grid h3 { font-size: 1.125rem; font-weight: 600; margin-bottom: .45rem; }
 .grid p { font-size: .9375rem; line-height: 1.55; color: var(--ink-soft); }
 .grid code { font-size: .85em; }
@@ -529,16 +514,16 @@ kbd {
 /* Terminal, after cult-ui's TerminalAnimation: types each command, then prints its output
    line by line. It rises into place and starts typing when it scrolls into view. */
 .cmds { min-width: 0; }
-.tterm { border-radius: 12px; overflow: hidden; background: var(--term); color: var(--term-ink); box-shadow: 0 0 0 1px var(--line), 0 24px 60px -28px rgba(0, 0, 0, .55); }
+.tterm { --ink: #fff; --ink-soft: #bbc3d1; --accent: #a4c4eb; --syn-code: #92daca; border-radius: 12px; overflow: hidden; background: var(--term); color: var(--term-ink); box-shadow: var(--win-shadow); }
 .tterm.rise { transition: transform 1s cubic-bezier(.16, 1, .3, 1), opacity .6s ease; }
 .tterm.pre { transform: translateY(4rem); opacity: 0; }
 .tterm-bar { display: flex; align-items: center; gap: .9rem; padding: .55rem .6rem .55rem 1rem; border-bottom: 1px solid rgba(255, 255, 255, .08); }
 .tterm-bar .copy { margin-left: auto; }
 .tterm-screen { margin: 0; padding: 1.25rem 1.3rem 1.5rem; min-height: 18.5rem; overflow-x: auto; font-size: .8125rem; line-height: 1.75; white-space: pre; }
 .tterm-screen .p { color: var(--accent); user-select: none; }
-.tterm-screen .o { color: #A3A5AD; }
-.tterm-screen .g { color: #4ADE80; font-weight: 700; }
-.tterm-screen .ok { color: #4ADE80; }
+.tterm-screen .o { color: var(--ink-soft); }
+.tterm-screen .g { color: var(--syn-code); font-weight: 700; }
+.tterm-screen .ok { color: var(--syn-code); }
 .caret { display: inline-block; width: .55em; height: 1.15em; margin-left: 1px; vertical-align: -.2em; background: var(--term-ink); animation: caret 1s steps(1) infinite; }
 @keyframes caret { 50% { opacity: 0; } }
 .tterm-notes { display: grid; margin-top: 1rem; font-size: .9375rem; color: var(--ink-soft); }
@@ -547,9 +532,9 @@ kbd {
 
 /* Closing */
 .closing { text-align: center; }
-.app-icon { display: block; width: 128px; height: 128px; margin: 0 auto 1.5rem; }
+.app-icon { display: block; width: 84px; height: 84px; margin: 0 auto 1.5rem; }
 .closing h2 { font-size: clamp(2rem, 1.4rem + 2vw, 3rem); line-height: 1.08; }
-.closing p { margin: 1rem auto 0; max-width: 32rem; color: var(--ink-soft); font-size: 1.125rem; }
+.closing p { margin: 1rem auto 0; max-width: 27rem; text-wrap: balance; color: var(--ink); font-size: 1.125rem; }
 .closing .tbtn { margin-top: 2rem; }
 
 .foot { border-top: 1px solid var(--line); padding-block: 2.25rem; font-size: .9375rem; color: var(--ink-soft); }
@@ -570,6 +555,16 @@ kbd {
   .grid > div:nth-last-child(-n + 2) { border-bottom: 0; }
   .speed, .install { grid-template-columns: minmax(0, 1fr); gap: 2.5rem; }
 }
+@media (min-width: 100rem) {
+  .sky::before { background-size: cover; background-position: center 26%; }
+}
+@media (min-width: 40.001rem) and (max-width: 80rem) {
+  .intro { text-align: left; }
+  .intro h1 { margin-inline: 0; font-size: 6vw; }
+  .intro .sub { margin-inline: 0; max-width: min(60vw, 30rem); }
+  .intro .actions { justify-content: flex-start; }
+  .hero { --overlap: 10vw; --light: linear-gradient(90deg, #06142b99, transparent 70%); }
+}
 @media (max-width: 52rem) {
   .hero .body { grid-template-columns: minmax(0, 1fr); }
   .hero .side { display: none; }
@@ -577,9 +572,32 @@ kbd {
 }
 @media (max-width: 40rem) {
   .section { padding-block: 4.5rem; }
-  .tour { padding-block: 4.5rem; margin-top: 3.5rem; }
-  .intro { padding-block: 3rem 2.5rem; }
-  .tabs .tab:not(.on) { display: none; }
+  .tour { padding-top: 4.5rem; }
+  .hero { --landscape: url(assets/moonrise-mobile.webp); --overlap: 13vw; }
+  .sky::before { mask-image: linear-gradient(transparent max(0px, 100% - 132vw), black max(1px, 100% - 99vw)); }
+  .intro { padding-block: 1.75rem 49vw; }
+  .intro h1 { font-size: clamp(1.75rem, 9vw, 2.6rem); text-wrap: balance; }
+  .intro .actions { gap: .5rem; }
+  .intro .tbtn > span { padding-inline: .85em; }
+  .hero .body { height: clamp(21rem, 60svh, 30rem); }
+  .hero .panes { grid-auto-rows: minmax(0, 1fr); }
+  .hero .editor, .hero .preview { overflow: auto; }
+  .hero .editor, .hero .preview-inner { padding-block: 1rem; }
+  .hero .source { font-size: 1rem; }
+  .bar { padding-inline: .5rem; gap: .5rem; }
+  .tabs { margin-left: 0; }
+  .tab { padding-inline: .5rem; }
+  .layouts button { height: 2rem; }
+  .hero .tabs { display: none; }
+  .note-picker {
+    display: block;
+    min-width: 0;
+    height: 2rem;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    color: var(--ink);
+  }
   .body, .tour .window .body { height: auto; }
   .panes, .window[data-layout] .panes { grid-template-columns: minmax(0, 1fr); }
   .window[data-layout="split"] .preview { border-left: 0; border-top: 1px solid var(--win-line); }
@@ -590,10 +608,21 @@ kbd {
   .grid > div, .grid > div:nth-child(n) { border-right: 0; border-bottom: 1px solid var(--line); }
   .grid > div:last-child { border-bottom: 0; }
   .facts { grid-template-columns: minmax(0, 1fr); }
-  .tour-nav { justify-content: flex-start; margin-inline: calc(-1 * max(16px, 4vw)); padding-inline: max(16px, 4vw); }
-  .tour-nav .dtabs { border-radius: 999px; }
+  .tour-nav .dtabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    border-radius: 14px;
+  }
+  .tour-nav .bubble { display: none; }
+  .tour-nav button { white-space: normal; padding: .7rem .25rem; border-radius: 10px; font-size: .875rem; }
+  .tour-nav button[aria-selected="true"] { background: var(--win); }
   .tour-captions { text-align: left; margin-inline: 0; }
-  .tterm-screen { min-height: 15rem; font-size: .75rem; }
+  .tterm-screen { min-height: 15rem; font-size: .75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+}
+@media (max-width: 22rem) {
+  .intro .tbtn svg, .tterm-bar .lights, .tour .lights { display: none; }
+  .hero .md h1 { font-size: 1.5em; }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
@@ -605,6 +634,7 @@ kbd {
 <body>
 
 <div class="hero">
+  <div class="sky">
   <header class="top">
     <div class="wrap">
       <a class="brand" href="#" aria-label="Neon home">
@@ -621,47 +651,39 @@ kbd {
   </header>
 
   <section class="intro wrap">
-    <h1 class="display">The Markdown editor that keeps up with you</h1>
-    <p class="sub">Neon is a fast, native Markdown editor for macOS. Write on the left, read on the right, or go full screen with nothing but the text.</p>
+    <h1 class="display">Write in Markdown.<br>Read as you type.</h1>
+    <p class="sub">Neon is a free, native Mac editor with a live preview that follows your cursor.</p>
     <div class="actions">
-      <a class="tbtn tbtn-accent" href="https://github.com/michaelmjhhhh/neon/releases/latest"><span>
+      <button class="tbtn tbtn-accent" type="button" id="try-demo" aria-controls="hero-window"><span>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="m10 3 3 3M2 14l3.5-.5 9-9-3-3-9 9z"/></svg>
+        Try live demo
+      </span></button>
+      <a class="tbtn tbtn-dark" href="https://github.com/michaelmjhhhh/neon/releases/latest"><span>
         <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M7 1h2v8.6l3-3 1.4 1.4L8 13.4 2.6 8 4 6.6l3 3zM2 14h12v2H2z"/></svg>
-        Download for macOS
-      </span></a>
-      <a class="tbtn tbtn-dark" href="https://github.com/michaelmjhhhh/neon"><span>
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.34c-2.23.48-2.7-1.07-2.7-1.07-.36-.92-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.72 1.22 1.87.87 2.33.66.07-.52.28-.87.5-1.07-1.78-.2-3.65-.89-3.65-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.03 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0z"/></svg>
-        View source
+        Download
       </span></a>
     </div>
-    <p class="meta">Free and open source. Version 0.21.0 for macOS 11 or later, Apple Silicon and Intel.</p>
+    <p class="meta">macOS 11 or later · Apple Silicon and Intel</p>
   </section>
 
+  </div>
   <div class="wrap">
     <div class="window" id="hero-window" data-layout="split" aria-label="Neon demo">
       <div class="bar">
         <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
-        <div class="tabs" aria-hidden="true">
-          <span class="tab on">welcome.md</span>
-          <span class="tab"><i class="dot"></i>ideas.md</span>
-        </div>
+        <div class="tabs" role="group" aria-label="Open notes"></div>
+        <select class="note-picker" aria-label="Choose a sample note"></select>
         <div class="layouts" role="group" aria-label="Layout">
-          <button type="button" data-layout="editor" aria-pressed="false" aria-label="Editor" title="Editor  ⌘1"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M10.5 2.5l3 3L6 13H3v-3z"/></svg></button>
-          <button type="button" data-layout="split" aria-pressed="true" aria-label="Split" title="Split  ⌘2"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M8 3v10"/></svg></button>
-          <button type="button" data-layout="preview" aria-pressed="false" aria-label="Preview" title="Preview  ⌘3"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg></button>
+          <button type="button" data-layout="editor" aria-pressed="false" aria-label="Editor" title="Editor"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M10.5 2.5l3 3L6 13H3v-3z"/></svg></button>
+          <button type="button" data-layout="split" aria-pressed="true" aria-label="Split" title="Split"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M8 3v10"/></svg></button>
+          <button type="button" data-layout="preview" aria-pressed="false" aria-label="Preview" title="Preview"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg></button>
         </div>
       </div>
       <div class="body">
         <aside class="side" aria-label="Sidebar">
           <div>
             <h4>Notes</h4>
-            <ul class="tree">
-              <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M1.5 4.5v8h13v-7H7.5L6 4H1.5z"/></svg>journal</li>
-              <li class="in"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3.5 1.5h6l3 3v10h-9z"/></svg>2026-11-19.md</li>
-              <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M1.5 4.5v8h13v-7H7.5L6 4H1.5z"/></svg>projects</li>
-              <li class="on"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3.5 1.5h6l3 3v10h-9z"/></svg>welcome.md</li>
-              <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3.5 1.5h6l3 3v10h-9z"/></svg>ideas.md</li>
-              <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3.5 1.5h6l3 3v10h-9z"/></svg>reading-list.md</li>
-            </ul>
+            <div class="tree"></div>
           </div>
           <div>
             <h4>Outline</h4>
@@ -674,22 +696,18 @@ kbd {
               <div class="lines" aria-hidden="true"></div>
               <label class="sr-only" for="src-hero">Markdown source</label>
               <textarea id="src-hero" spellcheck="false" autocapitalize="off" autocomplete="off">
-# Welcome to Neon
+# Moonrise on the ridge
 
-Neon draws with Metal, so a keystroke reaches the screen in ==1.6 ms==, even in a file thousands of lines long.
+At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across the lake.
 
-## Try it
+## Tomorrow
 
-- [x] Write on the left
-- [x] Read on the right
-- [ ] Edit this line, then press Enter
+- [x] Mark the trailhead
+- [ ] Pack the **35 mm** lens
+- [ ] Photograph the moonrise
 
 > [!tip]
-> Type `/table 4x5` on an empty line to insert a table.
-
-## Layouts
-
-Press ⌘1, ⌘2 or ⌘3 for Editor, Split or Preview.</textarea>
+> Try changing the title or adding a task.</textarea>
             </div>
           </div>
           <div class="preview">
@@ -712,8 +730,8 @@ Press ⌘1, ⌘2 or ⌘3 for Editor, Split or Preview.</textarea>
   <section class="tour" id="features">
     <div class="wrap">
       <div class="head">
-        <h2 class="display">Write in plain text, read it as a page</h2>
-        <p>Neon highlights your Markdown as you type and keeps a typeset preview beside it. Pick a feature to load an example, then edit it.</p>
+        <h2 class="display">Inside the editor</h2>
+        <p>Choose an example and edit the Markdown to see the preview update.</p>
       </div>
       <div class="tour-stage">
         <div class="tour-nav">
@@ -867,7 +885,7 @@ Press ⌘1, ⌘2 or ⌘3 for Editor, Split or Preview.</textarea>
           <pre class="tterm-screen" id="term-screen" role="tabpanel" aria-labelledby="term-tab-build"><span class="p">$ </span>git clone https://github.com/michaelmjhhhh/neon
 <span class="p">$ </span>cd neon &amp;&amp; cargo run --release
 
-<span class="p">$ </span>gh attestation verify Neon-0.21.0-macos.dmg --repo michaelmjhhhh/neon</pre>
+<span class="p">$ </span>gh attestation verify Neon-0.27.3-macos.dmg --repo michaelmjhhhh/neon</pre>
         </div>
         <div class="tterm-notes">
           <p class="on" data-for="build">Build from source, with Xcode and <a href="https://rustup.rs">rustup</a> installed.</p>
@@ -885,7 +903,7 @@ Press ⌘1, ⌘2 or ⌘3 for Editor, Split or Preview.</textarea>
       </picture>
       <h2 class="display">Start writing</h2>
       <p>Open a folder of Markdown files and Neon picks up from there.</p>
-      <a class="tbtn tbtn-accent" href="https://github.com/michaelmjhhhh/neon/releases/latest"><span>
+      <a class="tbtn tbtn-dark" href="https://github.com/michaelmjhhhh/neon/releases/latest"><span>
         <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M7 1h2v8.6l3-3 1.4 1.4L8 13.4 2.6 8 4 6.6l3 3zM2 14h12v2H2z"/></svg>
         Download for macOS
       </span></a>
@@ -1184,7 +1202,59 @@ Press ⌘1, ⌘2 or ⌘3 for Editor, Split or Preview.</textarea>
     };
   }
 
-  mount(document.getElementById('hero-window'));
+  var hero = document.getElementById('hero-window');
+  var demo = mount(hero);
+  var source = hero.querySelector('textarea');
+  var picker = hero.querySelector('.note-picker');
+  var demoNotes = {
+    'ridge.md': source.value,
+    'kit.md': '# Camera bag\n\nKeep the pack under **4 kg** for the climb.\n\n## Lenses\n\n| Lens | Subject |\n| --- | --- |\n| 35 mm | Valley |\n| 85 mm | Peaks |\n\n## Spares\n\n- [x] Battery\n- [ ] Memory card',
+    'map.md': '# The north trail\n\nLeave before ==5:30 am== to catch the sunrise.\n\n## Route\n\n1. Cross the footbridge.\n2. Turn uphill at the pines.\n3. Follow the ridge east.\n\n> [!tip]\n> Look back at the valley from the last bend.'
+  };
+  var activeNote = 'ridge.md';
+
+  function openNote(name) {
+    if (activeNote !== name) {
+      demoNotes[activeNote] = source.value;
+      activeNote = name;
+      demo.load(demoNotes[name]);
+    }
+    picker.value = name;
+    hero.querySelectorAll('[data-note]').forEach(function (button) {
+      var selected = button.dataset.note === name;
+      button.classList.toggle('on', selected);
+      button.setAttribute('aria-pressed', String(selected));
+    });
+  }
+
+  Object.keys(demoNotes).forEach(function (name) {
+    picker.add(new Option(name, name));
+    hero.querySelectorAll('.tabs, .tree').forEach(function (parent) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.note = name;
+      button.textContent = name;
+      if (parent.classList.contains('tabs')) button.className = 'tab';
+      button.addEventListener('click', function () { openNote(name); });
+      parent.appendChild(button);
+    });
+  });
+  picker.addEventListener('change', function () { openNote(picker.value); });
+  openNote(activeNote);
+
+  document.getElementById('try-demo').addEventListener('click', function () {
+    var src = hero.querySelector('textarea');
+    hero.querySelector('button[data-layout="split"]').click();
+    hero.querySelector('.editor').scrollTop = 0;
+    hero.querySelector('.preview').scrollTop = 0;
+    hero.scrollIntoView({ block: 'start' });
+    src.focus({ preventScroll: true });
+    if (src.value === src.defaultValue) {
+      src.setSelectionRange(2, src.value.indexOf('\n'));
+    } else {
+      src.setSelectionRange(0, 0);
+    }
+  });
 
   var samples = {
     slash: {
@@ -1317,12 +1387,12 @@ Press ⌘1, ⌘2 or ⌘3 for Editor, Split or Preview.</textarea>
       { cmd: 'cd neon && cargo run --release' },
       { out: '<span class="g">    Updating</span> crates.io index', delay: 400, html: true },
       { out: '<span class="g">   Compiling</span> gpui-kit v0.7.3', delay: 700, html: true },
-      { out: '<span class="g">   Compiling</span> neon v0.25.1 (/Users/you/neon/crates/neon)', delay: 900, html: true },
+      { out: '<span class="g">   Compiling</span> neon v0.27.3 (/Users/you/neon/crates/neon)', delay: 900, html: true },
       { out: '<span class="g">     Running</span> `target/release/neon`', delay: 900, html: true }
     ],
     verify: [
-      { cmd: 'gh attestation verify Neon-0.21.0-macos.dmg --repo michaelmjhhhh/neon' },
-      { out: 'Loaded digest sha256:… for file://Neon-0.21.0-macos.dmg', delay: 500 },
+      { cmd: 'gh attestation verify Neon-0.27.3-macos.dmg --repo michaelmjhhhh/neon' },
+      { out: 'Loaded digest sha256:… for file://Neon-0.27.3-macos.dmg', delay: 500 },
       { out: 'Loaded 1 attestation from GitHub API', delay: 400 },
       { out: '', delay: 150 },
       { out: '<span class="ok">✓ Verification succeeded!</span>', delay: 600, html: true },
