@@ -13,8 +13,10 @@ How to use it:
   Keep each entry on a single line: GitHub shows line breaks in release
   notes as they are.
 - To release, rename **Unreleased** to `[x.y.z] - YYYY-MM-DD`, start a new
-  empty **Unreleased** above it, set the same version in `Cargo.toml`, then
-  push the tag `vx.y.z`. The release workflow publishes that section as the
+  empty **Unreleased** above it, and set the same version in `Cargo.toml`.
+  Run `cargo metadata --format-version 1 > /dev/null` to refresh `Cargo.lock`,
+  then commit the changes and push the tag `vx.y.z`.
+  The release workflow publishes that section as the
   GitHub release notes and refuses to release a version that has no section.
 
 Groups, in this order:
