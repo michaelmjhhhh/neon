@@ -8,7 +8,7 @@ How to use it:
 
 - Add each user-visible change under **Unreleased** as you make it, in the
   group it belongs to. Leave out groups with nothing in them.
-- Write for people using Neon: say what changed for them, not how the code
+- Write for people using Moonlit: say what changed for them, not how the code
   changed. One line per change, starting with a verb or the feature's name.
   Keep each entry on a single line: GitHub shows line breaks in release
   notes as they are.
@@ -29,10 +29,13 @@ Groups, in this order:
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-18
+
 ### Changed
 
-- Rename Neon to Moonlit with a new crescent icon while keeping existing settings, recent folders, lint rules, and update identity.
-- Try three editable notes on the moonlit homepage, with live mobile previews and light or dark colors that follow your system.
+- Neon is now Moonlit. Your settings, recent folders, lint rules, and automatic updates carry over.
+- Use a pixel-art moonrise icon and matching violet accents for app controls, website buttons, and link previews.
+- Try three editable notes on the Moonlit homepage, with live mobile previews and light or dark colors that follow your system.
 - Polish Switch Folder with inline muted paths that collapse deep folders on segment boundaries, clearer primary and secondary shortcut keycaps in the footer, an Open folder action in empty states, and crisper dialog framing over the editor backdrop.
 
 ## [0.27.3] - 2026-12-17

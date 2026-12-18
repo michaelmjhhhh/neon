@@ -6,7 +6,7 @@
 <title>Moonlit Markdown Editor</title>
 <meta name="description" content="A fast, native Markdown editor for macOS. Write on the left, read on the right, or go full screen with nothing but the text.">
 <link rel="canonical" href="https://michaelmjhhhh.github.io/moonlit/index.html">
-<meta name="theme-color" content="#06142B">
+<meta name="theme-color" content="#1C0A32">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <link rel="icon" href="assets/favicon-64.png" sizes="64x64" type="image/png">
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
@@ -59,16 +59,16 @@
   --win-current: #F6F6F8;
   --win-shadow: 0 0 0 1px rgba(0, 0, 0, .08), 0 18px 48px -16px #1a273b36;
 
-  --accent: #446da3;
-  --accent-3: #364963;
-  --accent-ink: #325985;
-  --accent-wash: rgba(96, 144, 210, .14);
+  --accent: #7638a4;
+  --accent-3: #522076;
+  --accent-ink: #65298f;
+  --accent-wash: #7638a41c;
 
-  --syn-mark: #416c9f;
+  --syn-mark: var(--accent);
   --syn-head: #18191D;
   --syn-code: #0E7490;
-  --syn-link: #2563EB;
-  --syn-hl: #325985;
+  --syn-link: var(--accent-ink);
+  --syn-hl: #65298f;
   --syn-dim: #6E717B;
   --code-bg: #F2F2F4;
   --kbd-bg: #FFFFFF;
@@ -96,15 +96,15 @@
     --win-line: #2C2E33;
     --win-current: #23252A;
     --win-shadow: 0 0 0 1px rgba(255, 255, 255, .08), 0 30px 80px -24px rgba(0, 0, 0, .9);
-    --accent: #9cbce6;
-    --accent-3: #d1dded;
-    --accent-ink: #a5c7ef;
-    --accent-wash: rgba(96, 144, 210, .15);
-    --syn-mark: #91b4de;
+    --accent: #ce9bf8;
+    --accent-3: #e5c9ff;
+    --accent-ink: #ce9bf8;
+    --accent-wash: #ce9bf826;
+    --syn-mark: var(--accent);
     --syn-head: #F2F2F3;
     --syn-code: #7DD3C0;
-    --syn-link: #8AB4F8;
-    --syn-hl: #c0d7f7;
+    --syn-link: var(--accent-ink);
+    --syn-hl: #e5c9ff;
     --syn-dim: #858892;
     --code-bg: #26282D;
     --kbd-bg: #1C1D21;
@@ -168,22 +168,22 @@ kbd {
 }
 .tbtn svg { width: 1.05em; height: 1.05em; flex: none; }
 .tbtn:active { transform: translateY(1px); }
-.tbtn-accent { background-image: linear-gradient(#fff, #a4b4ca); }
+.tbtn-accent { background-image: linear-gradient(#fff, #9565bb); }
 .tbtn-accent > span {
-  color: #0b1b34;
-  background-image: linear-gradient(#fff, #e3ecf8);
+  color: #23132f;
+  background-image: linear-gradient(#e5c9ff, #ce9bf8);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .3);
 }
 .tbtn-accent:hover > span { filter: brightness(1.06); }
-.tbtn-accent:active > span { background-image: linear-gradient(#bdd6fa, #e0efff); filter: none; }
+.tbtn-accent:active > span { background-image: linear-gradient(#b67ce8, #ce9bf8); filter: none; }
 .tbtn-dark { border-color: #000; background-image: linear-gradient(rgba(255, 255, 255, .24), rgba(255, 255, 255, .05)); }
 .tbtn-dark > span {
   font-weight: 500;
-  color: #f4f7fc;
-  background-image: linear-gradient(#233956, #13243d);
+  color: #f4ebff;
+  background-image: linear-gradient(#43255b, #2a163f);
 }
-.tbtn-dark:hover > span { background-image: linear-gradient(#314c71, #1d3454); }
-.tbtn-dark:active > span { background-image: linear-gradient(#101e33, #192d48); }
+.tbtn-dark:hover > span { background-image: linear-gradient(#573471, #3e2359); }
+.tbtn-dark:active > span { background-image: linear-gradient(#241133, #39204d); }
 .tbtn-sm { border-radius: 7px; }
 .tbtn-sm > span { padding: .45em .8em; border-radius: 5px; font-size: .8125rem; }
 
@@ -240,11 +240,11 @@ kbd {
 /* Extend the painting behind the top of the editor. */
 .hero {
   --sky-ink: #fffaf5;
-  --sky-soft: #eef4ff;
+  --sky-soft: #f4ebff;
   --landscape: url(assets/moonrise.webp);
   --overlap: clamp(7rem, 12vw, 11rem);
-  --light: radial-gradient(ellipse 32% 59% at 50% 58%, #05163599 10%, transparent 100%);
-  --sky: #06142b;
+  --light: radial-gradient(ellipse 32% 59% at 50% 58%, #1c0a3299 10%, transparent 100%);
+  --sky: #1c0a32;
   --position: center bottom;
   color: var(--sky-ink);
 }
@@ -253,7 +253,8 @@ kbd {
   content: "";
   position: absolute;
   inset: 0 0 calc(-1 * var(--overlap));
-  background: var(--light), var(--landscape) var(--position) / 100% auto no-repeat;
+  background: var(--light), linear-gradient(#5c186bd9, #8538acb3), var(--landscape) var(--position) / 100% auto no-repeat;
+  background-blend-mode: normal, hue, normal;
   mask-image: linear-gradient(transparent max(0px, 100% - 42.5vw), black max(1px, 100% - 36vw));
   pointer-events: none;
 }
@@ -514,7 +515,7 @@ button.tab:focus-visible { outline-offset: -3px; }
 /* Terminal, after cult-ui's TerminalAnimation: types each command, then prints its output
    line by line. It rises into place and starts typing when it scrolls into view. */
 .cmds { min-width: 0; }
-.tterm { --ink: #fff; --ink-soft: #bbc3d1; --accent: #a4c4eb; --syn-code: #92daca; border-radius: 12px; overflow: hidden; background: var(--term); color: var(--term-ink); box-shadow: var(--win-shadow); }
+.tterm { --ink: #fff; --ink-soft: #bbc3d1; --accent: #ce9bf8; --syn-code: #92daca; border-radius: 12px; overflow: hidden; background: var(--term); color: var(--term-ink); box-shadow: var(--win-shadow); }
 .tterm.rise { transition: transform 1s cubic-bezier(.16, 1, .3, 1), opacity .6s ease; }
 .tterm.pre { transform: translateY(4rem); opacity: 0; }
 .tterm-bar { display: flex; align-items: center; gap: .9rem; padding: .55rem .6rem .55rem 1rem; border-bottom: 1px solid rgba(255, 255, 255, .08); }
@@ -563,7 +564,7 @@ button.tab:focus-visible { outline-offset: -3px; }
   .intro h1 { margin-inline: 0; font-size: 6vw; }
   .intro .sub { margin-inline: 0; max-width: min(60vw, 30rem); }
   .intro .actions { justify-content: flex-start; }
-  .hero { --overlap: 10vw; --light: linear-gradient(90deg, #06142b99, transparent 70%); }
+  .hero { --overlap: 10vw; --light: linear-gradient(90deg, #1c0a3299, transparent 70%); }
 }
 @media (max-width: 52rem) {
   .hero .body { grid-template-columns: minmax(0, 1fr); }
@@ -663,7 +664,7 @@ button.tab:focus-visible { outline-offset: -3px; }
         Download
       </span></a>
     </div>
-    <p class="meta">Current download: Neon 0.27.3 · macOS 11+</p>
+    <p class="meta">macOS 11+ · Apple Silicon and Intel</p>
   </section>
 
   </div>
@@ -864,11 +865,11 @@ At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across t
       <div>
         <div class="head">
           <h2 class="display">Install Moonlit</h2>
-          <p>Moonlit was previously called Neon. The download is still Neon 0.27.3 for Apple Silicon and Intel.</p>
+          <p>Already using Neon? Choose Check for Updates in the Neon menu to upgrade.</p>
         </div>
         <ol class="steps">
           <li><span>Download <a href="https://github.com/michaelmjhhhh/moonlit/releases/latest">the latest release</a>.</span></li>
-          <li><span>Open the disk image and drag Neon to Applications.</span></li>
+          <li><span>Open the disk image and drag Moonlit to Applications.</span></li>
         </ol>
         <p class="more">The app is signed and notarized, so macOS opens it without a warning. It updates itself and refuses any update that is not signed.</p>
       </div>
@@ -885,11 +886,11 @@ At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across t
           <pre class="tterm-screen" id="term-screen" role="tabpanel" aria-labelledby="term-tab-build"><span class="p">$ </span>git clone https://github.com/michaelmjhhhh/moonlit
 <span class="p">$ </span>cd moonlit &amp;&amp; cargo run --release
 
-<span class="p">$ </span>gh attestation verify Neon-0.27.3-macos.dmg --repo michaelmjhhhh/neon</pre>
+<span class="p">$ </span>gh attestation verify Moonlit-0.28.0-macos.dmg --repo michaelmjhhhh/moonlit</pre>
         </div>
         <div class="tterm-notes">
           <p class="on" data-for="build">Build from source, with Xcode and <a href="https://rustup.rs">rustup</a> installed.</p>
-          <p data-for="verify">Verify 0.27.3 using the original repository name.</p>
+          <p data-for="verify">Verify the disk image against the Moonlit release workflow.</p>
         </div>
       </div>
     </div>
@@ -905,7 +906,7 @@ At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across t
       <p>Open a folder of Markdown files and Moonlit picks up from there.</p>
       <a class="tbtn tbtn-dark" href="https://github.com/michaelmjhhhh/moonlit/releases/latest"><span>
         <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M7 1h2v8.6l3-3 1.4 1.4L8 13.4 2.6 8 4 6.6l3 3zM2 14h12v2H2z"/></svg>
-        Download Neon 0.27.3
+        Download for macOS
       </span></a>
     </div>
   </section>
@@ -1387,17 +1388,17 @@ At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across t
       { cmd: 'cd moonlit && cargo run --release' },
       { out: '<span class="g">    Updating</span> crates.io index', delay: 400, html: true },
       { out: '<span class="g">   Compiling</span> gpui-kit v0.7.3', delay: 700, html: true },
-      { out: '<span class="g">   Compiling</span> moonlit v0.27.3 (/Users/you/moonlit/crates/moonlit)', delay: 900, html: true },
+      { out: '<span class="g">   Compiling</span> moonlit v0.28.0 (/Users/you/moonlit/crates/moonlit)', delay: 900, html: true },
       { out: '<span class="g">     Running</span> `target/release/moonlit`', delay: 900, html: true }
     ],
     verify: [
-      { cmd: 'gh attestation verify Neon-0.27.3-macos.dmg --repo michaelmjhhhh/neon' },
-      { out: 'Loaded digest sha256:… for file://Neon-0.27.3-macos.dmg', delay: 500 },
+      { cmd: 'gh attestation verify Moonlit-0.28.0-macos.dmg --repo michaelmjhhhh/moonlit' },
+      { out: 'Loaded digest sha256:… for file://Moonlit-0.28.0-macos.dmg', delay: 500 },
       { out: 'Loaded 1 attestation from GitHub API', delay: 400 },
       { out: '', delay: 150 },
       { out: '<span class="ok">✓ Verification succeeded!</span>', delay: 600, html: true },
       { out: '', delay: 100 },
-      { out: '  Build repo:     michaelmjhhhh/neon', delay: 150 },
+      { out: '  Build repo:     michaelmjhhhh/moonlit', delay: 150 },
       { out: '  Build workflow: .github/workflows/release.yml', delay: 100 }
     ]
   };

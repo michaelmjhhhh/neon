@@ -8,7 +8,7 @@
 
 Write on the left, read on the right, or go full screen with nothing but the text.
 
-[![Release](https://img.shields.io/github/v/release/michaelmjhhhh/moonlit?style=for-the-badge&color=446DA3&label=release)](https://github.com/michaelmjhhhh/moonlit/releases/latest)
+[![Release](https://img.shields.io/github/v/release/michaelmjhhhh/moonlit?style=for-the-badge&color=7638A4&label=release)](https://github.com/michaelmjhhhh/moonlit/releases/latest)
 [![macOS 11+](https://img.shields.io/badge/macOS_11+-Apple_Silicon_%7C_Intel-1C1C1E?style=for-the-badge&logo=apple&logoColor=white)](#install)
 [![Keystroke to frame](https://img.shields.io/badge/keystroke_→_frame-1.6_ms-16A34A?style=for-the-badge)](#performance)
 <br>
@@ -59,10 +59,10 @@ Moonlit is built on [GPUI](https://github.com/zed-industries/zed/tree/main/crate
 
 ## Install
 
-Moonlit was previously called Neon. The current signed release is still Neon 0.27.3. The app keeps the same settings directory and supports existing `.neonlint.toml` files.
+Moonlit was previously called Neon. The app keeps the same settings directory and supports existing `.neonlint.toml` files.
 
-1. Download `Neon-0.27.3-macos.dmg` from the [latest release](https://github.com/michaelmjhhhh/moonlit/releases/latest).
-2. Open it and drag **Neon** to Applications.
+1. Download `Moonlit-0.28.0-macos.dmg` from the [latest release](https://github.com/michaelmjhhhh/moonlit/releases/latest).
+2. Open it and drag **Moonlit** to Applications.
 
 The published app runs natively on Apple Silicon and Intel with macOS 11 or later. It is signed with an Apple Developer ID and notarized by Apple.
 
@@ -71,10 +71,10 @@ Existing Neon users can keep their installation and use **Neon › Check for Upd
 <details>
 <summary>Verify a download</summary>
 
-The 0.27.3 attestation records the original repository name. Verify that release with:
+Run this command to verify the release provenance.
 
 ```sh
-gh attestation verify Neon-0.27.3-macos.dmg --repo michaelmjhhhh/neon
+gh attestation verify Moonlit-0.28.0-macos.dmg --repo michaelmjhhhh/moonlit
 ```
 
 </details>
