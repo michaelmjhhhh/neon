@@ -1,13 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <defs>
-    <linearGradient id="night" x2="0" y2="1">
-      <stop stop-color="#112d69"/><stop offset="1" stop-color="#030a26"/>
-    </linearGradient>
-    <linearGradient id="silver" x2=".4" y2="1">
-      <stop stop-color="#fff"/><stop offset=".7" stop-color="#c1dcff"/><stop offset="1" stop-color="#89b7fd"/>
-    </linearGradient>
-  </defs>
-  <rect width="64" height="64" rx="15" fill="url(#night)"/>
-  <path fill="url(#silver)" d="M35 8C16 10 6 22 8 36c2 14 16 23 29 19 11-3 17-11 19-21C45 51 27 47 22 35 17 24 25 14 35 8Z"/>
-  <path fill="#fff" d="M44 12q1 8 8 8-7 1-8 8-1-7-8-8 7 0 8-8"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <clipPath id="tile"><rect width="32" height="32" rx="7"/></clipPath>
+  <g clip-path="url(#tile)" shape-rendering="crispEdges">
+    <path fill="#53005e" d="M0 0h32v32H0z"/>
+    <path fill="#fffa9c" d="M13 2h6v1h2v2h2v2h1v5h-1v2h-2v2h-2v1h-6v-1h-2v-2H9v-2H8V7h1V5h2V3h2zM5 6h1v1H5zm22 4h1v1h-1z"/>
+    <path fill="#b36ade" d="M0 20h3v-1h2v-2h2v1h2v1h3v1h4v-1h2v-1h2v-1h2v-2h2v1h2v2h2v1h4v13H0z"/>
+    <path fill="#722599" d="M0 22h5v1h3v-1h3v-1h4v1h3v-1h3v-1h3v-1h2v1h2v1h4v11H0z"/>
+    <path fill="#491065" d="M0 26h5v-1h5v-1h4v1h4v-2h4v1h5v-1h5v9H0z"/>
+    <path fill="#ff73ad" d="M0 26h32v1H0z"/>
+    <path fill="#fffa9c" d="M11 27h11v1H11zm2 2h7v1h-7z"/>
+    <path fill="#170825" d="M0 32v-5h2v-2h1v-2h1v-2h1v2h1v2h1v2h1v2h2v1h3v1h5v1z"/>
+  </g>
 </svg>

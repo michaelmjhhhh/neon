@@ -1,7 +1,7 @@
 """Render the Moonlit app icon and website icon assets from assets/icon/master.png.
 
-The master artwork is a full-bleed 1024x1024 square render of a silver
-crescent and star on midnight blue. This script
+The master artwork is a full-bleed square pixel landscape with a yellow moon
+over violet mountains and a lake. This script
 composites it into Apple's continuous-curvature macOS squircle (an 824 px plate
 on a 1024 px transparent canvas) with a subtle top rim light and soft drop
 shadow, then writes:

@@ -1,6 +1,5 @@
-//! Moonlit's light and dark themes: graphite surfaces and one orange accent,
-//! reserved for state (caret, selection,
-//! the unsaved marker, primary commit action).
+//! Moonlit uses violet on graphite and white for the caret, selection,
+//! unsaved marker and primary actions.
 
 use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry};
 use gpui_kit::{App, Global, Window};
