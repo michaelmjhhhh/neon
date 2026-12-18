@@ -78,7 +78,7 @@ impl FolderEntry {
 ///
 /// Every visible directory is listed, so a folder of only images, such as
 /// `assets`, shows up beside the notes that link into it. Files are listed
-/// when Neon opens them: notes, images and other attachments.
+/// when Moonlit opens them: notes, images and other attachments.
 pub(super) fn scan_folder(path: &Path) -> std::io::Result<Vec<FolderEntry>> {
     scan_dir(path).map(|(entries, _)| entries)
 }
@@ -172,7 +172,7 @@ pub(super) fn is_markdown(path: &Path) -> bool {
 pub(super) enum FileKind {
     /// A note, opened in a tab.
     Markdown,
-    /// An image Neon can draw, shown in the image viewer.
+    /// An image Moonlit can draw, shown in the image viewer.
     Image,
     /// Any other attachment, opened in its default app.
     Attachment(AttachmentKind),
@@ -620,7 +620,7 @@ fn copy_folder(source: &Path, directory: &Path, name: &str) -> io::Result<PathBu
     let staging = (1..)
         // Not named after the source: a name near the length limit would
         // leave no room for a suffix.
-        .map(|n| directory.join(format!(".neon-copy-{n}")))
+        .map(|n| directory.join(format!(".moonlit-copy-{n}")))
         .find_map(|path| match fs::create_dir(&path) {
             Ok(()) => Some(Ok(path)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => None,
@@ -713,7 +713,7 @@ mod tests {
 
     #[test]
     fn lists_every_visible_folder_and_notes_and_attachments() {
-        let root = std::env::temp_dir().join(format!("neon-scan-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("moonlit-scan-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("empty")).unwrap();
         std::fs::create_dir_all(root.join("images")).unwrap();

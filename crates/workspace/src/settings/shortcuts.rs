@@ -51,12 +51,12 @@ fn rows(cx: &App) -> [(&'static str, Option<&'static str>, Vec<Row>); 10] {
     };
     [
         (
-            "Neon",
+            "Moonlit",
             None,
             vec![
                 ("Settings", a(&[&OpenSettings])),
                 ("Close settings", a(&[&CloseSettings])),
-                ("Quit Neon", a(&[&Quit])),
+                ("Quit Moonlit", a(&[&Quit])),
             ],
         ),
         (
@@ -228,7 +228,7 @@ pub(super) fn all(cx: &App) -> Vec<Group> {
 
 /// Whether a binding made after `binding` gives its keys to another command
 /// in the same context, so they no longer reach this one: ⌘⇧F, which GPUI
-/// Kit binds to Replace and Neon to Search.
+/// Kit binds to Replace and Moonlit to Search.
 fn is_overridden(binding: &KeyBinding, bindings: &[&KeyBinding]) -> bool {
     let Some(ix) = bindings
         .iter()

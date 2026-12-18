@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run deterministic Neon workloads and sample macOS physical footprint."""
+"""Run deterministic Moonlit workloads and sample macOS physical footprint."""
 
 import argparse
 import datetime
@@ -315,11 +315,11 @@ def run_scenario(binary, scenario, run_number, directory, manifest):
                       f"{sample['physical_footprint_bytes'] / MIB:.1f} MiB footprint, "
                       f"{sample['live_heap_bytes'] / MIB:.1f} MiB live heap", flush=True)
             status = process.wait(timeout=max(0.1, deadline - time.monotonic()))
-            require(status == 0, f"Neon exited with status {status}")
+            require(status == 0, f"Moonlit exited with status {status}")
             require([sample["checkpoint"] for sample in samples] == CHECKPOINTS[scenario],
                     f"missing checkpoints for {scenario}; see {directory}")
             require("NEON_MEMORY_ERROR\t" not in (directory / "stderr.log").read_text(),
-                    f"Neon reported a benchmark error; see {directory / 'stderr.log'}")
+                    f"Moonlit reported a benchmark error; see {directory / 'stderr.log'}")
         finally:
             if process.poll() is None:
                 process.terminate()

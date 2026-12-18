@@ -18,7 +18,7 @@ use markdown::{Block, BlockKind, CodeBlock, MarkdownDocument};
 /// lay out than the colors are worth.
 const MAX_HIGHLIGHT_BYTES: usize = 128 * 1024;
 
-/// Names fences use for the grammars Neon builds in, beyond those GPUI Kit
+/// Names fences use for the grammars Moonlit builds in, beyond those GPUI Kit
 /// already knows (`sh`, `js`, `py`, `rs`, `ts`, `yml` and the like). Each
 /// maps to the grammar's own name.
 const ALIASES: &[(&str, &str)] = &[
@@ -45,7 +45,7 @@ const ALIASES: &[(&str, &str)] = &[
     ("sqlite", "sql"),
 ];
 
-/// The grammars Neon builds in. Fences also write these, and the short
+/// The grammars Moonlit builds in. Fences also write these, and the short
 /// names in [`SHORT_NAMES`], capitalized or in capitals, such as `Python` or
 /// `JSON`; the editor matches fence names as written.
 const NAMES: &[&str] = &[
@@ -102,7 +102,7 @@ fn capitalized(word: &str) -> String {
 }
 
 /// The grammar a fence's language names, such as `rust` for `Rust` or `rs`,
-/// or `None` when Neon has no grammar for it.
+/// or `None` when Moonlit has no grammar for it.
 fn grammar_for(language: &str) -> Option<SharedString> {
     let registry = LanguageRegistry::singleton();
     registry

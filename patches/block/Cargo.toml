@@ -22,7 +22,7 @@ exclude = [
 version = "0.0"
 path = "test_utils"
 
-# Patched for Neon. Path dependencies show their warnings; this release's
+# Patched for Moonlit. Path dependencies show their warnings; this release's
 # `extern` blocks predate the explicit "C" ABI, which is still the default.
 [lints.rust]
 missing_abi = "allow"

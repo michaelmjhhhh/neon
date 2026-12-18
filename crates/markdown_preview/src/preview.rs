@@ -41,7 +41,7 @@ gpui_kit::actions!(
 );
 
 /// Show a Markdown file that a link in the preview points at, such as a
-/// `[[wikilink]]`, in Neon rather than in another app. The window handles it.
+/// `[[wikilink]]`, in Moonlit rather than in another app. The window handles it.
 #[derive(Clone, Debug, PartialEq, gpui_kit::Action)]
 #[action(namespace = markdown_preview, no_json)]
 pub struct OpenLinkedFile {

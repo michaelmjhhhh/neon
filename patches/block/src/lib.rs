@@ -54,7 +54,7 @@ use std::ops::{Deref, DerefMut};
 use std::os::raw::{c_int, c_ulong, c_void};
 use std::ptr;
 
-// Patched for Neon: an opaque FFI type instead of an empty enum. A static
+// Patched for Moonlit: an opaque FFI type instead of an empty enum. A static
 // of an uninhabited type is a future-incompatibility error (rust#74840).
 #[repr(C)]
 struct Class {

@@ -8,7 +8,7 @@
 
 use gpui_kit::App;
 
-gpui_kit::actions!(neon, [CheckForUpdates]);
+gpui_kit::actions!(moonlit, [CheckForUpdates]);
 
 /// Start Sparkle if the app bundle has it, and handle `CheckForUpdates`.
 /// Returns whether it started, so the menu shows Check for Updates only when

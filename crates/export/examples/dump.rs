@@ -1,5 +1,5 @@
 //! Write a Markdown file as HTML, Word and PDF, for checking exports by eye:
-//! `cargo run -p export --example dump -- notes.md out/notes [path/to/neon]`.
+//! `cargo run -p export --example dump -- notes.md out/notes [path/to/moonlit]`.
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
@@ -24,12 +24,12 @@ fn main() -> anyhow::Result<()> {
         &export::render_docx(&source, &style)?,
     )?;
     #[cfg(target_os = "macos")]
-    if let Some(neon) = args.get(3) {
+    if let Some(moonlit) = args.get(3) {
         export::pdf::export(
             &source,
             &style,
             format!("{out}.pdf").as_ref(),
-            neon.as_ref(),
+            moonlit.as_ref(),
         )?;
     }
     Ok(())

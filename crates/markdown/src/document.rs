@@ -12,7 +12,7 @@ use crate::footnotes::FootnoteNumbers;
 use crate::inline::{InlineBuilder, InlineStyle, InlineText, literal_prefix};
 use crate::outline::{Outline, TocEntry, is_toc_marker};
 
-/// The dialect Neon reads: CommonMark with the extensions people expect from
+/// The dialect Moonlit reads: CommonMark with the extensions people expect from
 /// a Markdown editor: tables, task lists, strikethrough, footnotes, YAML
 /// front matter, and Obsidian's wikilinks. Callouts and highlights are read
 /// on top of what the parser reports.

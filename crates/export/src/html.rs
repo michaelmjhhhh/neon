@@ -31,7 +31,7 @@ pub fn render_html(source: &ExportSource, style: &ExportStyle) -> String {
     let mut page = String::with_capacity(body.len() + 4096);
     page.push_str("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n");
     page.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
-    page.push_str("<meta name=\"generator\" content=\"Neon\">\n<title>");
+    page.push_str("<meta name=\"generator\" content=\"Moonlit\">\n<title>");
     page.push_str(&escape_html(source.title));
     page.push_str("</title>\n<style>\n");
     page.push_str(&stylesheet(style));

@@ -1,6 +1,6 @@
 # Linting
 
-Neon checks notes against a set of Markdown rules. It can mark issues in the editor, fix them on request (**Edit › Fix Lint Issues**, <kbd>⌥</kbd> <kbd>⇧</kbd> <kbd>F</kbd>), and fix spacing when you save.
+Moonlit checks notes against a set of Markdown rules. It can mark issues in the editor, fix them on request (**Edit › Fix Lint Issues**, <kbd>⌥</kbd> <kbd>⇧</kbd> <kbd>F</kbd>), and fix spacing when you save.
 
 Marking issues and fixing on save are both off until you turn them on, in **Settings › Editor › Linting** or for one folder in its `.neonlint.toml`. Fixing on request always works.
 
@@ -16,8 +16,8 @@ Marking issues and fixing on save are both off until you turn them on, in **Sett
 
 Settings come in layers. A later layer changes only what it names:
 
-1. Neon's defaults: the spacing rules marked **on** below.
-2. `lint.toml` in Neon's settings folder (`~/Library/Application Support/Neon`), for every note.
+1. Moonlit's defaults: the spacing rules marked **on** below.
+2. `lint.toml` in Moonlit's settings folder (`~/Library/Application Support/Neon`), for every note.
 3. `.neonlint.toml` in each folder from the open folder down to the note's folder. With `root = true`, folders above it are not read.
 4. `[[overrides]]` in those files whose `files` patterns match the note.
 5. Comments in the note itself.

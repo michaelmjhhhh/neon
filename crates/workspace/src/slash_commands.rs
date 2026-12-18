@@ -937,8 +937,8 @@ mod tests {
     #[test]
     fn placeholders_follow_edits_before_them() {
         let (mut menu, _) = link_inserted();
-        // `text` is replaced with `Neon docs`, ending at the cursor.
-        let text = Rope::from("[Neon docs](url)");
+        // `text` is replaced with `Note docs`, ending at the cursor.
+        let text = Rope::from("[Note docs](url)");
         assert_eq!(
             menu.touch_placeholder(editor(), &text, 10, 10..10, false),
             None
@@ -947,7 +947,7 @@ mod tests {
             menu.touch_placeholder(editor(), &text, 12, 12..12, false),
             Some(12..15)
         );
-        // `Neon docs` is plain text now.
+        // `Note docs` is plain text now.
         assert_eq!(
             menu.touch_placeholder(editor(), &text, 16, 16..16, false),
             None
@@ -961,7 +961,7 @@ mod tests {
     #[test]
     fn edits_to_a_placeholder_or_a_selection_onto_it_leave_it() {
         let (mut menu, _) = link_inserted();
-        let text = Rope::from("[Neon](uxrl)");
+        let text = Rope::from("[Note](uxrl)");
         menu.touch_placeholder(editor(), &text, 9, 9..9, false);
         assert!(menu.placeholders.is_none(), "an edited placeholder is text");
 

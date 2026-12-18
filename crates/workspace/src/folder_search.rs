@@ -4,7 +4,7 @@
 //! There is no index: each search reads the files again, as ripgrep, VS
 //! Code and Zed do. A folder of notes is small enough to read in
 //! milliseconds, and an index would have to be kept in step with every
-//! change made outside Neon. The files are searched in parallel, an open
+//! change made outside Moonlit. The files are searched in parallel, an open
 //! document's unsaved text in place of its file, and the regex engine skips
 //! ahead with SIMD to the bytes a match must contain.
 
@@ -639,16 +639,16 @@ mod tests {
 
     #[test]
     fn finds_chinese_text() {
-        let text = "# 周计划\n\n本周的计划\n本周完成 Neon 的搜索。";
+        let text = "# 周计划\n\n本周的计划\n本周完成 Note 的搜索。";
         assert_eq!(found(&plain("计划"), text), [(0, 5..11), (2, 9..15)]);
         // Mixed with English, case is ignored only in the English part.
-        assert_eq!(found(&plain("neon 的"), text), [(3, 13..21)]);
+        assert_eq!(found(&plain("note 的"), text), [(3, 13..21)]);
         // Full-width letters, typed with a Chinese input method, fold their
         // case as ASCII ones do.
         assert_eq!(found(&plain("ｎｅｏｎ"), "ＮＥＯＮ").len(), 1);
         // 16 columns before the match fit exactly, so nothing is cut.
         let matches = search_text(&plain("搜索"), text, usize::MAX);
-        assert_eq!(matches[0].preview.as_ref(), "本周完成 Neon 的搜索。");
+        assert_eq!(matches[0].preview.as_ref(), "本周完成 Note 的搜索。");
         assert_eq!(&matches[0].preview[matches[0].highlight.clone()], "搜索");
     }
 

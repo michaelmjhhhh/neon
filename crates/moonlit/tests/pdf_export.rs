@@ -5,8 +5,8 @@ use std::path::Path;
 
 use export::{ExportSource, ExportStyle};
 
-fn neon() -> &'static Path {
-    Path::new(env!("CARGO_BIN_EXE_neon"))
+fn moonlit() -> &'static Path {
+    Path::new(env!("CARGO_BIN_EXE_moonlit"))
 }
 
 fn source(markdown: &str) -> ExportSource<'_> {
@@ -31,7 +31,7 @@ fn writes_a_paginated_pdf_in_the_configured_fonts() {
         code_font: Some("Courier New".into()),
         ..ExportStyle::default()
     };
-    export::pdf::export(&source(&markdown), &style, &path, neon()).unwrap();
+    export::pdf::export(&source(&markdown), &style, &path, moonlit()).unwrap();
 
     let pdf = std::fs::read(&path).unwrap();
     assert!(pdf.starts_with(b"%PDF-"));
@@ -49,7 +49,7 @@ fn writes_a_paginated_pdf_in_the_configured_fonts() {
 fn a_failed_export_leaves_an_existing_file_untouched() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("missing-folder").join("out.pdf");
-    assert!(export::pdf::export(&source("# Hi"), &ExportStyle::default(), &path, neon()).is_err());
+    assert!(export::pdf::export(&source("# Hi"), &ExportStyle::default(), &path, moonlit()).is_err());
     assert!(!path.exists());
 
     // A worker that fails reports why, and the previous export survives.
@@ -59,7 +59,7 @@ fn a_failed_export_leaves_an_existing_file_untouched() {
         paper: (10., 10.),
         ..ExportStyle::default()
     };
-    let error = export::pdf::export(&source("# Hi"), &style, &existing, neon()).unwrap_err();
+    let error = export::pdf::export(&source("# Hi"), &style, &existing, moonlit()).unwrap_err();
     assert!(error.to_string().contains("paper size"), "{error:#}");
     assert_eq!(std::fs::read(&existing).unwrap(), b"previous");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
@@ -70,7 +70,7 @@ fn prints_callouts_highlights_and_properties_like_the_preview() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("obsidian.pdf");
     let markdown = "---\ntitle: Weekly notes\ntags: [a, b]\n---\n\n> [!tip] Read this\n> Body with [[Weekly Review]] and [the web](https://example.com/x).\n\nSome ==marked== text.\n";
-    export::pdf::export(&source(markdown), &ExportStyle::default(), &path, neon()).unwrap();
+    export::pdf::export(&source(markdown), &ExportStyle::default(), &path, moonlit()).unwrap();
 
     let pdf = std::fs::read(&path).unwrap();
     let text = String::from_utf8_lossy(&pdf);

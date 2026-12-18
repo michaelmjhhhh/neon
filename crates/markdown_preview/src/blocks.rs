@@ -1242,7 +1242,7 @@ fn resolve_image(url: &str, base_dir: Option<&Path>) -> Option<gpui_kit::ImageSo
 }
 
 /// Open a link the way a browser would: web and mail targets go to the
-/// system, another note opens in Neon, other files open in their own app, and
+/// system, another note opens in Moonlit, other files open in their own app, and
 /// an in-page anchor scrolls the preview to its heading.
 fn open_link(
     url: &str,

@@ -1,12 +1,12 @@
 //! Which app Finder opens Markdown files in, and asking macOS to make it
-//! Neon. macOS shows its own confirmation first, so the user decides.
+//! Moonlit. macOS shows its own confirmation first, so the user decides.
 
 use gpui_kit::SharedString;
 
 /// The app that opens Markdown files from Finder.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Handler {
-    Neon,
+    Moonlit,
     /// Another app, by its display name, or none at all.
     Other(Option<SharedString>),
 }
@@ -51,17 +51,17 @@ mod mac {
     use super::Handler;
 
     pub(super) fn current() -> Option<Handler> {
-        let neon = NSBundle::mainBundle();
-        app_url(&neon)?;
+        let moonlit = NSBundle::mainBundle();
+        app_url(&moonlit)?;
         let markdown = markdown()?;
         let handler = NSWorkspace::sharedWorkspace().URLForApplicationToOpenContentType(&markdown);
         let Some(handler) = handler else {
             return Some(Handler::Other(None));
         };
-        // By bundle identifier, so any copy of Neon counts, not only this one.
+        // By bundle identifier, so any copy of Moonlit counts, not only this one.
         let id = NSBundle::bundleWithURL(&handler).and_then(|bundle| bundle.bundleIdentifier());
-        if id.is_some() && id == neon.bundleIdentifier() {
-            return Some(Handler::Neon);
+        if id.is_some() && id == moonlit.bundleIdentifier() {
+            return Some(Handler::Moonlit);
         }
         let name = handler.path().map(|path| {
             NSFileManager::defaultManager()
@@ -93,7 +93,7 @@ mod mac {
     }
 
     /// The app bundle's URL, if this build runs from one on macOS 12 or
-    /// later, which has the workspace calls above; Neon also runs on 11.
+    /// later, which has the workspace calls above; Moonlit also runs on 11.
     fn app_url(bundle: &NSBundle) -> Option<Retained<NSURL>> {
         let supported = NSWorkspace::sharedWorkspace().respondsToSelector(
             sel!(setDefaultApplicationAtURL:toOpenContentType:completionHandler:),

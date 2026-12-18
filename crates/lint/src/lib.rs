@@ -1,4 +1,4 @@
-//! Markdown linting for Neon, independent of any UI framework.
+//! Markdown linting for Moonlit, independent of any UI framework.
 //!
 //! A document is parsed once into a [`context::Context`]: its lines, its
 //! top-level blocks, the runs of plain text, and the ranges no rule may

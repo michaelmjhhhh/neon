@@ -87,6 +87,6 @@ jobs:
           shared-key: release-${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Build Neon (${{ matrix.target }})
+      - name: Build Moonlit (${{ matrix.target }})
         if: steps.rust-cache.outputs.cache-hit != 'true'
-        run: cargo build --release --locked -p neon --target "${{ matrix.target }}"
+        run: cargo build --release --locked -p moonlit --target "${{ matrix.target }}"

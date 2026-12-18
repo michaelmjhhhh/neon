@@ -10,7 +10,7 @@ use pulldown_cmark::{
 
 use crate::suppress::Suppressions;
 
-/// The dialect Neon reads, as in `markdown::PARSER_OPTIONS`, plus math so
+/// The dialect Moonlit reads, as in `markdown::PARSER_OPTIONS`, plus math so
 /// `$…$` and `$$…$$` are left alone.
 const OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_FOOTNOTES)

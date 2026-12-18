@@ -181,9 +181,9 @@ pub(crate) struct SettingsView {
     absolute_line_numbers_in_insert: bool,
     /// The layout new windows open in.
     default_layout: LayoutMode,
-    /// The app Finder opens Markdown files in; `None` when Neon can't be it.
+    /// The app Finder opens Markdown files in; `None` when Moonlit can't be it.
     markdown_handler: Option<Handler>,
-    /// macOS's confirmation to make Neon that app is showing.
+    /// macOS's confirmation to make Moonlit that app is showing.
     asking_default_app: bool,
     /// Filters the Shortcuts section by command name.
     shortcut_query: Entity<InputState>,
@@ -747,15 +747,15 @@ impl SettingsView {
             "Linting",
             Some(
                 "Rules come from a .neonlint.toml in the note’s folder or above it, \
-                 or from lint.toml beside Neon’s settings.",
+                 or from lint.toml beside Moonlit’s settings.",
             ),
             None,
             card(lint_rows),
         );
         let success = theme.success;
         let default_app = self.markdown_handler.clone().map(|handler| {
-            let (label, is_neon) = match handler {
-                Handler::Neon => ("Neon is the default app for Markdown files".into(), true),
+            let (label, is_moonlit) = match handler {
+                Handler::Moonlit => ("Moonlit is the default app for Markdown files".into(), true),
                 Handler::Other(Some(app)) => (
                     SharedString::from(format!("Markdown files open in {app}")),
                     false,
@@ -783,7 +783,7 @@ impl SettingsView {
                                 .child(label),
                         )
                         .map(|this| {
-                            if is_neon {
+                            if is_moonlit {
                                 this.child(
                                     div()
                                         .flex()
@@ -805,7 +805,7 @@ impl SettingsView {
                                         .outline()
                                         .label("Make Default")
                                         .accessibility_label(
-                                            "Make Neon the default app for Markdown files",
+                                            "Make Moonlit the default app for Markdown files",
                                         )
                                         .loading(self.asking_default_app)
                                         .on_click(
@@ -831,7 +831,7 @@ impl SettingsView {
             .child(linting)
     }
 
-    /// Ask macOS to open Markdown files with Neon, then show what the user
+    /// Ask macOS to open Markdown files with Moonlit, then show what the user
     /// chose in its confirmation.
     fn make_default_app(&mut self, cx: &mut Context<Self>) {
         self.asking_default_app = true;
@@ -1208,7 +1208,7 @@ impl gpui_kit::RenderOnce for SectionDescription {
     }
 }
 
-/// The colors of one Neon theme, for drawing a miniature of its window.
+/// The colors of one Moonlit theme, for drawing a miniature of its window.
 struct Palette {
     chrome: Hsla,
     sheet: Hsla,

@@ -31,7 +31,7 @@ pub(crate) struct Settings {
     /// The layout new windows open in: Editor, Split or Preview.
     #[serde(deserialize_with = "or_default")]
     pub(crate) default_layout: LayoutMode,
-    /// Whether Neon lints notes at all. On by default; off, no note is
+    /// Whether Moonlit lints notes at all. On by default; off, no note is
     /// marked or fixed, whatever its folder's `.neonlint.toml` says.
     pub(crate) linting: bool,
     /// Whether the editor marks lint issues. Off by default, as is fixing
@@ -202,6 +202,7 @@ pub(crate) fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     }
 }
 
+/// Keep the original paths so upgrades and downgrades share settings.
 /// `~/Library/Application Support/Neon` on macOS, else `neon` under
 /// `$XDG_CONFIG_HOME` or `~/.config`.
 pub(crate) fn config_dir() -> Option<PathBuf> {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build Neon.app and package it as a .dmg and a .zip in dist/.
+# Build Moonlit.app and package it as a .dmg and a .zip in dist/.
 #
 #   script/bundle-mac            universal binary (Apple Silicon + Intel)
 #   script/bundle-mac --native   this machine's architecture only, faster
@@ -41,13 +41,14 @@ for arg in "$@"; do
 done
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+# Keep the original identity for Launch Services, signing and Sparkle updates.
 bundle_id="io.github.michaelmjhhhh.neon"
-feed_url="https://github.com/michaelmjhhhh/neon/releases/latest/download/appcast.xml"
+feed_url="https://github.com/michaelmjhhhh/moonlit/releases/latest/download/appcast.xml"
 # The public half of the update signing key, as `generate_keys -p` prints it.
 sparkle_public_key="${NEON_SPARKLE_PUBLIC_KEY:-CG5N19keBF6c86aAmY9Oec8qlv6GMwwhmfBhEeNhkxQ=}"
 identity="${NEON_SIGNING_IDENTITY:--}"
 dist="dist"
-app="$dist/Neon.app"
+app="$dist/Moonlit.app"
 
 # Rewrite source paths baked into the binary (panic messages, line tables) so
 # they do not reveal the build machine's home directory or checkout location.
@@ -59,39 +60,39 @@ if [ "$identity" != "-" ] && [ -z "$sparkle_public_key" ]; then
     exit 1
 fi
 
-echo "Building Neon $version"
+echo "Building Moonlit $version"
 rm -rf "$dist"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
 if $native; then
     if ! $prebuilt; then
-        cargo build --release --locked -p neon
+        cargo build --release --locked -p moonlit
     fi
-    bin="target/release/neon"
+    bin="target/release/moonlit"
     if [ ! -f "$bin" ]; then
         echo "missing prebuilt binary: $bin" >&2
         exit 1
     fi
-    cp "$bin" "$app/Contents/MacOS/neon"
+    cp "$bin" "$app/Contents/MacOS/moonlit"
 else
     for target in aarch64-apple-darwin x86_64-apple-darwin; do
         if ! $prebuilt; then
-            cargo build --release --locked -p neon --target "$target"
+            cargo build --release --locked -p moonlit --target "$target"
         fi
-        bin="target/$target/release/neon"
+        bin="target/$target/release/moonlit"
         if [ ! -f "$bin" ]; then
             echo "missing prebuilt binary: $bin" >&2
             exit 1
         fi
     done
     lipo -create \
-        target/aarch64-apple-darwin/release/neon \
-        target/x86_64-apple-darwin/release/neon \
-        -output "$app/Contents/MacOS/neon"
+        target/aarch64-apple-darwin/release/moonlit \
+        target/x86_64-apple-darwin/release/moonlit \
+        -output "$app/Contents/MacOS/moonlit"
 fi
-chmod +x "$app/Contents/MacOS/neon"
+chmod +x "$app/Contents/MacOS/moonlit"
 
-cp assets/icon/Neon.icns "$app/Contents/Resources/Neon.icns"
+cp assets/icon/Moonlit.icns "$app/Contents/Resources/Moonlit.icns"
 
 # Without a public key Sparkle refuses every update, so a build without one
 # leaves the updater out and the app hides Check for Updates.
@@ -100,7 +101,7 @@ if [ -n "$sparkle_public_key" ]; then
     sparkle_dir=$(script/fetch-sparkle)
     mkdir -p "$app/Contents/Frameworks"
     ditto "$sparkle_dir/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
-    # The XPC services exist for sandboxed apps (Neon is not sandboxed), and
+    # The XPC services exist for sandboxed apps (Moonlit is not sandboxed), and
     # Headers/PrivateHeaders/Modules are only needed when compiling against Sparkle.
     rm -rf "$app/Contents/Frameworks/Sparkle.framework/XPCServices" \
         "$app/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices" \
@@ -132,15 +133,15 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>Neon</string>
+    <string>Moonlit</string>
     <key>CFBundleDisplayName</key>
-    <string>Neon</string>
+    <string>Moonlit</string>
     <key>CFBundleIdentifier</key>
     <string>$bundle_id</string>
     <key>CFBundleExecutable</key>
-    <string>neon</string>
+    <string>moonlit</string>
     <key>CFBundleIconFile</key>
-    <string>Neon</string>
+    <string>Moonlit</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -241,8 +242,8 @@ if [ ${#notary_args[@]} -gt 0 ] && [ "$identity" = "-" ]; then
 fi
 
 echo "Packaging"
-zip_name="Neon-$version-macos.zip"
-dmg_name="Neon-$version-macos.dmg"
+zip_name="Moonlit-$version-macos.zip"
+dmg_name="Moonlit-$version-macos.dmg"
 
 staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
@@ -253,8 +254,8 @@ ln -s /Applications "$staging/Applications"
 for attempt in 1 2 3 4 5; do
     rm -f "$dist/$dmg_name"
     # LZMA (ULMO) makes the DMG about a third smaller than zlib (UDZO); it
-    # opens on macOS 10.15 and later, and Neon needs macOS 11.
-    hdiutil create -volname "Neon" -srcfolder "$staging" -format ULMO "$dist/$dmg_name" && break
+    # opens on macOS 10.15 and later, and Moonlit needs macOS 11.
+    hdiutil create -volname "Moonlit" -srcfolder "$staging" -format ULMO "$dist/$dmg_name" && break
     if [ "$attempt" -eq 5 ]; then
         exit 1
     fi
@@ -303,5 +304,5 @@ ditto -c -k --keepParent "$app" "$dist/$zip_name"
 
 echo
 echo "Done:"
-lipo -archs "$app/Contents/MacOS/neon" | sed 's/^/  architectures: /'
+lipo -archs "$app/Contents/MacOS/moonlit" | sed 's/^/  architectures: /'
 ls -lh "$dist" | sed 1d | sed 's/^/  /'

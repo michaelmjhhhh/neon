@@ -2,7 +2,7 @@
 resolver = "2"
 members = ["crates/*"]
 exclude = ["patches"]
-default-members = ["crates/neon"]
+default-members = ["crates/moonlit"]
 
 [workspace.package]
 edition = "2024"

@@ -220,7 +220,7 @@ impl Workspace {
                     } else {
                         format!(
                             "“{name}” was changed by another app, but is no longer UTF-8 \
-                             text, so Neon still shows what it read before."
+                             text, so Moonlit still shows what it read before."
                         )
                     };
                     window.push_notification(Notification::warning(message), cx);
@@ -398,10 +398,10 @@ impl Workspace {
                     {
                         this.take_in(ix, text, stamp, discard_edits, window, cx);
                         let message = if discard_edits {
-                            format!("Neon now shows “{name}” as saved by the other app.")
+                            format!("Moonlit now shows “{name}” as saved by the other app.")
                         } else {
                             format!(
-                                "“{name}” was changed by another app. Neon now shows that \
+                                "“{name}” was changed by another app. Moonlit now shows that \
                                  version."
                             )
                         };
@@ -437,7 +437,7 @@ impl Workspace {
             alert
                 .title(title.clone())
                 .description(
-                    "Another app changed this file after Neon opened or saved it. \
+                    "Another app changed this file after Moonlit opened or saved it. \
                      Replace it with your version, or use the file’s version; Undo \
                      brings your edits back.",
                 )
