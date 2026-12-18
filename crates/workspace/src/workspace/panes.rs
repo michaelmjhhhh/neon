@@ -122,7 +122,6 @@ impl Workspace {
         if self.is_busy() {
             return;
         }
-        self.exit_zen(window, cx);
         self.set_settings_open(false, window, cx);
         if self.showing_diff() {
             self.close_diff(window, cx);
@@ -148,10 +147,9 @@ impl Workspace {
         Some((split, split.side_of(id)?))
     }
 
-    /// The document the other pane shows, while it is on screen. Zen shows
-    /// the focused document alone.
+    /// The document the other pane shows, while it is on screen.
     pub(super) fn other_pane_tab(&self) -> Option<&DocumentTab> {
-        let (split, side) = self.active_split().filter(|_| self.zen.is_none())?;
+        let (split, side) = self.active_split()?;
         let other = split.id(side.opposite());
         self.tabs.iter().find(|tab| tab.id == other)
     }
@@ -328,8 +326,8 @@ impl Workspace {
     /// does no work as its text changes. In Split, each preview on screen
     /// follows its editor's scroll.
     pub(super) fn sync_previews(&self, cx: &mut Context<Self>) {
-        let shown = self.preview_shown();
-        let split = shown && self.zen.is_none() && self.layout == LayoutMode::Split;
+        let shown = !self.settings_open && self.layout != LayoutMode::Editor;
+        let split = shown && self.layout == LayoutMode::Split;
         let active = self.tab().id;
         let other = self.other_pane_tab().map(|tab| tab.id);
         for tab in &self.tabs {

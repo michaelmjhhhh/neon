@@ -135,8 +135,6 @@ pub struct MarkdownPreview {
         InlineFamilies,
     )>,
     font_scale: f32,
-    /// Leading and trailing insets that replace the centered reading column.
-    column_insets: Option<(Pixels, Pixels)>,
     /// Whether blocks keep to the reading column's width or fill the pane.
     readable_line_length: bool,
     compact: bool,
@@ -205,7 +203,6 @@ impl MarkdownPreview {
             font_family: None,
             inline_families: None,
             font_scale: 1.,
-            column_insets: None,
             readable_line_length: false,
             compact: false,
             list_state,
@@ -281,19 +278,6 @@ impl MarkdownPreview {
         cx.notify();
     }
 
-    /// Lay blocks across the preview's full width, between these leading and
-    /// trailing insets, instead of in the centered reading column; `None`
-    /// returns to the column. For a host that sets the width itself.
-    pub fn set_column_insets(&mut self, insets: Option<(Pixels, Pixels)>, cx: &mut Context<Self>) {
-        if self.column_insets == insets {
-            return;
-        }
-        self.column_insets = insets;
-        self.list_state
-            .remeasure_items(0..self.rows.len(&self.document));
-        cx.notify();
-    }
-
     /// Reduce the top and side margins without changing the reading width.
     pub fn set_compact(&mut self, compact: bool, cx: &mut Context<Self>) {
         if self.compact == compact {
@@ -348,13 +332,6 @@ impl MarkdownPreview {
             .when(show_scrollbar, |this| {
                 this.child(div().absolute().inset_0().child(scrollbar.cached(style())))
             })
-    }
-
-    /// Scroll by `distance`; positive moves toward the end.
-    pub fn scroll_by(&mut self, distance: Pixels, cx: &mut Context<Self>) {
-        self.source_anchor = None;
-        self.list_state.scroll_by(distance);
-        cx.notify();
     }
 
     /// The most recently applied parse.
@@ -1033,7 +1010,6 @@ impl Render for MarkdownPreview {
             inline_code_family: inline_families.code,
             note_reference_family: inline_families.note,
             font_scale: self.font_scale,
-            column_insets: self.column_insets,
             side_padding: window.rem_size() * side,
             readable_line_length: self.readable_line_length,
             code_highlights: self.code_highlights.clone(),

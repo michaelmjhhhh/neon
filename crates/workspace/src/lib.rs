@@ -34,7 +34,6 @@ mod typography;
 mod vim;
 mod word_count;
 mod workspace;
-mod zen;
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::{App, KeyBinding, TitlebarOptions, WindowOptions, point, px};
@@ -53,12 +52,12 @@ pub use settings_file::load as load_settings;
 #[cfg(feature = "memory-bench")]
 pub use workspace::MemoryBench;
 pub use workspace::{
-    ClearRecentFolders, CloseSettings, CloseTab, CloseWindow, Commit, ExitZen, ExportDocx,
+    ClearRecentFolders, CloseSettings, CloseTab, CloseWindow, Commit, ExportDocx,
     ExportHtml, ExportPdf, FixLintIssues, FocusLeftPane, FocusRightPane, LayoutMode, NewFile,
     NewFolder, NewTab, NextTab, Open, OpenFolder, OpenRecentFolder, OpenSettings, PreviousTab,
     Quit, RefreshFolder, ResetZoom, Save, SaveAs, ShowEditor, ShowPreview, ShowSplit, SplitLeft,
     SplitRight, SwitchFolder, ToggleBold, ToggleItalic, ToggleLineNumbers,
-    ToggleRelativeLineNumbers, ToggleSidebar, ToggleTheme, ToggleVimMode, ToggleZen, Workspace,
+    ToggleRelativeLineNumbers, ToggleSidebar, ToggleTheme, ToggleVimMode, Workspace,
     ZoomIn, ZoomOut,
 };
 pub use workspace::{
@@ -92,7 +91,6 @@ gpui_kit::assets::icon_assets!(
         PinOff,
         Quote,
         Regex,
-        ScanText,
         TableOfContents,
         WholeWord,
     ]
@@ -268,11 +266,7 @@ pub fn init(cx: &mut App) {
         ),
         KeyBinding::new("secondary-p", Push, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-shift-l", ToggleLineNumbers, Some(KEY_CONTEXT)),
-        // Z for Zen. macOS menus cannot show Enter, so not Cmd-Shift-Enter.
-        KeyBinding::new("ctrl-secondary-z", ToggleZen, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-secondary-v", ToggleVimMode, Some(KEY_CONTEXT)),
-        // Fields and the editor bind Escape themselves and win over this.
-        KeyBinding::new("escape", ExitZen, Some(KEY_CONTEXT)),
         // The menu shows the first binding; Cmd-+ also works, as in Safari.
         KeyBinding::new("secondary-=", ZoomIn, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-+", ZoomIn, Some(KEY_CONTEXT)),

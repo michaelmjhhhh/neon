@@ -269,7 +269,7 @@ impl Workspace {
             SidebarView::Changes => self.changes.selected.is_some(),
             SidebarView::History => self.history.selected().is_some(),
         };
-        picked && self.sidebar_visible && self.zen.is_none() && !self.settings_open
+        picked && self.sidebar_visible && !self.settings_open
     }
 
     /// Find the repository `folder` is in, then read its status. Runs on
