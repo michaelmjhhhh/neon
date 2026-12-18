@@ -1,4 +1,4 @@
-//! Switch Folder: a searchable list of the folders Neon has opened, to open
+//! Switch Folder: a searchable list of the folders Moonlit has opened, to open
 //! one again without Finder, as Obsidian's vault switcher and Zed's Open
 //! Recent do.
 //!

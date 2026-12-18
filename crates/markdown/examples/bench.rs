@@ -15,7 +15,7 @@ fn document(sections: usize) -> String {
     for ix in 0..sections {
         text.push_str(&format!(
             "## Section {ix}\n\nSome *prose* with **bold**, `code`, ==marked== text and a \
-             [link](https://example.com/{ix}). 在Neon里写Markdown很快。\n\n"
+             [link](https://example.com/{ix}). 在Moonlit里写Markdown很快。\n\n"
         ));
         text.push_str(
             "- item one\n- item two with [[Wiki]]\n  - nested\n1. first\n2. second\n- [ ] task\n- [x] done\n\n",

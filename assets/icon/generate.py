@@ -1,13 +1,13 @@
-"""Render the Neon app icon and website icon assets from assets/icon/master.png.
+"""Render the Moonlit app icon and website icon assets from assets/icon/master.png.
 
-The master artwork is a full-bleed 1024x1024 square render of the upright
-calligraphic three-layer vermilion glass "N" on an obsidian plate. This script
+The master artwork is a full-bleed 1024x1024 square render of a silver
+crescent and star on midnight blue. This script
 composites it into Apple's continuous-curvature macOS squircle (an 824 px plate
 on a 1024 px transparent canvas) with a subtle top rim light and soft drop
 shadow, then writes:
 
-  - assets/icon/neon.png
-  - assets/icon/Neon.icns (needs macOS iconutil)
+  - assets/icon/moonlit.png
+  - assets/icon/Moonlit.icns (needs macOS iconutil)
   - site/assets/icon-512.png
   - site/assets/icon-512.webp
   - site/assets/apple-touch-icon.png
@@ -109,10 +109,10 @@ def render_master(master_rgb: Image.Image) -> Image.Image:
 def main():
     master = Image.open(MASTER).convert("RGB")
     icon_1024 = render_master(master)
-    icon_1024.save(HERE / "neon.png", optimize=True)
+    icon_1024.save(HERE / "moonlit.png", optimize=True)
 
     with tempfile.TemporaryDirectory() as tmp:
-        iconset = Path(tmp) / "Neon.iconset"
+        iconset = Path(tmp) / "Moonlit.iconset"
         iconset.mkdir()
         for points in (16, 32, 128, 256, 512):
             for scale in (1, 2):
@@ -120,7 +120,7 @@ def main():
                 name = f"icon_{points}x{points}{'@2x' if scale == 2 else ''}.png"
                 icon_1024.resize((pixels, pixels), Image.LANCZOS).save(iconset / name)
         subprocess.run(
-            ["iconutil", "-c", "icns", str(iconset), "-o", str(HERE / "Neon.icns")],
+            ["iconutil", "-c", "icns", str(iconset), "-o", str(HERE / "Moonlit.icns")],
             check=True,
         )
 

@@ -1,4 +1,4 @@
-//! The folders Neon has opened, so one can be opened again without Finder.
+//! The folders Moonlit has opened, so one can be opened again without Finder.
 //! Kept as JSON beside the settings, never in the folders themselves.
 
 use std::path::{Path, PathBuf};

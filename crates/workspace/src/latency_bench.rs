@@ -1,6 +1,6 @@
 //! Keystroke-to-screen latency benchmark, run inside the real app.
 //!
-//! `NEON_LATENCY_BENCH=1 neon` opens a large generated document, types into
+//! `NEON_LATENCY_BENCH=1 moonlit` opens a large generated document, types into
 //! the editor on a timer, and reports how long each keystroke took to reach
 //! a presented frame. Keystrokes go through the same dispatch path as
 //! AppKit's `insertText:` (key-down dispatch, then the focused input
@@ -57,13 +57,13 @@ impl LatencyBench {
                 .and_then(|keys| keys.parse().ok())
                 .unwrap_or(DEFAULT_KEYSTROKES),
             output: std::env::var_os("NEON_LATENCY_OUT").map(PathBuf::from),
-            label: std::env::var("NEON_LATENCY_LABEL").unwrap_or_else(|_| "neon".into()),
+            label: std::env::var("NEON_LATENCY_LABEL").unwrap_or_else(|_| "moonlit".into()),
         })
     }
 
     /// Write the fixture document and return its path.
     pub fn fixture_path(&self) -> std::io::Result<PathBuf> {
-        let path = std::env::temp_dir().join("neon-latency-fixture.md");
+        let path = std::env::temp_dir().join("moonlit-latency-fixture.md");
         std::fs::write(&path, fixture().0)?;
         Ok(path)
     }
@@ -142,7 +142,7 @@ impl LatencyBench {
                         Ok(false) => {
                             if was_active {
                                 eprintln!(
-                                    "Neon latency bench: paused until the window is frontmost"
+                                    "Moonlit latency bench: paused until the window is frontmost"
                                 );
                             }
                             was_active = false;
@@ -401,7 +401,7 @@ impl Report {
         };
         writeln!(
             text,
-            "Neon input latency [{}]: {} of {} keystrokes matched to a frame, display {}",
+            "Moonlit input latency [{}]: {} of {} keystrokes matched to a frame, display {}",
             self.label,
             self.matched,
             self.keystrokes,

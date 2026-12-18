@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to Neon are recorded here. The format follows
+All notable changes to Moonlit are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
@@ -31,6 +31,7 @@ Groups, in this order:
 
 ### Changed
 
+- Rename Neon to Moonlit with a new crescent icon while keeping existing settings, recent folders, lint rules, and update identity.
 - Try three editable notes on the moonlit homepage, with live mobile previews and light or dark colors that follow your system.
 - Polish Switch Folder with inline muted paths that collapse deep folders on segment boundaries, clearer primary and secondary shortcut keycaps in the footer, an Open folder action in empty states, and crisper dialog framing over the editor backdrop.
 

@@ -24,7 +24,7 @@ table-alignment = true
 
 const DOCUMENTS: &[&str] = &[
     "---\ntitle: a...b  \ntags: [x]\n---\n# Title ##\nText  with   spaces...  \nnext\n\n\n\n* a\n- b\n+ c\n\n1. x\n1. y\n\n",
-    "在Neon里写Markdown...\n\n```\n中文abc...  \n\n\n\n```\n`code  ...`\n$$\nx...y\n$$\n",
+    "在Moonlit里写Markdown...\n\n```\n中文abc...  \n\n\n\n```\n`code  ...`\n$$\nx...y\n$$\n",
     "> [!tip] 提示A\n> body  \n>\n> - item\n\n|a|b|\n|-|:-:|\n|`x|y`|中文|\n| 1 | 2 | 3 |\n",
     "Setext\n===\nPara\n***\n_em_ and *em* __b__ **b** snake_case_word x*y*z\n",
     "<!-- neonlint-disable trailing-spaces -->\nkeep  \n<!-- neonlint-enable trailing-spaces -->\ndrop  \n",

@@ -92,7 +92,7 @@ impl Render for ImageViewer {
                 .text_sm()
                 .text_color(muted)
                 .child(Icon::new(AssetIcon::ImageOff).large())
-                .child("Neon can’t show this image. Open it in its default app instead.")
+                .child("Moonlit can’t show this image. Open it in its default app instead.")
                 .into_any_element()
         };
         div()

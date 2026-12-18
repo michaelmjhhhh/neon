@@ -94,7 +94,7 @@ processes called `malloc_zone_pressure_relief(NULL, 0)` and three ran a no-op
 control, in control/treatment/treatment/control/control/treatment order.
 All three calls returned zero bytes, took 0.003–0.006 ms, and changed footprint
 by at most 0.1 MiB; a control also changed by 0.1 MiB. No effective reclamation
-was demonstrated, so this call was **not added to Neon**. Apple's
+was demonstrated, so this call was **not added to Moonlit**. Apple's
 [public API contract](https://github.com/apple-oss-distributions/libmalloc/blob/c49dafa25f1efe8607701ae6014a663ad2ee437f/include/malloc/malloc.h#L516-L522)
 describes best-effort reclamation, not a guarantee.
 

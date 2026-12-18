@@ -1,4 +1,4 @@
-//! Neon: a fast Markdown viewer and editor.
+//! Moonlit: a fast Markdown viewer and editor.
 
 mod updater;
 
@@ -374,10 +374,10 @@ fn set_menus(can_update: bool, cx: &mut App) {
         MenuItem::separator(),
         MenuItem::os_submenu("Services", SystemMenuType::Services),
         MenuItem::separator(),
-        MenuItem::action("Quit Neon", Quit),
+        MenuItem::action("Quit Moonlit", Quit),
     ]);
     cx.set_menus([
-        Menu::new("Neon").items(app_menu),
+        Menu::new("Moonlit").items(app_menu),
         Menu::new("File").items([
             MenuItem::action("New Tab", NewTab),
             MenuItem::action("New File…", NewFile),

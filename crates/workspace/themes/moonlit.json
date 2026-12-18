@@ -1,9 +1,9 @@
 {
   "$schema": "https://github.com/longbridge/gpui-kit/raw/refs/heads/main/.theme-schema.json",
-  "name": "Neon",
+  "name": "Moonlit",
   "themes": [
     {
-      "name": "Neon Light",
+      "name": "Moonlit Light",
       "mode": "light",
       "radius": 6,
       "radius.lg": 10,
@@ -151,7 +151,7 @@
       }
     },
     {
-      "name": "Neon Dark",
+      "name": "Moonlit Dark",
       "mode": "dark",
       "radius": 6,
       "radius.lg": 10,

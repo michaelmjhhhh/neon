@@ -126,8 +126,8 @@ mod tests {
     #[test]
     fn cjk_and_latin_get_a_space() {
         assert_eq!(
-            fixed("cjk-spacing", "", "在Neon里写Markdown很快3倍\n"),
-            "在 Neon 里写 Markdown 很快 3 倍\n"
+            fixed("cjk-spacing", "", "在Moonlit里写Markdown很快3倍\n"),
+            "在 Moonlit 里写 Markdown 很快 3 倍\n"
         );
         assert_eq!(
             fixed("cjk-spacing", "", "中文，English。\n"),

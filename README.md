@@ -1,14 +1,14 @@
 <div align="center">
 
-<img src="assets/icon/neon.png" alt="Neon icon" width="160" height="160">
+<img src="assets/icon/moonlit.png" alt="Moonlit icon" width="160" height="160">
 
-# Neon
+# Moonlit
 
 **A fast, native Markdown editor for macOS.**
 
 Write on the left, read on the right, or go full screen with nothing but the text.
 
-[![Release](https://img.shields.io/github/v/release/michaelmjhhhh/neon?style=for-the-badge&color=FF5A1F&label=release)](https://github.com/michaelmjhhhh/neon/releases/latest)
+[![Release](https://img.shields.io/github/v/release/michaelmjhhhh/moonlit?style=for-the-badge&color=446DA3&label=release)](https://github.com/michaelmjhhhh/moonlit/releases/latest)
 [![macOS 11+](https://img.shields.io/badge/macOS_11+-Apple_Silicon_%7C_Intel-1C1C1E?style=for-the-badge&logo=apple&logoColor=white)](#install)
 [![Keystroke to frame](https://img.shields.io/badge/keystroke_→_frame-1.6_ms-16A34A?style=for-the-badge)](#performance)
 <br>
@@ -16,13 +16,13 @@ Write on the left, read on the right, or go full screen with nothing but the tex
 [![GPUI](https://img.shields.io/badge/built_with-GPUI-084CCF?style=for-the-badge)](https://github.com/zed-industries/zed/tree/main/crates/gpui)
 [![License](https://img.shields.io/badge/license-Apache--2.0-0EA5E9?style=for-the-badge)](Cargo.toml)
 
-[**Download**](https://github.com/michaelmjhhhh/neon/releases/latest) · [Shortcuts](#keyboard-shortcuts) · [Build](#build-from-source) · [Changelog](CHANGELOG.md)
+[Website](https://michaelmjhhhh.github.io/moonlit/index.html) · [**Download**](https://github.com/michaelmjhhhh/moonlit/releases/latest) · [Shortcuts](#keyboard-shortcuts) · [Build](#build-from-source) · [Changelog](CHANGELOG.md)
 
 </div>
 
 ---
 
-Neon is built on [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), the GPU-accelerated UI framework behind the Zed editor. It draws with Metal, parses off the main thread, and stays responsive in files tens of thousands of lines long. The Apple Silicon build is about 16 MB.
+Moonlit is built on [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), the GPU-accelerated UI framework behind the Zed editor. It draws with Metal, parses off the main thread, and stays responsive in files tens of thousands of lines long. The Apple Silicon build is about 16 MB.
 
 ## Features
 
@@ -39,7 +39,7 @@ Neon is built on [GPUI](https://github.com/zed-industries/zed/tree/main/crates/g
 
 - **Live preview** in Charter, a book face, of headings, links, nested and numbered lists, task lists, block quotes, code, tables with alignment, images and footnotes.
 - **Outline and table of contents.** The sidebar lists the document's headings and lights the section you are in; click one to go there. Write `[TOC]` for a table of contents in the preview and the exports, and link to any heading with `#anchor` or `[[Note#Heading]]`.
-- **Obsidian-style notes:** callouts (`> [!tip]`), `==highlights==`, front matter as properties, and `[[wikilinks]]` that open the linked note in Neon.
+- **Obsidian-style notes:** callouts (`> [!tip]`), `==highlights==`, front matter as properties, and `[[wikilinks]]` that open the linked note in Moonlit.
 - **Three layouts:** Editor, Split and Preview. In Split, the preview follows the cursor; in Editor, the text sits in a centered column of readable width.
 - **Zen Mode.** The document alone, full screen, in a centered column. The paragraph you are writing stays bright while the rest fades, and the line you type on stays at the middle of the screen.
 
@@ -49,7 +49,7 @@ Neon is built on [GPUI](https://github.com/zed-industries/zed/tree/main/crates/g
 - **Folder sidebar** for nested Markdown files, with new file and new folder.
 - **Search the folder** from the sidebar, with match case, whole word and regular expressions. Unsaved edits are searched as they read, in English and Chinese.
 - **Git** for a folder in a Git repository: see what changed since the last commit, word by word, then stage, commit and push from the sidebar, and browse the history as a branch graph.
-- **Picks up where you left off:** Neon reopens the last folder and file at launch.
+- **Picks up where you left off:** Moonlit reopens the last folder and file at launch.
 - **Export** to HTML, PDF or Word in the preview's font, with local images embedded.
 
 **Look**
@@ -59,20 +59,22 @@ Neon is built on [GPUI](https://github.com/zed-industries/zed/tree/main/crates/g
 
 ## Install
 
-1. Download `Neon-<version>-macos.dmg` from the [latest release](https://github.com/michaelmjhhhh/neon/releases/latest).
+Moonlit was previously called Neon. The current signed release is still Neon 0.27.3. The app keeps the same settings directory and supports existing `.neonlint.toml` files.
+
+1. Download `Neon-0.27.3-macos.dmg` from the [latest release](https://github.com/michaelmjhhhh/moonlit/releases/latest).
 2. Open it and drag **Neon** to Applications.
 
-Neon runs natively on Apple Silicon and Intel, macOS 11 or later. It is signed with an Apple Developer ID and notarized, so macOS opens it without a warning.
+The published app runs natively on Apple Silicon and Intel with macOS 11 or later. It is signed with an Apple Developer ID and notarized by Apple.
 
-Neon updates itself. On the second launch it asks whether to check for updates automatically; when one is out, it shows what changed and installs it on request. **Neon › Check for Updates…** checks right away. Updates are signed, and Neon refuses one that is not.
+Existing Neon users can keep their installation and use **Neon › Check for Updates…**. The app verifies signed updates before installation.
 
 <details>
 <summary>Verify a download</summary>
 
-Each release lists `SHA256SUMS` and a build provenance attestation. To check that a file was built by this repository's release workflow:
+The 0.27.3 attestation records the original repository name. Verify that release with:
 
 ```sh
-gh attestation verify Neon-<version>-macos.dmg --repo michaelmjhhhh/neon
+gh attestation verify Neon-0.27.3-macos.dmg --repo michaelmjhhhh/neon
 ```
 
 </details>
@@ -109,7 +111,7 @@ Measured in an 8,600-line document on a 60 Hz display:
 | Keystroke → frame submitted | 1.6 ms | 5.2 ms |
 | Keystroke → first refresh it can appear on | 10.5 ms | 17.9 ms |
 
-To reproduce, keep the Neon window in front and run:
+To reproduce, keep the Moonlit window in front and run:
 
 ```sh
 script/latency-bench my-run 3    # JSON reports go to output/latency/
@@ -124,17 +126,17 @@ Requires macOS, Xcode with the Metal toolchain, and [rustup](https://rustup.rs).
 ```sh
 cargo run --release              # build and launch
 cargo test --workspace           # run the tests
-script/bundle-mac --native       # package dist/Neon.app, .dmg and .zip for this Mac
+script/bundle-mac --native       # package dist/Moonlit.app, .dmg and .zip for this Mac
 script/bundle-mac                # universal binary for Apple Silicon and Intel
 ```
 
-Builds from source have no updater: `cargo run` leaves Sparkle out, and so does `script/bundle-mac` unless `sparkle_public_key` in it is set. `script/appcast` writes the update feed for a release.
+`cargo run` omits the updater. `script/bundle-mac` embeds Sparkle, and `script/appcast` writes the signed update feed. Keep the original bundle ID and signing keys for compatibility with Neon installations.
 
 If the Metal compiler is missing, run `xcodebuild -downloadComponent MetalToolchain`.
 
 | Crate | Purpose |
 | --- | --- |
-| `crates/neon` | App entry point, menus and windows |
+| `crates/moonlit` | App entry point, menus and windows |
 | `crates/workspace` | Document window: editor, tabs, sidebar, status bar, file handling |
 | `crates/markdown_preview` | Virtualized, incrementally updated preview |
 | `crates/markdown` | Markdown parsing into blocks, with source ranges |

@@ -4275,7 +4275,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "neon"
+name = "moonlit"
 version = "0.27.3"
 dependencies = [
  "anyhow",

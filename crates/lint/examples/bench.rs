@@ -15,7 +15,7 @@ fn document(sections: usize) -> String {
     for ix in 0..sections {
         text.push_str(&format!("## Section {ix} ##\n"));
         text.push_str("Some prose with  two spaces and a trailing space \n");
-        text.push_str("在Neon里写Markdown很快，速度是3倍... 中文English混排。\n\n\n\n");
+        text.push_str("在Moonlit里写Markdown很快，速度是3倍... 中文English混排。\n\n\n\n");
         text.push_str("- item one\n* item two\n1. first\n1. second\n\n");
         text.push_str("```rust\nfn main() {  \n    println!(\"...\");\n}\n```\n");
         text.push_str("|a|b|\n|-|-|\n|`x`|y|\n\n");

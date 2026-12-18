@@ -1,7 +1,7 @@
 //! Git through its command line: the repository a folder is in, what changed
 //! in it, and staging, committing and pushing.
 //!
-//! Neon runs the `git` the user already has rather than a library, so a
+//! Moonlit runs the `git` the user already has rather than a library, so a
 //! commit reads their config, hooks, signing setup and credential helpers,
 //! as one made in Terminal would. Every call blocks; run them off the main
 //! thread.
@@ -400,7 +400,7 @@ impl Repo {
     fn run_push<'a>(&self, args: impl IntoIterator<Item = &'a str>) -> Result<()> {
         let mut command = self.command(args);
         // An SSH passphrase or host-key question would otherwise go to the
-        // terminal Neon was started from, if any, and wait there unseen.
+        // terminal Moonlit was started from, if any, and wait there unseen.
         detach_from_terminal(&mut command);
         // Give up on HTTPS that moves less than a byte a second for a minute.
         command
@@ -525,9 +525,9 @@ impl Repo {
                 .env("XDG_CONFIG_HOME", home)
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_CONFIG_GLOBAL", home.join(".gitconfig"))
-                .env("GIT_AUTHOR_NAME", "Neon Test")
+                .env("GIT_AUTHOR_NAME", "Moonlit Test")
                 .env("GIT_AUTHOR_EMAIL", "test@example.com")
-                .env("GIT_COMMITTER_NAME", "Neon Test")
+                .env("GIT_COMMITTER_NAME", "Moonlit Test")
                 .env("GIT_COMMITTER_EMAIL", "test@example.com");
         }
         command

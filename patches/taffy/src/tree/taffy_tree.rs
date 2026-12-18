@@ -614,7 +614,7 @@ impl<NodeContext> TaffyTree<NodeContext> {
         self.nodes.clear();
         self.children.clear();
         self.parents.clear();
-        // Patched for Neon: keys are reused after a clear, so a context left
+        // Patched for Moonlit: keys are reused after a clear, so a context left
         // here lives until a later tree reaches its slot. GPUI's contexts are
         // text measure closures, which keep the shaped text alive.
         self.node_context_data.clear();

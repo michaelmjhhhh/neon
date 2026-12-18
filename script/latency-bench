@@ -3,8 +3,8 @@
 #
 #   script/latency-bench <label> [runs]
 #
-# Builds Neon, runs the in-app benchmark <runs> times (default 3), and writes
-# one JSON report per run to output/latency/<label>-<n>.json. Keep the Neon
+# Builds Moonlit, runs the in-app benchmark <runs> times (default 3), and writes
+# one JSON report per run to output/latency/<label>-<n>.json. Keep the Moonlit
 # window frontmost and the machine idle while it runs; the benchmark pauses
 # while the window is in the background.
 set -euo pipefail
@@ -21,7 +21,7 @@ for run in $(seq 1 "$runs"); do
   NEON_LATENCY_BENCH=1 \
     NEON_LATENCY_LABEL="$label-$run" \
     NEON_LATENCY_OUT="$out/$label-$run.json" \
-    "$root/target/release/neon" &
+    "$root/target/release/moonlit" &
   pid=$!
   # The benchmark quits on its own within about 90 seconds.
   for _ in $(seq 1 150); do

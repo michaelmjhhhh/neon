@@ -4,21 +4,21 @@ The [2026-10-17 results](memory-results.md) include the complete before/after
 matrix, process peaks, validation and observed regressions.
 
 `script/memory-bench` uses Python's standard library and macOS `vmmap`. It runs
-real Neon windows in the background, samples memory at acknowledged checkpoints,
+real Moonlit windows in the background, samples memory at acknowledged checkpoints,
 and keeps the raw measurements. It never builds or modifies application binaries.
 
 Build an instrumented release binary explicitly:
 
 ```sh
 cargo build --release --features memory-bench
-script/memory-bench run after --binary target/release/neon --runs 3
+script/memory-bench run after --binary target/release/moonlit --runs 3
 ```
 
 The `memory-bench` feature provides deterministic workloads without enabling
 the optional diagnostics profiler. The ordinary application contains no memory
 benchmark code. Benchmark launches skip application activation and create normal
 windows without requesting focus. Input goes directly to that window through
-GPUI; the harness does not send system keyboard events or bring Neon forward.
+GPUI; the harness does not send system keyboard events or bring Moonlit forward.
 Every checkpoint must report an inactive window; an active window fails the run.
 Keep the same display and scale and avoid interacting with benchmark windows.
 Other applications can remain foreground; keep their workload consistent between
@@ -46,7 +46,7 @@ For example, with a baseline checkout at `../neon-before`:
 ```sh
 cargo build --release --features memory-bench --manifest-path ../neon-before/Cargo.toml
 script/memory-bench run before --binary ../neon-before/target/release/neon --source ../neon-before --runs 3
-script/memory-bench run after --binary target/release/neon --source . --runs 3
+script/memory-bench run after --binary target/release/moonlit --source . --runs 3
 script/memory-bench compare before after
 ```
 
@@ -68,7 +68,7 @@ For a shorter investigation, pass the same subset to both runs:
 
 ```sh
 script/memory-bench run small-before --binary ../neon-before/target/release/neon --source ../neon-before --runs 3 --scenarios startup,large
-script/memory-bench run small-after --binary target/release/neon --runs 3 --scenarios startup,large
+script/memory-bench run small-after --binary target/release/moonlit --runs 3 --scenarios startup,large
 script/memory-bench compare small-before small-after
 ```
 
@@ -154,17 +154,17 @@ script/memory-bench selfcheck --vmmap path/to/saved.vmmap.txt
 
 These commands validate fixtures, PNG dimensions/pixel counts/checksums, memory
 units, the allocated-byte column, incomplete-output rejection, and active-window
-rejection. They do not launch Neon or add UI unit tests.
+rejection. They do not launch Moonlit or add UI unit tests.
 
 ## Implementation and upstream research
 
-Neon uses GPUI Kit 0.7.3 with GPUI Pre 0.3.9. The implementation was checked
+Moonlit uses GPUI Kit 0.7.3 with GPUI Pre 0.3.9. The implementation was checked
 against that installed dependency, and compared with Zed's official repository
 at `56934ec0560bce8929025497411de7f5322fb6ca`:
 
-- [GPUI image-cache ownership and eviction](https://github.com/zed-industries/zed/blob/56934ec0560bce8929025497411de7f5322fb6ca/crates/gpui/src/elements/image_cache.rs): document-owned caches permit decoded images and GPU tiles to be released together. Neon's cache targets 64 MiB / 128 entries; images needed by the current layout remain pinned, so this is not a hard memory ceiling. Still images wider than 2,048 device pixels are scaled down to that width after decoding; the full-size decode still happens first.
+- [GPUI image-cache ownership and eviction](https://github.com/zed-industries/zed/blob/56934ec0560bce8929025497411de7f5322fb6ca/crates/gpui/src/elements/image_cache.rs): document-owned caches permit decoded images and GPU tiles to be released together. Moonlit's cache targets 64 MiB / 128 entries; images needed by the current layout remain pinned, so this is not a hard memory ceiling. Still images wider than 2,048 device pixels are scaled down to that width after decoding; the full-size decode still happens first.
 - [GPUI arena clearing](https://github.com/zed-industries/zed/blob/56934ec0560bce8929025497411de7f5322fb6ca/crates/gpui/src/arena.rs): clearing elements retains arena chunks. Splitting oversized lists into visible chunks avoids growing these retained allocations in the first place.
-- [Zed background parsing](https://github.com/zed-industries/zed/blob/56934ec0560bce8929025497411de7f5322fb6ca/crates/language/src/buffer.rs): keep a small synchronous budget and let background parsing catch up. Neon now records edit coordinates without retaining a Rope snapshot for every intervening edit, and task completion holds weak ownership.
+- [Zed background parsing](https://github.com/zed-industries/zed/blob/56934ec0560bce8929025497411de7f5322fb6ca/crates/language/src/buffer.rs): keep a small synchronous budget and let background parsing catch up. Moonlit now records edit coordinates without retaining a Rope snapshot for every intervening edit, and task completion holds weak ownership.
 
 Hidden previews discard parsed blocks, row measurements and images while
 retaining the latest shared Rope. A background word counter scans Rope chunks

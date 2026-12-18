@@ -2163,7 +2163,7 @@ impl Workspace {
         }
     }
 
-    /// Ask, then move `path` to the Trash. Neon cannot undo the move, so it
+    /// Ask, then move `path` to the Trash. Moonlit cannot undo the move, so it
     /// asks first, as VS Code and Obsidian do, and says what goes with it:
     /// a folder's unlisted files, and edits not yet saved.
     fn confirm_trash(
@@ -3332,7 +3332,7 @@ impl Workspace {
     }
 
     fn update_window_title(&self, window: &mut Window) {
-        window.set_window_title(&format!("{} — Neon", self.tab().document.display_name()));
+        window.set_window_title(&format!("{} — Moonlit", self.tab().document.display_name()));
         // The close button's dot warns about edits in any tab.
         window.set_window_edited(self.tabs.iter().any(|tab| tab.document.is_dirty()));
     }

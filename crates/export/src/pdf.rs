@@ -22,7 +22,7 @@ use crate::{ExportSource, ExportStyle, MARGIN_PT, temp_path_beside};
 pub const WORKER_ARG: &str = "--export-pdf-worker";
 
 /// Marks the worker's error report among WebKit's own log lines.
-const ERROR_PREFIX: &str = "neon-export-error: ";
+const ERROR_PREFIX: &str = "moonlit-export-error: ";
 
 /// How long the worker may take before the export is abandoned. Generous:
 /// a long document with many images can take several seconds to lay out.
@@ -218,7 +218,7 @@ mod macos {
     define_class!(
         #[unsafe(super(NSObject))]
         #[thread_kind = MainThreadOnly]
-        #[name = "NeonPdfNavigationDelegate"]
+        #[name = "MoonlitPdfNavigationDelegate"]
         #[ivars = RefCell<Progress>]
         struct NavigationDelegate;
 
@@ -415,7 +415,7 @@ mod macos {
 
 /// Where a test or a caller can find the exporter executable.
 pub fn current_executable() -> Result<PathBuf> {
-    std::env::current_exe().context("couldn’t locate Neon to start the PDF exporter")
+    std::env::current_exe().context("couldn’t locate Moonlit to start the PDF exporter")
 }
 
 #[cfg(test)]
@@ -469,7 +469,7 @@ mod tests {
 
     #[test]
     fn reports_a_worker_that_cannot_start() {
-        let (result, dir) = export_with("/nonexistent/neon");
+        let (result, dir) = export_with("/nonexistent/moonlit");
         assert!(result.unwrap_err().to_string().contains("couldn’t start"));
         assert_eq!(files(&dir), 0);
     }

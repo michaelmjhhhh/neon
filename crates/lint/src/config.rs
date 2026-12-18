@@ -3,7 +3,7 @@
 //! From lowest to highest precedence:
 //!
 //! 1. The built-in defaults: spacing rules on, the rest off.
-//! 2. A global `lint.toml` in Neon's settings folder.
+//! 2. A global `lint.toml` in Moonlit's settings folder.
 //! 3. Each `.neonlint.toml` from the open folder down to the note's own
 //!    folder. A file with `root = true` ends the search upward.
 //! 4. Within each file, `[[overrides]]` whose `files` match the note, in
@@ -15,7 +15,7 @@
 //!
 //! ```toml
 //! # Show issues in the editor and fix on save for notes under this folder,
-//! # whatever Neon's settings say.
+//! # whatever Moonlit's settings say.
 //! show-issues = true
 //! fix-on-save = true
 //! ignore = ["Templates", "*.excalidraw.md"]
