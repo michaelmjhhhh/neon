@@ -29,6 +29,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Fixed
+
+- Prevent descenders on document tab titles from being clipped at the bottom.
+
 ## [0.29.0] - 2026-12-18
 
 ### Changed
