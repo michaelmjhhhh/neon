@@ -305,9 +305,35 @@ impl Repo {
     }
 
     pub(crate) fn commit(&self, message: &str) -> Result<()> {
+        let default_message;
+        let message = if message.trim().is_empty() {
+            default_message = self.default_commit_message()?;
+            &default_message
+        } else {
+            message
+        };
         let mut command = self.command(["commit", "--quiet", "--file=-"]);
         detach_from_terminal(&mut command);
         self.finish(command, Some(message.as_bytes())).map(drop)
+    }
+
+    fn default_commit_message(&self) -> Result<String> {
+        let output = self.run(["diff", "--cached", "--name-only", "-z"], None)?;
+        let mut paths = output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty());
+        let Some(first) = paths.next() else {
+            return Err(GitError::new("Nothing staged"));
+        };
+        match paths.count() {
+            0 => {
+                let path = String::from_utf8_lossy(first);
+                let name = path.rsplit('/').next().unwrap_or(&path);
+                Ok(format!("Update {}", name.replace(char::is_control, " ")))
+            }
+            remaining => Ok(format!("Update {} files", remaining + 1)),
+        }
     }
 
     pub(crate) fn push(&self, status: &Status) -> Result<String> {
@@ -938,6 +964,40 @@ mod tests {
         fn status(&self) -> Status {
             self.repo.status().unwrap()
         }
+    }
+
+    #[test]
+    fn blank_messages_summarize_only_staged_files() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let repo = &fixture.repo;
+        fixture.write("docs/notes.md", "one");
+        fixture.write("other.md", "two");
+        let status = fixture.status();
+        repo.stage([status.change("docs/notes.md").unwrap()])
+            .unwrap();
+        repo.commit("  \n").unwrap();
+        assert_eq!(repo.log(1).unwrap()[0].subject(), "Update notes.md");
+
+        fixture.write("docs/notes.md", "three");
+        repo.stage(fixture.status().changes()).unwrap();
+        repo.commit("").unwrap();
+        assert_eq!(repo.log(1).unwrap()[0].subject(), "Update 2 files");
+        assert!(repo.commit("").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn generated_subject_replaces_control_characters_in_filenames() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let repo = &fixture.repo;
+        fixture.write("a\x1eb\x1fc\nd.md", "one");
+        repo.stage(fixture.status().changes()).unwrap();
+        repo.commit("").unwrap();
+        assert_eq!(repo.log(1).unwrap()[0].subject(), "Update a b c d.md");
     }
 
     #[test]
