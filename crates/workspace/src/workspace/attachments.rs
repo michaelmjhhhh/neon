@@ -212,6 +212,9 @@ impl Workspace {
             return false;
         };
         let editor = tab.editor.read(cx);
+        if !editor.has_single_selection() {
+            return false;
+        }
         let Some(link) =
             crate::inline_format::pasted_link(editor.text(), editor.selected_range(), value.text())
         else {

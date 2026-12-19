@@ -57,7 +57,16 @@ pub(crate) fn pasted_link(text: &Rope, selection: Range<usize>, url: &str) -> Op
 
     let start = text.line_start_offset(block_start(text, row));
     let block = text.slice(start..block_end(text, row)).to_string();
-    for (event, range) in Parser::new_ext(&block, markdown::PARSER_OPTIONS).into_offset_iter() {
+    let mut reference = |link: BrokenLink| {
+        matches!(link.link_type, LinkType::Reference | LinkType::Collapsed)
+            .then_some((CowStr::Borrowed(""), CowStr::Borrowed("")))
+    };
+    let parser = Parser::new_with_broken_link_callback(
+        &block,
+        markdown::PARSER_OPTIONS,
+        Some(&mut reference),
+    );
+    for (event, range) in parser.into_offset_iter() {
         if start + range.start >= selection.end {
             break;
         }
