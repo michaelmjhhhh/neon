@@ -330,7 +330,7 @@ impl Repo {
             0 => {
                 let path = String::from_utf8_lossy(first);
                 let name = path.rsplit('/').next().unwrap_or(&path);
-                Ok(format!("Update {}", name.replace(['\r', '\n'], " ")))
+                Ok(format!("Update {}", name.replace(char::is_control, " ")))
             }
             remaining => Ok(format!("Update {} files", remaining + 1)),
         }
@@ -964,6 +964,40 @@ mod tests {
         fn status(&self) -> Status {
             self.repo.status().unwrap()
         }
+    }
+
+    #[test]
+    fn blank_messages_summarize_only_staged_files() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let repo = &fixture.repo;
+        fixture.write("docs/notes.md", "one");
+        fixture.write("other.md", "two");
+        let status = fixture.status();
+        repo.stage([status.change("docs/notes.md").unwrap()])
+            .unwrap();
+        repo.commit("  \n").unwrap();
+        assert_eq!(repo.log(1).unwrap()[0].subject(), "Update notes.md");
+
+        fixture.write("docs/notes.md", "three");
+        repo.stage(fixture.status().changes()).unwrap();
+        repo.commit("").unwrap();
+        assert_eq!(repo.log(1).unwrap()[0].subject(), "Update 2 files");
+        assert!(repo.commit("").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn generated_subject_replaces_control_characters_in_filenames() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let repo = &fixture.repo;
+        fixture.write("a\x1eb\x1fc\nd.md", "one");
+        repo.stage(fixture.status().changes()).unwrap();
+        repo.commit("").unwrap();
+        assert_eq!(repo.log(1).unwrap()[0].subject(), "Update a b c d.md");
     }
 
     #[test]
