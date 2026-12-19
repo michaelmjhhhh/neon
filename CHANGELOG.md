@@ -31,6 +31,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Fixed
+
+- Highlight the selected match in the editor when clicking a folder search result.
+
 ## [0.30.0] - 2026-12-18
 
 ### Changed

@@ -503,6 +503,8 @@ impl Workspace {
         }
         if from_field {
             field.focus(window, cx);
+        } else {
+            self.focus_content(window, cx);
         }
     }
 
