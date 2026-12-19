@@ -327,6 +327,13 @@ fn gutter_digits(lines: usize) -> usize {
     (lines.max(1).ilog10() as usize + 1).clamp(MIN_GUTTER_DIGITS, MAX_GUTTER_DIGITS)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoteTarget {
+    Current,
+    Tab,
+    Beside,
+}
+
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let slash_menu = cx.new(|_| SlashMenu::default());
@@ -608,8 +615,21 @@ impl Workspace {
             self.load_folder(path, true, None, window, cx);
             return;
         }
-        if let Some(ix) = self.tab_index_of_path(&path) {
-            self.activate_tab(ix, window, cx);
+        self.open_note(path, NoteTarget::Current, window, cx);
+    }
+
+    fn open_note(
+        &mut self,
+        path: PathBuf,
+        target: NoteTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_busy() {
+            return;
+        }
+        if self.has_open_file(&path) {
+            self.select_note(path, target, window, cx);
             return;
         }
         let read = cx.background_spawn({
@@ -626,16 +646,20 @@ impl Workspace {
                 this.load_task = None;
                 this.set_editor_readonly(false, cx);
                 match result {
-                    Ok((path, _, _))
-                        if this.tab().document.path() != Some(path.as_path())
-                            && this.tab_index_of_path(&path).is_some() =>
-                    {
-                        if let Some(ix) = this.tab_index_of_path(&path) {
-                            this.activate_tab(ix, window, cx);
-                        }
+                    Ok((path, _, _)) if this.has_open_file(&path) => {
+                        this.select_note(path, target, window, cx);
                     }
                     Ok((path, text, stamp)) => {
-                        let previous_focus = window.focused(cx);
+                        let previous_focus = match target {
+                            NoteTarget::Current => window.focused(cx),
+                            NoteTarget::Tab | NoteTarget::Beside => {
+                                if this.is_busy() {
+                                    return;
+                                }
+                                this.prepare_note_tab(target == NoteTarget::Beside, window, cx);
+                                None
+                            }
+                        };
                         this.show_document(DocumentFile::saved(path, stamp), &text, window, cx);
                         if let Some(focus) = previous_focus {
                             focus.focus(window, cx);
@@ -643,6 +667,10 @@ impl Workspace {
                     }
                     Err(error) => {
                         this.pending_heading = None;
+                        if error.kind() == std::io::ErrorKind::NotFound {
+                            this.recent_files.retain(|p| p != &path);
+                            this.refresh_folder(&RefreshFolder, window, cx);
+                        }
                         this.remember_session(cx);
                         let name = file_name(&path);
                         window.push_notification(
@@ -658,6 +686,24 @@ impl Workspace {
             .ok();
         }));
         cx.notify();
+    }
+
+    fn select_note(
+        &mut self,
+        path: PathBuf,
+        target: NoteTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if target == NoteTarget::Beside && self.tab().document.path() != Some(&path) {
+            let side = self.active_split().map_or(Side::Right, |(_, side)| side.opposite());
+            self.drop_file(path, side, window, cx);
+        } else if let Some(ix) = self.tab_index_of_path(&path) {
+            self.activate_tab(ix, window, cx);
+        }
+        if target != NoteTarget::Current {
+            self.focus_content(window, cx);
+        }
     }
 
     fn set_editor_readonly(&self, readonly: bool, cx: &mut Context<Self>) {
@@ -1889,6 +1935,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let moved = |path: &Path| renamed_path(path, from, &to);
+        for recent in &mut self.recent_files {
+            if let Some(new) = moved(recent) {
+                *recent = new;
+            }
+        }
         for tab in &mut self.tabs {
             if let Some(path) = tab.document.path().and_then(moved) {
                 let base_dir = path.parent().map(Arc::from);
@@ -2070,6 +2121,7 @@ impl Workspace {
             }
             closed_any = true;
         }
+        self.recent_files.retain(|p| !p.starts_with(path));
         if closed_any {
             self.tree.update(cx, |tree, cx| tree.focus(window, cx));
         }

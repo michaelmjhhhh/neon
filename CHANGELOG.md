@@ -33,7 +33,7 @@ Groups, in this order:
 
 ### Added
 
-- Press ⌘ K to open recent files, search Markdown files by name or path, run common commands with >, or jump to headings with #.
+- Press ⌘ K to open recent files, search Markdown files by name or path, run common commands with `>`, or jump to headings with `#`. Press ⌘ Enter to open a file beside the current note.
 
 ## [0.31.0] - 2026-12-19
 

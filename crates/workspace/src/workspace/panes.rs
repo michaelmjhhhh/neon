@@ -265,6 +265,28 @@ impl Workspace {
         }
     }
 
+    pub(super) fn prepare_note_tab(
+        &mut self,
+        beside: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if beside && let Some((split, side)) = self.active_split() {
+            let other = side.opposite();
+            if self.is_blank(split.id(other), cx) {
+                self.focus_pane(other, window, cx);
+            } else {
+                self.split_pane(other, window, cx);
+            }
+        } else if !self.is_blank(self.tab().id, cx) {
+            if beside {
+                self.split_pane(Side::Right, window, cx);
+            } else {
+                self.new_tab(&super::NewTab, window, cx);
+            }
+        }
+    }
+
     fn is_blank(&self, id: u64, cx: &gpui_kit::App) -> bool {
         self.tabs.iter().any(|tab| {
             tab.id == id

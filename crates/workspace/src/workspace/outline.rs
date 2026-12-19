@@ -116,6 +116,10 @@ impl OutlineView {
         }
     }
 
+    pub(super) fn current(&self) -> Option<Arc<Outline>> {
+        (self.read && self.pending.is_none() && self.task.is_none()).then(|| self.outline.clone())
+    }
+
     pub(super) fn is_shown(&self) -> bool {
         self.shown
     }

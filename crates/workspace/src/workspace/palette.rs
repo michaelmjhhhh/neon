@@ -1,7 +1,7 @@
 use super::{
-    ExportDocx, ExportHtml, ExportPdf, FixLintIssues, NewFile, NewTab, OpenFolder, OpenSettings,
-    QuickOpen, ShowChanges, ShowEditor, ShowOutline, ShowPreview, ShowSearch, ShowSplit, Side,
-    SwitchFolder, ToggleSidebar, Workspace, file_name,
+    ExportDocx, ExportHtml, ExportPdf, FixLintIssues, NewFile, NewTab, NoteTarget, OpenFolder,
+    OpenSettings, QuickOpen, ShowChanges, ShowEditor, ShowOutline, ShowPreview, ShowSearch,
+    ShowSplit, SwitchFolder, ToggleSidebar, Workspace, file_name,
 };
 use crate::KEY_CONTEXT;
 use gpui_kit::component::dialog::DialogEntrance;
@@ -10,15 +10,15 @@ use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::{
-    Action, AppContext as _, Context, Entity, FontWeight, HighlightStyle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString, Styled as _, StyledText,
-    Task, UniformListScrollHandle, WeakEntity, Window, div, prelude::FluentBuilder as _,
-    uniform_list,
+    Action, AppContext as _, Context, Entity, EntityInputHandler as _, Focusable as _, FontWeight,
+    HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    ScrollStrategy, SharedString, Styled as _, StyledText, Task, UniformListScrollHandle,
+    WeakEntity, Window, div, prelude::FluentBuilder as _, uniform_list,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 gpui_kit::actions!(palette, [Choose, Previous, Next, OpenBeside]);
 
@@ -158,15 +158,16 @@ struct Palette {
     commands: Arc<Vec<Entry>>,
     document: (u64, u64),
     source: Rope,
-    outline: Option<markdown::Outline>,
+    outline: Option<Arc<markdown::Outline>>,
     position: usize,
-    headings: Option<Arc<Vec<Entry>>>,
+    headings: Arc<OnceLock<Arc<Vec<Entry>>>>,
     entries: Arc<Vec<Entry>>,
     results: Rc<Vec<usize>>,
     query: String,
     selected: usize,
     scroll: UniformListScrollHandle,
     task: Option<Task<()>>,
+    pending_step: isize,
     pending_open: Option<bool>,
 }
 
@@ -231,19 +232,16 @@ impl Workspace {
                 commands: Arc::new(commands()),
                 document: (self.tab().id, self.tab().text_version),
                 source: self.tab().editor.read(cx).text().clone(),
-                outline: {
-                    let preview = self.tab().preview.read(cx);
-                    (preview.is_active() && !preview.is_parsing())
-                        .then(|| preview.document().outline().clone())
-                },
+                outline: self.outline.read(cx).current(),
                 position: self.outline_position(cx).unwrap_or_default(),
-                headings: None,
+                headings: Arc::default(),
                 entries: Arc::default(),
                 results: Rc::default(),
                 query: String::new(),
                 selected: 0,
                 scroll: UniformListScrollHandle::new(),
                 task: None,
+                pending_step: 0,
                 pending_open: None,
             };
             palette.filter(window, cx);
@@ -268,12 +266,14 @@ impl Palette {
     fn filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.task = None;
         self.pending_open = None;
+        self.pending_step = 0;
         let value = self.input.read(cx).value();
         let raw = value.trim_start();
+        let cached = self.headings.get();
         let (items, term) = if let Some(q) = raw.strip_prefix('>') {
             (self.commands.clone(), q)
         } else if let Some(q) = raw.strip_prefix('#') {
-            (self.headings.clone().unwrap_or_default(), q)
+            (cached.cloned().unwrap_or_default(), q)
         } else if raw.is_empty() && !self.initial.is_empty() {
             (self.initial.clone(), raw)
         } else {
@@ -284,32 +284,38 @@ impl Palette {
         self.results = Rc::default();
         self.selected = 0;
         cx.notify();
-        let parse = raw.starts_with('#') && self.headings.is_none();
+        let parse = raw.starts_with('#') && cached.is_none();
         if !parse && (items.len() < 256 || self.query.is_empty()) {
             let results = search(&items, &self.query, &self.recent);
             self.apply(results, cx);
             return;
         }
+        let headings = self.headings.clone();
         let source = self.source.clone();
         let outline = self.outline.clone();
         let recent = self.recent.clone();
         let query = self.query.clone();
         let job = cx.background_spawn(async move {
             let items = if parse {
-                let outline =
-                    outline.unwrap_or_else(|| markdown::Outline::parse(&source.to_string()));
-                Arc::new(
-                    outline
-                        .headings()
-                        .iter()
-                        .map(|h| Entry {
-                            name: h.text().clone().into(),
-                            detail: "".into(),
-                            key: h.text().to_lowercase(),
-                            target: Target::Heading(h.source_range().start, h.level()),
-                        })
-                        .collect(),
-                )
+                headings
+                    .get_or_init(|| {
+                        let outline = outline.unwrap_or_else(|| {
+                            Arc::new(markdown::Outline::parse(&source.to_string()))
+                        });
+                        Arc::new(
+                            outline
+                                .headings()
+                                .iter()
+                                .map(|h| Entry {
+                                    name: h.text().clone().into(),
+                                    detail: "".into(),
+                                    key: h.text().to_lowercase(),
+                                    target: Target::Heading(h.source_range().start, h.level()),
+                                })
+                                .collect(),
+                        )
+                    })
+                    .clone()
             } else {
                 items
             };
@@ -320,12 +326,11 @@ impl Palette {
             let (items, results) = job.await;
             this.update_in(cx, |this, window, cx| {
                 this.task = None;
-                if parse {
-                    this.headings = Some(items.clone());
-                }
                 this.entries = items;
                 this.apply(results, cx);
-                if let Some(beside) = this.pending_open.take() {
+                if let Some(beside) = this.pending_open.take()
+                    && this.input.read(cx).focus_handle(cx).is_focused(window)
+                {
                     this.confirm(beside, window, cx);
                 }
             })
@@ -339,6 +344,10 @@ impl Palette {
                 matches!(self.entries[i].target, Target::Heading(offset, _) if offset <= self.position)
             }).saturating_sub(1);
         }
+        if !results.is_empty() {
+            self.selected = (self.selected as isize + self.pending_step)
+                .rem_euclid(results.len() as isize) as usize;
+        }
         self.results = Rc::new(results);
         self.scroll
             .scroll_to_item(self.selected, ScrollStrategy::Nearest);
@@ -346,6 +355,10 @@ impl Palette {
     }
 
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.task.is_some() {
+            self.pending_step += delta;
+            return;
+        }
         if self.results.is_empty() {
             return;
         }
@@ -357,6 +370,11 @@ impl Palette {
     }
 
     fn confirm(&mut self, beside: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.input.update(cx, |input, cx| {
+            input.marked_text_range(window, cx).is_some()
+        }) {
+            return;
+        }
         if self.task.is_some() {
             self.pending_open = Some(beside);
             return;
@@ -373,20 +391,12 @@ impl Palette {
         self.workspace
             .update(cx, |ws, cx| match target {
                 Target::File(path) => {
-                    if beside {
-                        let side = ws
-                            .active_split()
-                            .map_or(Side::Right, |(_, side)| side.opposite());
-                        ws.drop_file(path, side, window, cx);
+                    let target = if beside {
+                        NoteTarget::Beside
                     } else {
-                        if !ws.has_open_file(&path)
-                            && (ws.tab().document.path().is_some() || ws.tab().document.is_dirty())
-                        {
-                            ws.new_tab(&NewTab, window, cx);
-                        }
-                        ws.open_path(path, window, cx);
-                    }
-                    ws.focus_content(window, cx);
+                        NoteTarget::Tab
+                    };
+                    ws.open_note(path, target, window, cx);
                 }
                 Target::Heading(offset, _)
                     if self.document == (ws.tab().id, ws.tab().text_version) =>
