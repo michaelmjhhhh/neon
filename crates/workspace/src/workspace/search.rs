@@ -314,6 +314,7 @@ impl Workspace {
         let search = &mut self.search;
         search.clear_highlight(cx);
         search.pending_reveal = None;
+        search.selected = None;
         search.cancelled.store(true, Ordering::Relaxed);
         search.cancelled = Arc::default();
         search.outdated = false;
@@ -474,6 +475,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_busy() || self.search.stale {
+            return;
+        }
         let Some(found) = self
             .search
             .results
@@ -482,6 +486,7 @@ impl Workspace {
         else {
             return;
         };
+        self.search.clear_highlight(cx);
         self.search.selected = Some(found.clone());
         if self.search.collapsed.remove(&found.path) {
             self.search.rebuild_rows();
@@ -496,9 +501,6 @@ impl Workspace {
     }
 
     fn open_search_match(&mut self, found: MatchId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_busy() {
-            return;
-        }
         let field = self.search.query.focus_handle(cx);
         let from_field = field.is_focused(window);
         self.search.pending_reveal = None;
@@ -538,9 +540,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.search.clear_highlight(cx);
         let query = self.search.ran.clone();
-        let field = self.search.query.focus_handle(cx);
         let editor = self.tab().editor.clone();
         let range = editor.update(cx, |editor, cx| {
             let text = editor.text();
@@ -556,7 +556,6 @@ impl Workspace {
                     found.columns.start.min(line.len())..found.columns.end.min(line.len())
                 });
             let range = start + columns.start..start + columns.end;
-            editor.set_selection_focus(Some(field), cx);
             editor.set_selected_range(range.clone(), cx);
             Some(range)
         });
