@@ -35,6 +35,10 @@ Groups, in this order:
 
 - Leave the commit message blank to use the staged file’s name or the number of staged files as the commit summary.
 
+### Fixed
+
+- Wrap the commit message hint in narrow sidebars.
+
 ## [0.30.0] - 2026-12-18
 
 ### Changed

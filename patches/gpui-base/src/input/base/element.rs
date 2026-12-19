@@ -2032,14 +2032,32 @@ impl<M: InputModeKind> TextElement<M> {
             let mut line_has_background = false;
 
             for (line, line_runs) in placeholder_line_runs(&placeholder_text, runs) {
-                let shaped_line = window.text_system().shape_line(
-                    line.to_string().into(),
-                    font_size,
-                    &line_runs,
-                    None,
-                );
                 line_has_background |= has_background(&line_runs);
-                placeholder_lines.push(shaped_line);
+                let mut start = 0;
+                let mut shape_until = |end| {
+                    let runs = runs_for_range(&line_runs, 0, &(start..end));
+                    placeholder_lines.push(window.text_system().shape_line(
+                        line[start..end].to_string().into(),
+                        font_size,
+                        &runs,
+                        None,
+                    ));
+                    start = end;
+                };
+                if let (Some(width), Some(run)) = (last_layout.wrap_width, line_runs.first())
+                    && width > px(0.)
+                {
+                    let mut wrapper = window
+                        .text_system()
+                        .line_wrapper(run.font.clone(), font_size);
+                    let fragments = [gpui::LineFragment::text(line)];
+                    for boundary in
+                        wrapper.wrap_line(&fragments, width, gpui::IndentAdjustment::SameIndent)
+                    {
+                        shape_until(boundary.ix);
+                    }
+                }
+                shape_until(line.len());
             }
 
             // Keep placeholder lines in a single layout to stay parallel with visible_* metadata.

@@ -109,7 +109,7 @@ impl Changes {
         let message = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 8)
-                .placeholder("Leave blank for an automatic summary (⌘↵ to commit)")
+                .placeholder("Auto summary if blank (⌘↵)")
         });
         let diff = cx.new(|cx| DiffState::new([], cx));
         // EXTERNAL(gpui-kit): Diff notifies DiffState after measuring during paint; observe it so the parent sheet re-renders.
