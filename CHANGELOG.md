@@ -31,8 +31,13 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Added
+
+- Leave the commit message blank to use the staged file’s name or the number of staged files as the commit summary.
+
 ### Fixed
 
+- Wrap the commit message hint in narrow sidebars.
 - Keep the selected folder search match highlighted in the editor when focus moves to the sidebar.
 
 ## [0.30.0] - 2026-12-18
