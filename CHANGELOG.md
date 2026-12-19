@@ -31,6 +31,8 @@ Groups, in this order:
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-19
+
 ### Added
 
 - Paste an HTTP or HTTPS URL over selected text to turn it into a Markdown link.
