@@ -44,6 +44,7 @@ Moonlit is built on [GPUI](https://github.com/zed-industries/zed/tree/main/crate
 
 **Files**
 
+- **Quick Open** (⌘ K) searches filenames and paths in the current folder. Type `>` for commands or `#` for headings. Press ⌘ Enter to open a file beside the current one.
 - **Tabs**, each with its own edits, undo history and scroll position.
 - **Folder sidebar** for nested Markdown files, with new file and new folder.
 - **Search the folder** from the sidebar, with match case, whole word and regular expressions. Unsaved edits are searched as they read, in English and Chinese.

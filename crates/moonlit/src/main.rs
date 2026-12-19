@@ -15,7 +15,7 @@ use workspace::LatencyBench;
 use workspace::{
     ClearRecentFolders, CloseTab, CloseWindow, ExportDocx, ExportHtml, ExportPdf, FixLintIssues,
     FocusLeftPane, FocusRightPane, NewFile, NewFolder, NewTab, NextTab, Open, OpenFolder,
-    OpenRecentFolder, OpenSettings, PreviousTab, Quit, RefreshFolder, ResetZoom, Save, SaveAs,
+    OpenRecentFolder, OpenSettings, PreviousTab, QuickOpen, Quit, RefreshFolder, ResetZoom, Save, SaveAs,
     ShowChanges, ShowEditor, ShowFiles, ShowHistory, ShowOutline, ShowPreview, ShowSearch,
     ShowSplit, SplitLeft, SplitRight, SwitchFolder, ToggleBold, ToggleItalic, ToggleLineNumbers,
     ToggleRelativeLineNumbers, ToggleSidebar, ToggleTheme, ToggleVimMode, Workspace,
@@ -360,6 +360,7 @@ fn set_menus(can_update: bool, cx: &mut App) {
             MenuItem::action("New Tab", NewTab),
             MenuItem::action("New File…", NewFile),
             MenuItem::action("New Folder…", NewFolder),
+            MenuItem::action("Quick Open…", QuickOpen),
             MenuItem::action("Open File…", Open),
             MenuItem::action("Open Folder…", OpenFolder),
             MenuItem::action("Switch Folder…", SwitchFolder),

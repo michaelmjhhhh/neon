@@ -63,6 +63,7 @@ pub(crate) mod folder_switcher;
 mod history;
 mod lint;
 mod outline;
+pub(crate) mod palette;
 mod panes;
 mod search;
 mod tabs;
@@ -108,6 +109,7 @@ gpui_kit::actions!(
         Open,
         OpenFolder,
         SwitchFolder,
+        QuickOpen,
         ClearRecentFolders,
         RefreshFolder,
         OpenSettings,
@@ -272,6 +274,8 @@ pub struct Workspace {
     tree_press: Rc<Cell<bool>>,
     dragging_file: Cell<Option<FileKind>>,
     dragging_paths: Cell<bool>,
+    quick_files: Arc<Vec<palette::Entry>>,
+    recent_files: Vec<PathBuf>,
     folder_file_counts: Rc<HashMap<SharedString, usize>>,
     sidebar_visible: bool,
     sidebar_shown: f32,
@@ -321,6 +325,13 @@ pub(super) fn tabular_nums() -> FontFeatures {
 
 fn gutter_digits(lines: usize) -> usize {
     (lines.max(1).ilog10() as usize + 1).clamp(MIN_GUTTER_DIGITS, MAX_GUTTER_DIGITS)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoteTarget {
+    Current,
+    Tab,
+    Beside,
 }
 
 impl Workspace {
@@ -477,6 +488,8 @@ impl Workspace {
             tree_press: Rc::default(),
             dragging_file: Cell::new(None),
             dragging_paths: Cell::new(false),
+            quick_files: Arc::default(),
+            recent_files: Vec::new(),
             folder_file_counts: Rc::default(),
             sidebar_visible: true,
             sidebar_shown: 1.,
@@ -602,8 +615,21 @@ impl Workspace {
             self.load_folder(path, true, None, window, cx);
             return;
         }
-        if let Some(ix) = self.tab_index_of_path(&path) {
-            self.activate_tab(ix, window, cx);
+        self.open_note(path, NoteTarget::Current, window, cx);
+    }
+
+    fn open_note(
+        &mut self,
+        path: PathBuf,
+        target: NoteTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_busy() {
+            return;
+        }
+        if self.has_open_file(&path) {
+            self.select_note(path, target, window, cx);
             return;
         }
         let read = cx.background_spawn({
@@ -620,16 +646,20 @@ impl Workspace {
                 this.load_task = None;
                 this.set_editor_readonly(false, cx);
                 match result {
-                    Ok((path, _, _))
-                        if this.tab().document.path() != Some(path.as_path())
-                            && this.tab_index_of_path(&path).is_some() =>
-                    {
-                        if let Some(ix) = this.tab_index_of_path(&path) {
-                            this.activate_tab(ix, window, cx);
-                        }
+                    Ok((path, _, _)) if this.has_open_file(&path) => {
+                        this.select_note(path, target, window, cx);
                     }
                     Ok((path, text, stamp)) => {
-                        let previous_focus = window.focused(cx);
+                        let previous_focus = match target {
+                            NoteTarget::Current => window.focused(cx),
+                            NoteTarget::Tab | NoteTarget::Beside => {
+                                if this.is_busy() {
+                                    return;
+                                }
+                                this.prepare_note_tab(target == NoteTarget::Beside, window, cx);
+                                None
+                            }
+                        };
                         this.show_document(DocumentFile::saved(path, stamp), &text, window, cx);
                         if let Some(focus) = previous_focus {
                             focus.focus(window, cx);
@@ -637,6 +667,10 @@ impl Workspace {
                     }
                     Err(error) => {
                         this.pending_heading = None;
+                        if error.kind() == std::io::ErrorKind::NotFound {
+                            this.recent_files.retain(|p| p != &path);
+                            this.refresh_folder(&RefreshFolder, window, cx);
+                        }
                         this.remember_session(cx);
                         let name = file_name(&path);
                         window.push_notification(
@@ -652,6 +686,24 @@ impl Workspace {
             .ok();
         }));
         cx.notify();
+    }
+
+    fn select_note(
+        &mut self,
+        path: PathBuf,
+        target: NoteTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if target == NoteTarget::Beside && self.tab().document.path() != Some(&path) {
+            let side = self.active_split().map_or(Side::Right, |(_, side)| side.opposite());
+            self.drop_file(path, side, window, cx);
+        } else if let Some(ix) = self.tab_index_of_path(&path) {
+            self.activate_tab(ix, window, cx);
+        }
+        if target != NoteTarget::Current {
+            self.focus_content(window, cx);
+        }
     }
 
     fn set_editor_readonly(&self, readonly: bool, cx: &mut Context<Self>) {
@@ -1227,7 +1279,7 @@ impl Workspace {
         });
     }
 
-    fn remember_session(&self, cx: &mut Context<Self>) {
+    fn remember_session(&mut self, cx: &mut Context<Self>) {
         if self.load_task.is_some() || self.folder_task.is_some() {
             return;
         }
@@ -1235,6 +1287,11 @@ impl Workspace {
             folder: self.folder.clone(),
             file: self.tab().document.path().map(Path::to_path_buf),
         };
+        if let Some(file) = &session.file {
+            self.recent_files.retain(|p| p != file);
+            self.recent_files.insert(0, file.clone());
+            self.recent_files.truncate(32);
+        }
         crate::session_file::remember(session, cx);
     }
 
@@ -1348,7 +1405,12 @@ impl Workspace {
                     .map(|entry| entry.count_files(&mut counts))
                     .sum();
                 counts.insert(path.to_string_lossy().into_owned().into(), total);
-                Ok::<_, std::io::Error>((path, entries, counts))
+                let mut files = Vec::with_capacity(total);
+                for entry in &entries {
+                    entry.collect_notes(&mut files);
+                }
+                let index = palette::index_files(&path, files);
+                Ok::<_, std::io::Error>((path, entries, counts, index))
             }
         });
         self.folder_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -1357,7 +1419,8 @@ impl Workspace {
                 this.folder_task = None;
                 this.folder_select = None;
                 match result {
-                    Ok((path, entries, counts)) => {
+                    Ok((path, entries, counts, index)) => {
+                        this.quick_files = index;
                         this.folder_empty = entries.is_empty();
                         this.folder_file_counts = Rc::new(counts);
                         if this.folder.as_ref() != Some(&path) {
@@ -1872,6 +1935,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let moved = |path: &Path| renamed_path(path, from, &to);
+        for recent in &mut self.recent_files {
+            if let Some(new) = moved(recent) {
+                *recent = new;
+            }
+        }
         for tab in &mut self.tabs {
             if let Some(path) = tab.document.path().and_then(moved) {
                 let base_dir = path.parent().map(Arc::from);
@@ -2053,6 +2121,7 @@ impl Workspace {
             }
             closed_any = true;
         }
+        self.recent_files.retain(|p| !p.starts_with(path));
         if closed_any {
             self.tree.update(cx, |tree, cx| tree.focus(window, cx));
         }
@@ -3663,6 +3732,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::open_linked_file))
             .on_action(cx.listener(Self::open_folder))
+            .on_action(cx.listener(Self::quick_open))
             .on_action(cx.listener(Self::switch_folder))
             .on_action(cx.listener(Self::refresh_folder))
             .on_action(cx.listener(Self::open_settings))

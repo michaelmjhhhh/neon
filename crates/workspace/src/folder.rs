@@ -51,6 +51,16 @@ impl FolderEntry {
             .children(placeholder)
     }
 
+    pub(super) fn collect_notes(&self, paths: &mut Vec<PathBuf>) {
+        if self.is_dir {
+            for child in &self.children {
+                child.collect_notes(paths);
+            }
+        } else if is_markdown(&self.path) {
+            paths.push(self.path.clone());
+        }
+    }
+
     pub(super) fn count_files(&self, counts: &mut HashMap<SharedString, usize>) -> usize {
         if !self.is_dir {
             return usize::from(is_markdown(&self.path));
