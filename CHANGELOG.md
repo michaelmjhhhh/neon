@@ -33,7 +33,7 @@ Groups, in this order:
 
 ### Fixed
 
-- Highlight the selected match in the editor when clicking a folder search result.
+- Keep the selected folder search match highlighted in the editor when focus moves to the sidebar.
 
 ## [0.30.0] - 2026-12-18
 

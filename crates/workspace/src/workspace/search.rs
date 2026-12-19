@@ -9,6 +9,7 @@ use std::time::Duration;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, Rope, RopeExt as _};
+use gpui_kit::component::input::{RangeDecoration, RangeDecorationCollection, RangeDecorationStyle};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
@@ -100,6 +101,7 @@ pub(super) struct Search {
     rows: Rc<Vec<Row>>,
     selected: Option<MatchId>,
     pending_reveal: Option<MatchId>,
+    highlight: Option<(RangeDecorationCollection, Subscription)>,
     list_scroll: UniformListScrollHandle,
     _subscription: Subscription,
 }
@@ -132,8 +134,15 @@ impl Search {
             rows: Rc::default(),
             selected: None,
             pending_reveal: None,
+            highlight: None,
             list_scroll: UniformListScrollHandle::new(),
             _subscription: subscription,
+        }
+    }
+
+    fn clear_highlight(&mut self, cx: &mut Context<Workspace>) {
+        if let Some((highlight, _)) = self.highlight.take() {
+            highlight.dispose(cx);
         }
     }
 
@@ -290,7 +299,9 @@ impl Workspace {
     }
 
     pub(super) fn catch_up_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.search.outdated && self.search_shown() {
+        if !self.search_shown() {
+            self.search.clear_highlight(cx);
+        } else if self.search.outdated {
             self.run_search(None, window, cx);
         }
     }
@@ -301,6 +312,8 @@ impl Workspace {
 
     fn run_search(&mut self, delay: Option<Duration>, window: &mut Window, cx: &mut Context<Self>) {
         let search = &mut self.search;
+        search.clear_highlight(cx);
+        search.pending_reveal = None;
         search.cancelled.store(true, Ordering::Relaxed);
         search.cancelled = Arc::default();
         search.outdated = false;
@@ -503,8 +516,6 @@ impl Workspace {
         }
         if from_field {
             field.focus(window, cx);
-        } else {
-            self.focus_content(window, cx);
         }
     }
 
@@ -527,6 +538,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.search.clear_highlight(cx);
         let query = self.search.ran.clone();
         let field = self.search.query.focus_handle(cx);
         let editor = self.tab().editor.clone();
@@ -551,6 +563,21 @@ impl Workspace {
         let Some(range) = range else {
             return;
         };
+        if self.search_shown() {
+            let decoration = RangeDecoration::new(range.clone())
+                .with_style(RangeDecorationStyle::Fill)
+                .with_color(cx.theme().selection);
+            let highlight = editor.update(cx, |editor, cx| {
+                editor.create_range_decorations_collection(vec![decoration], cx)
+            });
+            let selected = range.clone();
+            let subscription = cx.observe(&editor, move |this, editor, cx| {
+                if editor.read(cx).selected_range() != selected {
+                    this.search.clear_highlight(cx);
+                }
+            });
+            self.search.highlight = Some((highlight, subscription));
+        }
         if !self.layout.shows_editor() {
             self.tab()
                 .preview
