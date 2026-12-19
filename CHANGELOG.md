@@ -33,6 +33,7 @@ Groups, in this order:
 
 ### Added
 
+- Paste an HTTP or HTTPS URL over selected text to turn it into a Markdown link.
 - Leave the commit message blank to use the staged file’s name or the number of staged files as the commit summary.
 
 ### Fixed
