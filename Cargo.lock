@@ -8720,6 +8720,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tree-sitter",
+ "url",
 ]
 
 [[package]]

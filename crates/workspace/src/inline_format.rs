@@ -34,6 +34,55 @@ pub(crate) struct Edit {
     pub selection: Range<usize>,
 }
 
+pub(crate) fn pasted_link(text: &Rope, selection: Range<usize>, url: &str) -> Option<String> {
+    let url = url.trim();
+    let (scheme, rest) = url.split_once("://")?;
+    if !(scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+        || rest.starts_with('/')
+        || url.contains(['<', '>', '\\'])
+        || url.chars().any(|c| c.is_whitespace() || c.is_control())
+        || !url::Url::parse(url).ok()?.has_host()
+    {
+        return None;
+    }
+
+    let row = text.offset_to_point(selection.start).row;
+    if selection.is_empty() || selection.end > text.line_end_offset(row) {
+        return None;
+    }
+    let label = text.slice(selection.clone()).to_string();
+    if label.trim().is_empty() || url::Url::parse(label.trim()).is_ok_and(|url| url.has_host()) {
+        return None;
+    }
+
+    let start = text.line_start_offset(block_start(text, row));
+    let block = text.slice(start..block_end(text, row)).to_string();
+    for (event, range) in Parser::new_ext(&block, markdown::PARSER_OPTIONS).into_offset_iter() {
+        if start + range.start >= selection.end {
+            break;
+        }
+        if start + range.end > selection.start
+            && matches!(
+                event,
+                Event::Code(_)
+                    | Event::Start(Tag::Link { .. } | Tag::Image { .. } | Tag::CodeBlock(_))
+            )
+        {
+            return None;
+        }
+    }
+
+    let label = label
+        .replace('\\', "\\\\")
+        .replace('[', "\\[")
+        .replace(']', "\\]");
+    Some(if url.contains(['(', ')']) {
+        format!("[{label}](<{url}>)")
+    } else {
+        format!("[{label}]({url})")
+    })
+}
+
 pub(crate) fn toggle(text: &str, selection: Range<usize>, style: Style) -> Option<Edit> {
     let parsed = Parsed::new(text, style);
     if selection.is_empty() {

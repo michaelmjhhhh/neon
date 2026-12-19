@@ -205,7 +205,21 @@ impl Workspace {
                 _ => {}
             }
         }
-        false
+        let [ClipboardEntry::String(value)] = item.entries() else {
+            return false;
+        };
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == tab_id) else {
+            return false;
+        };
+        let editor = tab.editor.read(cx);
+        let Some(link) =
+            crate::inline_format::pasted_link(editor.text(), editor.selected_range(), value.text())
+        else {
+            return false;
+        };
+        tab.editor
+            .update(cx, |editor, cx| editor.replace(link, window, cx));
+        true
     }
 
     fn attachment_folder(

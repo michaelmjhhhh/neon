@@ -21,6 +21,7 @@ lint.workspace = true
 tree-sitter.workspace = true
 memchr.workspace = true
 regex = "1"
+url = "2"
 rayon = "1"
 notify = "8.2"
 futures = "0.3"
