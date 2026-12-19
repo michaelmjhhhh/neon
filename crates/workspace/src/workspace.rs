@@ -63,6 +63,7 @@ pub(crate) mod folder_switcher;
 mod history;
 mod lint;
 mod outline;
+pub(crate) mod palette;
 mod panes;
 mod search;
 mod tabs;
@@ -108,6 +109,7 @@ gpui_kit::actions!(
         Open,
         OpenFolder,
         SwitchFolder,
+        QuickOpen,
         ClearRecentFolders,
         RefreshFolder,
         OpenSettings,
@@ -272,6 +274,8 @@ pub struct Workspace {
     tree_press: Rc<Cell<bool>>,
     dragging_file: Cell<Option<FileKind>>,
     dragging_paths: Cell<bool>,
+    quick_files: Arc<Vec<palette::Entry>>,
+    recent_files: Vec<PathBuf>,
     folder_file_counts: Rc<HashMap<SharedString, usize>>,
     sidebar_visible: bool,
     sidebar_shown: f32,
@@ -477,6 +481,8 @@ impl Workspace {
             tree_press: Rc::default(),
             dragging_file: Cell::new(None),
             dragging_paths: Cell::new(false),
+            quick_files: Arc::default(),
+            recent_files: Vec::new(),
             folder_file_counts: Rc::default(),
             sidebar_visible: true,
             sidebar_shown: 1.,
@@ -1227,7 +1233,7 @@ impl Workspace {
         });
     }
 
-    fn remember_session(&self, cx: &mut Context<Self>) {
+    fn remember_session(&mut self, cx: &mut Context<Self>) {
         if self.load_task.is_some() || self.folder_task.is_some() {
             return;
         }
@@ -1235,6 +1241,11 @@ impl Workspace {
             folder: self.folder.clone(),
             file: self.tab().document.path().map(Path::to_path_buf),
         };
+        if let Some(file) = &session.file {
+            self.recent_files.retain(|p| p != file);
+            self.recent_files.insert(0, file.clone());
+            self.recent_files.truncate(32);
+        }
         crate::session_file::remember(session, cx);
     }
 
@@ -1348,7 +1359,12 @@ impl Workspace {
                     .map(|entry| entry.count_files(&mut counts))
                     .sum();
                 counts.insert(path.to_string_lossy().into_owned().into(), total);
-                Ok::<_, std::io::Error>((path, entries, counts))
+                let mut files = Vec::with_capacity(total);
+                for entry in &entries {
+                    entry.collect_notes(&mut files);
+                }
+                let index = palette::index_files(&path, files);
+                Ok::<_, std::io::Error>((path, entries, counts, index))
             }
         });
         self.folder_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -1357,7 +1373,8 @@ impl Workspace {
                 this.folder_task = None;
                 this.folder_select = None;
                 match result {
-                    Ok((path, entries, counts)) => {
+                    Ok((path, entries, counts, index)) => {
+                        this.quick_files = index;
                         this.folder_empty = entries.is_empty();
                         this.folder_file_counts = Rc::new(counts);
                         if this.folder.as_ref() != Some(&path) {
@@ -3663,6 +3680,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::open_linked_file))
             .on_action(cx.listener(Self::open_folder))
+            .on_action(cx.listener(Self::quick_open))
             .on_action(cx.listener(Self::switch_folder))
             .on_action(cx.listener(Self::refresh_folder))
             .on_action(cx.listener(Self::open_settings))

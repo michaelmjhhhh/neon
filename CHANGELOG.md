@@ -31,6 +31,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Added
+
+- Press ⌘ K to open recent files, search Markdown files by name or path, run common commands with >, or jump to headings with #.
+
 ## [0.31.0] - 2026-12-19
 
 ### Added

@@ -11,7 +11,7 @@ use crate::workspace::folder_switcher::{OpenInNewWindow, RemoveFromList, ToggleP
 use crate::workspace::{
     CloseSettings, CloseTab, CloseWindow, CopyEntry, CopyEntryPath, FixLintIssues,
     FocusLeftPane, FocusRightPane, NewFile, NewFolder, NewTab, NextTab, Open, OpenFolder,
-    OpenSettings, PasteEntry, PreviousTab, Push, Quit, RenameEntry, ResetZoom, RevealEntry, Save,
+    OpenSettings, PasteEntry, PreviousTab, Push, QuickOpen, Quit, RenameEntry, ResetZoom, RevealEntry, Save,
     SaveAs, SelectNextMatch, SelectPreviousMatch, ShowChanges, ShowEditor, ShowFiles, ShowOutline,
     ShowPreview, ShowSearch, ShowSplit, SplitLeft, SplitRight, SwitchFolder, ToggleBold,
     ToggleItalic, ToggleLineNumbers, ToggleRelativeLineNumbers, ToggleSidebar, ToggleVimMode,
@@ -71,6 +71,7 @@ fn rows(cx: &App) -> [ShortcutGroupSpec; 10] {
                 row("New tab", &[&NewTab]),
                 row("New file", &[&NewFile]),
                 row("New folder", &[&NewFolder]),
+                row("Quick open", &[&QuickOpen]),
                 row("Open file", &[&Open]),
                 row("Open folder", &[&OpenFolder]),
                 row("Switch folder", &[&SwitchFolder]),

@@ -36,7 +36,7 @@ mod workspace;
 use gpui_kit::component::TitleBar;
 use gpui_kit::{App, KeyBinding, TitlebarOptions, WindowOptions, point, px};
 
-use workspace::folder_switcher;
+use workspace::{folder_switcher, palette};
 
 pub use document_file::DocumentFile;
 #[cfg(feature = "diagnostics")]
@@ -53,7 +53,7 @@ pub use workspace::{
     ClearRecentFolders, CloseSettings, CloseTab, CloseWindow, Commit, ExportDocx,
     ExportHtml, ExportPdf, FixLintIssues, FocusLeftPane, FocusRightPane, LayoutMode, NewFile,
     NewFolder, NewTab, NextTab, Open, OpenFolder, OpenRecentFolder, OpenSettings, PreviousTab,
-    Quit, RefreshFolder, ResetZoom, Save, SaveAs, ShowEditor, ShowPreview, ShowSplit, SplitLeft,
+    QuickOpen, Quit, RefreshFolder, ResetZoom, Save, SaveAs, ShowEditor, ShowPreview, ShowSplit, SplitLeft,
     SplitRight, SwitchFolder, ToggleBold, ToggleItalic, ToggleLineNumbers,
     ToggleRelativeLineNumbers, ToggleSidebar, ToggleTheme, ToggleVimMode, Workspace,
     ZoomIn, ZoomOut,
@@ -183,6 +183,11 @@ pub fn init(cx: &mut App) {
             workspace::RevealEntry,
             Some(TREE_KEY_CONTEXT),
         ),
+        KeyBinding::new("secondary-k", QuickOpen, Some(KEY_CONTEXT)),
+        KeyBinding::new("enter", palette::Choose, Some("QuickOpen > Input")),
+        KeyBinding::new("up", palette::Previous, Some("QuickOpen > Input")),
+        KeyBinding::new("down", palette::Next, Some("QuickOpen > Input")),
+        KeyBinding::new("secondary-enter", palette::OpenBeside, Some("QuickOpen > Input")),
         KeyBinding::new("secondary-shift-o", OpenFolder, Some(KEY_CONTEXT)),
         // EXTERNAL(gpui-kit): menus show an action's first binding while tooltips show its last, so keep a single binding.
         KeyBinding::new("secondary-shift-p", SwitchFolder, Some(KEY_CONTEXT)),
