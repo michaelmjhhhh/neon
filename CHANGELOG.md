@@ -38,6 +38,7 @@ Groups, in this order:
 ### Fixed
 
 - Wrap the commit message hint in narrow sidebars.
+- Keep the selected folder search match highlighted in the editor when focus moves to the sidebar.
 
 ## [0.30.0] - 2026-12-18
 
