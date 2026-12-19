@@ -31,6 +31,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Added
+
+- Leave the commit message blank to use the staged file’s name or the number of staged files as the commit summary.
+
 ## [0.30.0] - 2026-12-18
 
 ### Changed

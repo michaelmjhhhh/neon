@@ -12,7 +12,7 @@ use gpui_kit::component::diff::{
 use gpui_kit::component::empty::{
     Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
 };
-use gpui_kit::component::input::{Enter, InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{Enter, Textarea, TextareaState};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::notification::Notification;
@@ -93,7 +93,6 @@ pub(super) struct Changes {
     operation: Option<Operation>,
     push_queued: bool,
     message: Entity<TextareaState>,
-    message_empty: bool,
     selected: Option<String>,
     diff: Entity<DiffState>,
     shown_patch: Option<ShownPatch>,
@@ -102,7 +101,7 @@ pub(super) struct Changes {
     collapsed: HashSet<String>,
     rows: Rc<Vec<ListRow>>,
     list_scroll: UniformListScrollHandle,
-    _subscriptions: Vec<Subscription>,
+    _diff_subscription: Subscription,
 }
 
 impl Changes {
@@ -110,22 +109,11 @@ impl Changes {
         let message = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 8)
-                .placeholder("Message (⌘↵ to commit)")
+                .placeholder("Leave blank for an automatic summary (⌘↵ to commit)")
         });
         let diff = cx.new(|cx| DiffState::new([], cx));
-        let subscriptions = vec![
-            // EXTERNAL(gpui-kit): Diff notifies DiffState after measuring during paint; observe it so the parent sheet re-renders.
-            cx.observe(&diff, |_, _, cx| cx.notify()),
-            cx.subscribe(&message, |this, message, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let empty = message.read(cx).value().trim().is_empty();
-                    if empty != this.changes.message_empty {
-                        this.changes.message_empty = empty;
-                        cx.notify();
-                    }
-                }
-            }),
-        ];
+        // EXTERNAL(gpui-kit): Diff notifies DiffState after measuring during paint; observe it so the parent sheet re-renders.
+        let diff_subscription = cx.observe(&diff, |_, _, cx| cx.notify());
         Self {
             repo: None,
             status: None,
@@ -139,7 +127,6 @@ impl Changes {
             operation: None,
             push_queued: false,
             message,
-            message_empty: true,
             selected: None,
             diff,
             shown_patch: None,
@@ -148,7 +135,7 @@ impl Changes {
             collapsed: HashSet::new(),
             rows: Rc::default(),
             list_scroll: UniformListScrollHandle::new(),
-            _subscriptions: subscriptions,
+            _diff_subscription: diff_subscription,
         }
     }
 
@@ -428,9 +415,7 @@ impl Workspace {
     }
 
     fn can_commit(&self) -> bool {
-        self.changes.operation.is_none()
-            && self.changes.staged_count() > 0
-            && !self.changes.message_empty
+        self.changes.operation.is_none() && self.changes.staged_count() > 0
     }
 
     pub(super) fn commit(&mut self, _: &Commit, window: &mut Window, cx: &mut Context<Self>) {
@@ -451,8 +436,6 @@ impl Workspace {
                         this.changes.message.update(cx, |message, cx| {
                             message.set_value("", window, cx);
                         });
-                        // EXTERNAL(gpui-kit): TextareaState::set_value does not emit InputEvent::Change.
-                        this.changes.message_empty = true;
                         if push {
                             this.push(&Push, window, cx);
                         }

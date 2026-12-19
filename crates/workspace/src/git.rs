@@ -305,9 +305,35 @@ impl Repo {
     }
 
     pub(crate) fn commit(&self, message: &str) -> Result<()> {
+        let default_message;
+        let message = if message.trim().is_empty() {
+            default_message = self.default_commit_message()?;
+            &default_message
+        } else {
+            message
+        };
         let mut command = self.command(["commit", "--quiet", "--file=-"]);
         detach_from_terminal(&mut command);
         self.finish(command, Some(message.as_bytes())).map(drop)
+    }
+
+    fn default_commit_message(&self) -> Result<String> {
+        let output = self.run(["diff", "--cached", "--name-only", "-z"], None)?;
+        let mut paths = output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty());
+        let Some(first) = paths.next() else {
+            return Err(GitError::new("Nothing staged"));
+        };
+        match paths.count() {
+            0 => {
+                let path = String::from_utf8_lossy(first);
+                let name = path.rsplit('/').next().unwrap_or(&path);
+                Ok(format!("Update {}", name.replace(['\r', '\n'], " ")))
+            }
+            remaining => Ok(format!("Update {} files", remaining + 1)),
+        }
     }
 
     pub(crate) fn push(&self, status: &Status) -> Result<String> {
